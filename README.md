@@ -1,0 +1,172 @@
+# BlockMove
+
+A simple 2D virtual tabletop for block wargames, built in Godot 4.7.
+
+The download carries the **whole Godot project** in a `source` folder next to the executables — `project.godot`, `main.tscn`, `export_presets.cfg` and every script — so any build can be kept and branched from on its own. Open `source\project.godot` in Godot 4.7, or run `source\run.bat` to launch it from source.
+
+## Starting it
+
+Double-click `run.bat`. If Godot is somewhere other than `E:\Cpmods\...`, edit the path at the top of that file.
+
+A game has one **dedicated server** and any number of clients. Everyone — the Game Master included — joins the server with the ordinary game.
+
+- **The server**: on Windows, double-click `BlockMoveServer.console.exe` — the server with its own console window — or run it from a terminal with options: `BlockMoveServer.console.exe --port=24555 --gm-password=secret`. On Linux, run `./BlockMoveServer` the same way. It prints what it is doing and stops with Ctrl+C. It needs **UDP** port 24555 opened if friends are to reach it from outside; on a home router that means a port forward or a mesh VPN. The game itself never touches any router.
+- **The Game Master**: join the server from the lobby as *Game Master* and give the password the server was started with.
+- **Players**: join the same address, pick Red, Blue or Spectator.
+
+Press *Start a local game as Game Master* instead and a server runs inside the window, for a game on one PC: the GM can plot for both sides and nothing is opened to the network.
+
+## Running a server
+
+The server is the whole authority: it holds the game state, applies every rule, and sends each player only what they may see. It has no game window and needs no map or scenario files — the Game Master loads those from their own machine and they are sent to the server.
+
+Command line options:
+
+| Option | What it does |
+| --- | --- |
+| `--server` | run as the dedicated server (a build exported as *Windows Server* or *Linux Server* does this by itself) |
+| `--port=24555` | the port to listen on |
+| `--gm-password=secret` | what a client needs to claim the Game Master role; without it, the first client to ask gets it |
+| `--auto-resolve=false` | do not resolve the turn as soon as both sides lock; the GM presses *Resolve turn* instead |
+| `--scenario=C:\maps\battle.bmsave` | load a scenario at startup |
+| `--quit-after=60` | shut down after a while (handy for tests) |
+
+A player whose connection gets no answer is told so after about twelve seconds, rather than being left waiting. If the Game Master drops out, the game waits where it is and the GM can rejoin the server (with the password) to carry on.
+
+The GM can plot orders for both sides, so a whole game can also be run from one PC.
+
+## Turn sequence
+
+1. **Plot**: each side plots moves and fire orders. A player only sees their own side's orders.
+2. **Lock in**: when both sides are locked the turn resolves (or the GM presses *Resolve turn*).
+3. **Movement**: every block moves at once. Enemy blocks that touch stop dead, deadlocked. Blocks with no morale ignore their orders and rout.
+4. **Missile fire**: the GM reviews a list of shots and can change any number before applying it.
+5. **Melee**: each fight comes up in turn with both blocks outlined in white. The GM picks a result for each side.
+6. **Pursuit**: broken blocks flee, and blocks held up by something now gone finish their moves. New contact is fought in a second melee.
+7. **Recovery**: blocks that took no part in the turn's fighting get a chance to recover. The GM reviews and applies it.
+8. A new turn begins.
+
+## Controls
+
+| Action | How |
+| --- | --- |
+| Select a block | Left-click it |
+| Select several | Drag a box over them, or Ctrl-click to add or remove one. *Select all* picks a whole side |
+| Group / ungroup the selection | Ctrl+G. A grouped block is ordered with the rest of its formation, which keeps its shape and stops short together |
+| Weld / unweld the selection | Ctrl+L. The blocks must all be touching; the cluster then moves and turns as one body |
+| Plot a move | Drag from the block, or from its last ghost. A selected group moves together |
+| Move backwards | Hold Shift while dragging |
+| Set facing at the last checkpoint | Right-drag (Ctrl snaps to 15 degrees). A group all faces the same way. In a Ctrl+G group, the block you turn is the pivot and the rest swing round it |
+| Undo last step / clear move | Backspace / Delete (applies to the whole selection) |
+| Target a unit / overwatch an area / hold fire | T / O / H (every selected missile block) |
+| Zoom, pan | Mouse wheel; middle-drag, WASD or arrow keys |
+| Fit the map / deselect | F / Esc |
+
+## Game Master tabs
+
+- **Play**: plot orders for either side.
+- **Units**: add, duplicate, delete and edit blocks. Drag to move, right-drag to turn.
+- **Terrain**: mark rough, impassable, height, slope and horrible engagement areas as rectangles or freehand shapes, then edit their numbers. Every area can also block line of sight — from both sides, or from outside, where a block inside it shoots out freely but is seen once it fires — and you can tick either or both. *Erase box* and *Erase freehand* pare existing areas back: a shape that cuts a corner off trims it, and one that cuts right across an area splits it in two, both keeping the area's numbers. An erase dropped entirely inside an area cannot cut a hole in it, so it does nothing — erase from the edge instead. Or press *Load terrain markers* and choose a copy of the map painted in the marker colours — yellow impassable, green rough, blue slope, red horrible, white or magenta height — and the areas are traced out for you, scaled to the map. Any shade of those colours works, and a painted, textured or dithered marker is fine; a transparent background stays empty, and if the picture is not a marker drawing at all (a map, say) nothing is created and you are told why.
+- **Map**: load the map image, set how many movement units (MU) wide it is, and how far blocks can see each other, save and load scenarios.
+
+## How the rules are applied
+
+**Movement.** A block has a forward allowance and a backward allowance per turn. Turning spends forward allowance at the block's *turn cost per 90 degrees*. Speeds decide how fast the block covers ground during the movement phase, which decides who gets where first.
+
+**Group moves.** Every selected block is moved by the same offset from where its own route ends, so a formation keeps its shape. If any block cannot make the whole distance (its allowance runs out or terrain slows it), the entire group stops short together. Ctrl+G makes a selection into a standing group: from then on, ordering any one of its blocks orders the whole formation, so a move always keeps the shape it was set up in. Ctrl+G again breaks the group up. The blocks of a formation are bracketed on the map in pale blue. Groups are kept with the game, so they survive saving and loading.
+
+**Pivoting.** Right-dragging a standing group turns it as one piece rather than turning each block on the spot. The block the drag starts on is the pivot: it stays where it is and turns towards the pointer, and every other block swings round it by the same angle and turns with it, so the shape and the spacing are kept. A block the swing carries backwards travels in reverse rather than turning about first, which would cost it most of a turn. If a block cannot make the swing, the whole pivot stops short together, exactly as a group move does, and the pivot block turns only part of the way. A plain multi-selection (no Ctrl+G group) still just turns every block to face the same way.
+
+**Welds.** Ctrl+L welds the selected blocks into a single body, and Ctrl+L again breaks the weld up. The blocks must all be touching when you weld them, so only a connected cluster can be welded; if they are not all touching, nothing happens and the log says why. From then on the weld holds: it is one body until you break it up, however the blocks are later spread about by movement. Dragging *any* one of the blocks takes the whole cluster: a move carries every block by the same offset, keeping the shape, and a right-drag turns the cluster as one rigid body about its own centre, each block swinging to its rotated place and turning with the cluster. Both are limited by movement exactly as a pivot or a group move is, stopping short together. This holds in the Units tab as well, so a weld is one block for editing and for orders alike. A block of the weld that is routing cannot be ordered, so it runs on its own and the rest of the cluster moves without it; the block's details in the side panel say so. Welded blocks are ringed and barred together in violet. A weld and a Ctrl+G group can be used on the same blocks; the group decides how a move is clamped, the weld makes the body rigid.
+
+**Terrain.** A movement penalty of 40% means the block covers 40% less ground for the same allowance, and moves 40% slower. Overlapping areas add up (capped at 90%). A negative penalty works as a bonus, which is handy for roads. Stamina cost is charged per MU moved inside the area, and a height area can charge a one-off climbing cost. Cavalry uses the cavalry columns for movement and damage, and its heavy or light column for stamina.
+
+**Height, slope and advantage.** A *Height* area is a level of high ground. A *Slope* area is the climb up to a height: it sits half a level below the level you give it, so a block on the slope has the edge over one on low ground, and loses it to one on the height. Both carry a one-off climbing stamina cost, and both penalise a block attacking up into them. Missile blocks also shoot further from high ground: **2 MU of extra reach for every level of height they stand on**, so a block on a slope below level 2 reaches 3 MU further. *Advantage when defending* is a bonus on any area: a block standing inside an area with this bonus deals that many extra points of damage, melee or missile, against an enemy standing outside it.
+
+**Turning as a block.** Friendly blocks that are locked together (less than 0.75 MU apart) can swing through one another while they turn on the spot, so a packed line or column can turn as one. Blocks that turned through their neighbours and ended up overlapping are eased apart at the end of the movement phase, and you see them slide into place. Blocks that are not close to a friend still cannot turn through it, and overlaps you placed yourself are left alone.
+
+**Collisions.** Enemy blocks that touch both stop for the rest of the turn. A block that runs into a friend waits behind it and carries on if the way clears, but only while that friend might still move: once the friend in front has finished, or the two are wedged on each other, the block stops rather than grinding against it for the rest of the phase. Nothing moves through impassable terrain or off the map. Allies are allowed a little overlap, a quarter of a MU, while they move, so a tight formation or a turn against a neighbour does not jam; they can never work further in than that, so no block ever passes through another.
+
+**The plotted route** is drawn as a band the width of the block rather than a line, so you can see where the block will actually sit at each stage and what it will have to get past. A backward leg is drawn hollow with a dashed centre.
+
+**Armour.** Missile blocks have a second damage profile for each range band, "vs armour". It is used instead of the normal one against a heavy block from any direction, and against a shielded block when the shot comes from its front (within 45 degrees either side of the way it faces). Shielded is a tick box on any block and is drawn as a pale bar along its front edge. Shots from the side or rear of a shielded light block use the normal profile.
+
+**Starting values.** A new block is 3 x 2 MU with 3 organization, 3 morale and 3 stamina. Infantry moves 7 MU at speed 3 and cavalry 14 MU at speed 6 (changing a block's type switches between them unless you have already changed its movement). Missile ranges are 6, 12 and 18 MU.
+
+Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral, 0.5/0 losing and 0/0 negligible. Missile damage starts at 2/1 short, 2/0 medium and 1/0 long range, and the "vs armour" profile at 1/0.5, 1/0 and 0.5/0. These only apply to newly created blocks.
+
+**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. The damage used is from the closest band the target was in while it was a valid target. Each band has three damage profiles: the normal one, "vs armour" (heavy blocks from any side, shielded blocks hit from the front) and "vs cavalry" (mounted blocks). Against a mounted block the "vs cavalry" numbers for that band are added to whichever of the other two is used, and can be negative. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire orders carry over from turn to turn until changed.
+
+**Melee.** A block whose front edge touches an enemy fights it. If both fronts are involved the fight is mutual; front into flank or rear is one-sided. The pop-up reports heavy against light, uneven elevation, and rough or horrible terrain, and shows both blocks' organization, morale and stamina, with how far into the fight each one is. The damage boxes start from the block's own numbers for the chosen result, less any terrain damage penalty: areas a block stands in count against it, and a height area counts against a block attacking up into it. A block can also carry its own bonus or penalty for each kind of terrain, which adds to whatever the terrain itself does. Every number can be overridden. **Every block in a fight loses 1 stamina on every second turn of fighting**, counting the turns it has fought running: the first turn is free, the second costs a point, the third is free again, and a turn without fighting resets the count. So a long melee wears blocks down.
+
+**Initiative.** Every block carries an initiative figure, set on the Units tab and shown in the side panel and on the resolution sheet. A melee's fights are settled **in order of initiative, quickest first**, so a fast block can settle its fight — and break or rout its opponent — before a slower one has struck. A fight settles at the initiative of the quicker of the two blocks in it, so a quick opponent drags a slow block's fight forward with it. Fights that settle at the same initiative keep the old order, by block number. Initiative changes nothing inside a fight: a mutual fight is still struck both ways at once.
+
+**Damage bleed.** Organization damage beyond what a block has left carries over into its morale, point for point. A block with no organization takes all organization damage as morale damage.
+
+**Casualties and magnitude.** A block collects a **casualty marker** each time its organization is broken (reaches 0), each time its morale is broken, and every time it is made to fight while routing. The tally is shown under the block as a row of small slots, and in the side panel. Each block also has a **magnitude**: the number of markers it can take before it is **cut down in size by a quarter** (its width and depth are multiplied by 0.75), after which the tally starts again from nothing. The default magnitude is 3, and both figures are editable on the Units tab, so the Game Master can set them per block and put the tally up or down by hand as they judge. Every marker and every reduction is written into the log.
+
+**Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3. It is a figure for the Game Master to read and set: no rule reads it yet.
+
+**Rout.** At 0 morale a block is routing. On the next movement phase it ignores its orders, turns, and runs in a straight line directly away from the enemy (nearer enemies count for more) for its full move allowance. It stops at the map edge, at impassable terrain, or against another block, and it does not shoot. The plotting screen shows the path it will take. A routing block cannot be given orders until it recovers some morale.
+
+**Formations.** A block is in *line* by default. The *Formation* box in the Play panel changes the selected block, and the field on the Units tab sets it up beforehand.
+
+- **Square**: the block holds its ground and cannot be given a move, and it fights, and is struck, on every side as a front. A shielded square is armoured all round, and any contact with it is a front-to-front fight. It is drawn as a square, and it takes up a square of ground: a 3 by 2 MU block formed square occupies 3 by 3.
+- **Wedge**: the block drives into the block in front of it, the two overlapping, until its point reaches that block's back, and stops there. It fights that block as a normal front-to-front fight. It is drawn as a triangle, its point to the front, a little longer than the block and a little narrower at the back, so you can tell a wedge from a block of the line at a glance. That is its real footprint too: as long as the block is wide, so its point genuinely reaches further forward than a line block's front edge. **Where a wedge fights is settled by the face it drove in through, not by where its point ends up.** A wedge that punches into a block's front goes on fighting the front, front to front, however deep it has driven and even if its point comes out of the block's back; one that takes a block in the flank or the rear keeps that one-sided attack, and gets no free rear strike out of having driven through. A wedge that goes clean through a block and out of the far side — which is what happens when it takes one in the rear with movement to spare — **still fights it on the way past**, so driving through a rear is a one-sided rear attack and not a free pass. The fight appears on the resolution sheet as a breakthrough, the same as a cavalry ride-through.
+
+Both formations take up the ground they are drawn on, so a square will not fit through a gap a line block would, and a wedge's point reaches as far as it looks.
+
+**Pursuit.** After the fighting, the game runs a movement step before recovery. Blocks that broke this turn (and so are routing) flee at once, and blocks whose orders were cut short, because something was in their way that has since gone, carry on with what they had left, using the movement they had not yet spent. Together this lets a victor pursue a routed enemy in the same turn. Blocks that were already routing when the turn began ran in the normal movement phase and do not run a second time, and a block that has fled once this turn does not flee again. Any new contact made during the pursuit, and any breakthrough by cavalry, is fought in a further melee that turn; pairs that already fought are not repeated. **If that melee leaves the pursuer with movement still to spend, another pursuit step follows it**, so a charge can ride down one block after another and engage again and again until its movement is gone.
+
+**Cavalry breakthrough.** Cavalry rides through routed enemy blocks instead of stopping against them, and fights each one whose front it touches along the way, however far it gets. The fight is added to the resolution sheet as a breakthrough. If a cavalry block ends its move inside a routed block, the routed block is pushed aside if it has room. If it has none, because its friends or anything else are in the way, the cavalry draws back off it instead, unless the cavalry is itself held in contact with another enemy, in which case the two stay as they are. A routed block is never pushed into or through another block. Other blocks are stopped by routed enemies as usual, and nothing rides through friendly blocks.
+
+**Friends in the way.** A routing block is stopped by friendly blocks like any other. It may swing through friends it is packed against while it turns to run, but they still stop it if they lie in its path. A block it cannot get past is shoved a little way as it runs, though, so a block that is only partly hemmed in works itself room to escape over several turns. If it is hemmed in it stays where it is, and anything that reaches it can fight it. Leave your own fleeing blocks room to escape, or use them as a screen.
+
+**Forced to fight.** A block that starts the melee phase routing and is caught in a fight is flagged on the resolution sheet, with how many turns it has already been forced to fight since it broke (none yet, one, two...). The same line goes in the log. A block that rallies starts its tally over.
+
+**Annihilation.** Each fighter on the resolution sheet has an "Unit annihilated?" tick box. If the GM ticks it before pressing Apply (or Skip), the block is removed from the game on the spot, as if ground into paste. Nothing is applied automatically; this is entirely the GM's call.
+
+**Fog of war.** The Map tab has a *Units can see each other out to* distance, in MU. Left at 0 there is no fog and every player sees the whole map. Set it and each player is shown only their own blocks plus the enemy blocks one of their own can spot: within that distance, and with any area that blocks line of sight hiding what is behind it. A block standing inside a blocking area sees past it. Each area also has a *Vision for blocks inside* figure, in MU: a hilltop adds to the distance its garrison can spot over, a wood takes away from it, and a block can never spot less than nothing. The Game Master always sees everything. Note that the fog hides blocks from the other player's view, but does not stop a block being *ordered* to fire at something it cannot see — police that between you, or leave the fog off.
+
+**Recovery.** After melee, every block that took no part in the turn's fighting is listed. A block that fought, was shot at, or fired its own missiles this turn does not recover. The list shows how much organization and morale each block regains (set per block in the Units tab; the default is 1 and 1). The GM can adjust any figure, or set it to 0, before applying. Blocks cannot pass their maximum. A routed block that rests gets its morale back above 0 and rallies.
+
+## Building
+
+Export presets ship for **Windows**, **Windows Server**, **Linux** and **Linux Server**. From the editor use *Project > Export*; from the command line:
+
+```
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove --export-release "Windows"
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove --export-release "Linux"
+```
+
+The Linux builds need the Linux export templates (Godot > *Manage Export Templates*), and the `chmod +x` treatment once, after they are copied to Linux:
+
+```
+chmod +x BlockMove BlockMoveServer
+```
+
+The server builds carry the `dedicated_server` feature, so they always start headless and go straight into serving.
+
+## Tests
+
+The rules engine has a headless check of its own:
+
+```
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -s res://tests/test_sim.gd
+```
+
+The game's development checks run against a server inside the window (`--solo`):
+
+```
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --solo --flowcheck
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --solo --rulecheck
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --solo --inputcheck
+```
+
+And the client/server link is checked with three processes — a server, a GM and a player:
+
+```
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --server --port=24567 --gm-password=secret --quit-after=120
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --join=127.0.0.1 --port=24567 --name=GM --side=gm --gm-password=secret --netcheck=gm
+Godot_v4.7.2-stable_win64_console.exe --headless --path E:\BlockMove -- --join=127.0.0.1 --port=24567 --name=Alice --side=red --netcheck=client
+```
