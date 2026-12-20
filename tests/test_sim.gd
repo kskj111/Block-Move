@@ -890,8 +890,27 @@ func _init() -> void:
 	# A wedge is only let through a block the Game Master has ruled on.
 	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
 	res = Sim.run(st)
-	check("a wedge ruled through drives in until its point reaches the enemy's back",
-		absf((res["final"][a["id"]]["pos"].x + 60.0) - 740.0) < 2.0, str(res["final"][a["id"]]["pos"]))
+	check("a wedge ruled through is not held at the block's back edge, but drives on",
+		res["final"][a["id"]]["pos"].x > 700.0, str(res["final"][a["id"]]["pos"]))
+	# Given room to move, it comes right out the far side rather than being left
+	# stuck inside the block, which is what used to happen whatever was ruled.
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["formation"] = "wedge"
+	a["move"] = 40.0
+	b = add(st, "blue", Vector2(700, 500), PI)
+	order(st, a, [step(Vector2(1400, 500))])
+	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
+	res = Sim.run(st)
+	var through_pos: Vector2 = res["final"][a["id"]]["pos"]
+	var wd_b := Sim.make_world(st)
+	var span_a := Sim.span(a)
+	var span_b := Sim.span(b)
+	var clear_of_block := not Sim.obb_overlap(
+		through_pos, 0.0, span_a.x * wd_b.ppm, span_a.y * wd_b.ppm,
+		res["final"][b["id"]]["pos"], PI, span_b.x * wd_b.ppm, span_b.y * wd_b.ppm)
+	check("given room, a wedge ruled through comes out the far side of the block",
+		through_pos.x > 740.0 and clear_of_block, "%s clear %s" % [through_pos, clear_of_block])
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
 	a["formation"] = "square"

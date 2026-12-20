@@ -539,9 +539,14 @@ func _go() -> void:
 	check("the wedge took its share too",
 		float(Game.state["units"][charger]["org"]) < float(Game.state["units"][charger]["org_max"]),
 		str(Game.state["units"][charger]["org"]))
+	# The movement only lands on the block once the phase is over, so wait for
+	# that before reading where it got to.
 	var run_recorded: bool = await _until(func() -> bool: return float(Game.state["units"][charger].get("run_mu", 0.0)) > 0.0, 30.0)
 	check("and its run of continuous movement is recorded", run_recorded,
 		str(Game.state["units"][charger].get("run_mu")))
+	check("and it came out the far side of the block rather than stopping in it",
+		Game.state["units"][charger]["pos"].x > Game.state["units"][obstacle]["pos"].x,
+		"%s vs %s" % [Game.state["units"][charger]["pos"], Game.state["units"][obstacle]["pos"]])
 	if Game.state["phase"] == "melee":
 		Game.apply_melee({"skip": true})
 	if Game.state["phase"] == "recover":

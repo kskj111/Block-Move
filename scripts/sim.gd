@@ -448,28 +448,28 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 			continue
 		if o.team == m.team and _leeway(m, pos, rot, o, wd.ppm):
 			continue
-		# A wedge drives into the block in front of it. Where the Game Master
-		# has ruled that it breaks through, it carries on through and pays for
-		# it in movement; where the ruling is that it does not, it is stopped
-		# like any other block. Where there is no ruling yet, the attempt is
-		# noted so the Game Master can be asked about it.
+		# A wedge drives into the block in front of it. Ruled through, it passes
+		# right through and out the far side, paying for it in movement; ruled
+		# against, it is stopped like any other block. With nothing ruled on it
+		# yet, a genuine drive into the block is noted and the whole movement
+		# stops there so the Game Master can be asked.
 		if o.team != m.team and is_wedge(m.u):
 			var key := _break_key(m.id, o.id)
-			if String(wd.rulings.get(key, "")) == "stop":
+			var ruling := String(wd.rulings.get(key, ""))
+			if ruling == "stop":
 				wd.hit_other = o
 				return HIT_UNIT
-			if _wedge_may_enter(m, pos, rot, o):
-				wd.attempts[key] = {"a": m.id, "b": o.id}
-				if String(wd.rulings.get(key, "")) != "through":
-					# Nothing has been ruled on this one yet, so the whole
-					# movement stops here and the Game Master is asked.
-					wd.held_up = true
-				elif not m.paid.has(key):
+			if ruling == "through":
+				if not m.paid.has(key):
 					m.paid[key] = true
 					var cost := breakthrough_cost(m.u, o.u)
 					if cost > 0.0:
 						m.budget = maxf(m.budget - cost / maxf(float(m.u["move"]), 0.001), 0.0)
 						m.broke += cost
+				continue
+			if _wedge_may_enter(m, pos, rot, o):
+				wd.attempts[key] = {"a": m.id, "b": o.id}
+				wd.held_up = true
 				continue
 		# Units that already overlap (placed that way by the GM) may separate.
 		if o.team != m.team and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):

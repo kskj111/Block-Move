@@ -108,7 +108,7 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 When a wedge drives into an enemy block, **the movement stops dead there** and the players see it stop. The Game Master gets a screen showing both blocks, their weights, and what the breakthrough will cost, and rules:
 
 - **what each side takes** for it, in organization and morale — the same casualty markers apply as anywhere else, and
-- **whether the wedge gets through.** Ruled through, it carries on and the movement resumes, having paid **1 MU for every point the enemy weighed over it** — so a dense, fresh block can bog a wedge right down. Ruled against, the wedge **stays where it stands, inside the block's reach, and fights it that turn**.
+- **whether the wedge gets through.** Ruled through, it drives clean through the block and out the far side, and the movement resumes, having paid **1 MU for every point the enemy weighed over it** — so a dense, fresh block can bog a wedge right down, and a wedge that runs out of movement partway through is left inside the block and fights it there. Ruled against, the wedge **stays where it stands, inside the block's reach, and fights it that turn**.
 
 Because the ruling is made mid-movement, a wedge can be stopped at one block, waved through the next, and run out of movement before the third.
 

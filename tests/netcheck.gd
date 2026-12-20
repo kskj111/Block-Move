@@ -158,8 +158,14 @@ func _gm() -> void:
 	check("gm: the block took the damage the ruling set",
 		float(Game.state["units"][blue[0]]["org"]) < float(Game.state["units"][blue[0]]["org_max"]),
 		str(Game.state["units"][blue[0]]["org"]))
+	# Where the wedge got to only lands on the block once the movement is over.
+	var settled: bool = await _until(func() -> bool: return Game.state["phase"] != "move", 30.0)
 	check("gm: the wedge's run of continuous movement was recorded",
-		float(Game.state["units"][red[0]].get("run_mu", 0.0)) > 0.0, str(Game.state["units"][red[0]].get("run_mu")))
+		settled and float(Game.state["units"][red[0]].get("run_mu", 0.0)) > 0.0,
+		"%s %s" % [settled, Game.state["units"][red[0]].get("run_mu")])
+	check("gm: the wedge ended up past the block it broke through",
+		float(Game.state["units"][red[0]]["pos"].x) > float(Game.state["units"][blue[0]]["pos"].x),
+		"%s vs %s" % [Game.state["units"][red[0]]["pos"], Game.state["units"][blue[0]]["pos"]])
 	Game.abort_to_plot()
 	await _until(func() -> bool: return Game.state["phase"] == "plot", 10.0)
 
