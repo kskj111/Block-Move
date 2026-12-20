@@ -564,10 +564,16 @@ func _on_file(path: String) -> void:
 	var err := ""
 	match _dlg_action:
 		"map":
+			map_status.text = "Reading %s..." % path.get_file()
+			await get_tree().process_frame
 			err = Game.load_map_image(path)
 		"markers":
+			map_status.text = "Reading %s..." % path.get_file()
+			await get_tree().process_frame
 			err = Game.load_terrain_markers(path)
 		"read_map":
+			map_status.text = "Reading %s..." % path.get_file()
+			await get_tree().process_frame
 			err = Game.load_terrain_from_map(path)
 		"save":
 			if path.get_extension().to_lower() != "bmsave":

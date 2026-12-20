@@ -608,7 +608,7 @@ func _upload(kind: String, ext: String, bytes: PackedByteArray) -> void:
 
 func load_map_image(path: String) -> String:
 	if role != "gm":
-		return "Only the Game Master can change the map."
+		return "Only the Game Master can change the map. You are joined as %s." % Defs.role_name(role)
 	var bytes := FileAccess.get_file_as_bytes(path)
 	if bytes.is_empty():
 		return "Could not read that file."
@@ -618,14 +618,68 @@ func load_map_image(path: String) -> String:
 	if _solo:
 		var err := Server.load_map_bytes(bytes, ext)
 		return err if err != "" else "Map loaded."
+	# A map is drawn at screen size, so a huge one is trimmed and re-encoded
+	# before it goes over the wire: tens of megabytes is minutes on a home
+	# connection, and looks for all the world like a hang. A local game keeps
+	# the picture at full size, since nothing has to carry it.
+	var shrunk := _shrink_map(bytes, ext)
+	bytes = shrunk["bytes"]
+	ext = shrunk["ext"]
 	_upload("map", ext, bytes)
-	return ""
+	return "Sending %s to the server (was %s)..." % [_size_text(bytes.size()), _size_text(FileAccess.get_file_as_bytes(path).size())]
+
+
+# A map is drawn at screen size, so a huge one is trimmed and re-encoded before
+# it is sent anywhere. A 4096 pixel painting is tens of megabytes, which is
+# minutes over a home connection and would look for all the world like a hang;
+# the same picture at 2048 is a couple of megabytes.
+const MAP_MAX := 2048
+
+
+static func _load_image_into(img: Image, bytes: PackedByteArray, ext: String) -> bool:
+	var order: Array = ["png", "jpg", "webp", "bmp"]
+	var first := "jpg" if ext == "jpeg" else ext
+	if first in order:
+		order.erase(first)
+		order.push_front(first)
+	for e: String in order:
+		var err := ERR_FILE_UNRECOGNIZED
+		match e:
+			"png": err = img.load_png_from_buffer(bytes)
+			"jpg": err = img.load_jpg_from_buffer(bytes)
+			"webp": err = img.load_webp_from_buffer(bytes)
+			"bmp": err = img.load_bmp_from_buffer(bytes)
+		if err == OK and not img.is_empty():
+			return true
+	return false
+
+
+static func _size_text(n: int) -> String:
+	if n >= 1048576:
+		return "%.1f MB" % (float(n) / 1048576.0)
+	return "%d KB" % maxi(1, n / 1024)
+
+
+static func _shrink_map(bytes: PackedByteArray, ext: String) -> Dictionary:
+	var img := Image.new()
+	if not _load_image_into(img, bytes, ext):
+		return {"bytes": bytes, "ext": ext}
+	var w := img.get_width()
+	var h := img.get_height()
+	if maxi(w, h) <= MAP_MAX:
+		return {"bytes": bytes, "ext": ext}
+	var f := float(MAP_MAX) / float(maxi(w, h))
+	img.resize(maxi(1, int(round(w * f))), maxi(1, int(round(h * f))), Image.INTERPOLATE_LANCZOS)
+	var out := img.save_webp_to_buffer(true, 0.9)
+	if out.is_empty():
+		return {"bytes": bytes, "ext": ext}
+	return {"bytes": out, "ext": "webp"}
 
 
 # Reads a colour-coded marker image and adds the terrain zones it describes.
 func load_terrain_markers(path: String) -> String:
 	if role != "gm":
-		return "Only the Game Master can add terrain."
+		return "Only the Game Master can add terrain. You are joined as %s." % Defs.role_name(role)
 	var bytes := FileAccess.get_file_as_bytes(path)
 	if bytes.is_empty():
 		return "Could not read that file."
@@ -657,7 +711,7 @@ func load_terrain_markers(path: String) -> String:
 # Reads a standard Block Move map and works the terrain out of the art.
 func load_terrain_from_map(path: String) -> String:
 	if role != "gm":
-		return "Only the Game Master can add terrain."
+		return "Only the Game Master can add terrain. You are joined as %s." % Defs.role_name(role)
 	var bytes := FileAccess.get_file_as_bytes(path)
 	if bytes.is_empty():
 		return "Could not read that file."

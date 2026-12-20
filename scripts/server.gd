@@ -1393,6 +1393,9 @@ func add_zone(from_id: int, type: String, poly: PackedVector2Array) -> int:
 # Adds the areas read out of a colour-coded marker image on the GM's machine.
 func marker_zones(from_id: int, zones: Array, counts: Dictionary, last: bool = true) -> void:
 	if not _is_gm(from_id):
+		if last:
+			_notice(from_id, "The server does not have you down as the Game Master, so it ignored that terrain. Leave and join again as Game Master.")
+			print("Ignored %d terrain areas from peer %d: not the Game Master." % [zones.size(), from_id])
 		return
 	var added := 0
 	for z in zones:
@@ -1472,7 +1475,13 @@ func load_demo(from_id: int) -> void:
 # Files the Game Master sends (a map image, a scenario). They arrive in
 # chunks, because a map can be several megabytes.
 func file_begin(from_id: int, kind: String, ext: String) -> void:
-	if not _is_gm(from_id) or not (kind in ["map", "scenario"]):
+	if not _is_gm(from_id):
+		# Silence here looks exactly like the game being broken, so say so.
+		_notice(from_id, "The server does not have you down as the Game Master, so it ignored that file. Leave and join again as Game Master.")
+		print("Ignored a %s file from peer %d: not the Game Master." % [kind, from_id])
+		return
+	if not (kind in ["map", "scenario"]):
+		_notice(from_id, "The server does not know what to do with a file of kind \"%s\"." % kind)
 		return
 	_rx = {"kind": kind, "ext": ext, "buf": PackedByteArray()}
 

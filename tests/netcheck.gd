@@ -66,7 +66,7 @@ func _gm() -> void:
 	var path := OS.get_user_data_dir().path_join("netcheck_map.png")
 	img.save_png(path)
 	var err: String = Game.load_map_image(path)
-	check("gm: map sent to the server", err == "", err)
+	check("gm: map sent to the server", err.begins_with("Sending"), err)
 	var got_map: bool = await _until(func() -> bool: return Game.map_texture != null, 20.0)
 	check("gm: map came back and shows", got_map, "")
 
