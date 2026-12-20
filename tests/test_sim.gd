@@ -1231,6 +1231,73 @@ func _init() -> void:
 	check("and it really did leave the block behind",
 		float(res["final"][a["id"]]["pos"].x) > 740.0, str(res["final"][a["id"]]["pos"]))
 
+	print("Allies")
+	check("a side is its own ally", Defs.allied([], "red", "red"))
+	check("and any unticked pair are enemies", not Defs.allied([], "red", "green"))
+	check("a ticked pair are allies, either way round",
+		Defs.allied([["red", "green"]], "red", "green") and Defs.allied([["red", "green"]], "green", "red"))
+
+	st = fresh()
+	st["allies"] = [["red", "green"]]
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	b = add(st, "green", Vector2(585, 500), PI)
+	eng = Sim.find_engagements(st)
+	check("allied blocks do not come to blows", eng.is_empty(), str(eng))
+	st["allies"] = []
+	eng = Sim.find_engagements(st)
+	check("and fight the moment the alliance is off", eng.size() == 1, str(eng))
+
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "green", Vector2(800, 500), PI)
+	order(st, a, [], {"mode": "target", "target": b["id"]})
+	st["allies"] = [["red", "green"]]
+	res = Sim.run(st)
+	check("a missile block will not shoot an ally", res["missile"].is_empty(), str(res["missile"]))
+	st["allies"] = []
+	res = Sim.run(st)
+	check("and shoots as soon as the alliance is off", res["missile"].size() == 1, str(res["missile"]))
+
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	b = add(st, "green", Vector2(700, 500), 0.0)
+	order(st, a, [step(Vector2(900, 500))])
+	st["allies"] = [["red", "green"]]
+	res = Sim.run(st)
+	check("an ally in the way is not a deadlock",
+		not res["final"][a["id"]]["halted"] and res["final"][a["id"]]["pos"].x < 640.0, str(res["final"][a["id"]]))
+	st["allies"] = []
+	res = Sim.run(st)
+	check("without the alliance the two halt against each other",
+		res["final"][a["id"]]["halted"] and res["final"][b["id"]]["halted"], str(res["final"]))
+
+	# A routing block runs from its enemies, and not from its friends.
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["morale"] = 0.0
+	b = add(st, "green", Vector2(300, 500), 0.0)
+	add(st, "blue", Vector2(900, 500), PI)
+	st["allies"] = [["red", "green"]]
+	res = Sim.run(st)
+	check("a routing block does not run from an ally", res["final"][a["id"]]["pos"].x < 440.0, str(res["final"][a["id"]]["pos"]))
+	st["allies"] = []
+	res = Sim.run(st)
+	check("with no alliance it runs from both", res["final"][a["id"]]["pos"].x > 600.0, str(res["final"][a["id"]]["pos"]))
+
+	# A wagon feeds its friends and nobody else.
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	a["ammo"] = 0.0
+	b = add(st, "green", Vector2(560, 500), 0.0)
+	b["role"] = "wagon"
+	rows = Sim.run_supply(st)
+	check("a supply wagon will not feed an enemy", rows.is_empty() and a["ammo"] == 0.0, str(rows))
+	st["allies"] = [["red", "green"]]
+	rows = Sim.run_supply(st)
+	check("but feeds an ally like one of its own", rows.size() == 1 and a["ammo"] == 5.0, str(rows))
+
 	print("Initiative")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)

@@ -2,12 +2,14 @@ extends RefCounted
 
 const PORT := 24555
 
-const TEAMS: Array[String] = ["red", "blue"]
+const TEAMS: Array[String] = ["red", "blue", "purple", "green"]
 const TEAM_COLORS := {
 	"red": Color(0.502, 0.047, 0.141),
 	"blue": Color(0.263, 0.22, 0.941),
+	"purple": Color(0.44, 0.16, 0.6),
+	"green": Color(0.1, 0.44, 0.16),
 }
-const TEAM_NAMES := {"red": "Red", "blue": "Blue"}
+const TEAM_NAMES := {"red": "Red", "blue": "Blue", "purple": "Purple", "green": "Green"}
 
 const ZONE_TYPES: Array[String] = ["rough", "impassable", "height", "slope", "horrible"]
 const ZONE_NAMES := {
@@ -68,6 +70,37 @@ static func role_name(r: String) -> String:
 	return TEAM_NAMES.get(r, "spectator")
 
 
+# Every side's lock state, all off for a new game or a scenario loaded into
+# one, all on for a turn being resolved.
+static func fresh_locks(on: bool = false) -> Dictionary:
+	var out := {}
+	for t: String in TEAMS:
+		out[t] = on
+	return out
+
+
+# True when these two sides are on the same side: the same team, or a pair the
+# Game Master has allied. Every other pairing is an enemy one. Alliances are
+# held as a list of two-name pairs, in either order.
+static func allied(allies: Array, a: String, b: String) -> bool:
+	if a == b:
+		return true
+	for pair: Array in allies:
+		if pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
+			return true
+	return false
+
+
+# The allied pairs written out for people to read: "Red + Green", or "" when
+# nobody is allied with anybody.
+static func allies_text(allies: Array) -> String:
+	var names: Array = []
+	for pair: Array in allies:
+		if pair.size() == 2 and pair[0] in TEAM_NAMES and pair[1] in TEAM_NAMES:
+			names.append("%s + %s" % [TEAM_NAMES[pair[0]], TEAM_NAMES[pair[1]]])
+	return ", ".join(names)
+
+
 static func new_state() -> Dictionary:
 	return {
 		"turn": 1,
@@ -79,7 +112,8 @@ static func new_state() -> Dictionary:
 		"groups": [],
 		"welds": [],
 		"next_id": 1,
-		"locked": {"red": false, "blue": false},
+		"locked": fresh_locks(),
+		"allies": [],
 		"auto_resolve": true,
 		"engagements": [],
 		"eng_index": 0,
@@ -123,6 +157,9 @@ static func branch_move(branch: String) -> Vector2:
 
 static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 	var mv := branch_move("infantry")
+	# Teams face the way they are expected to start: the first and third east,
+	# the second and fourth west.
+	var east := TEAMS.find(team) % 2 == 0
 	var u := {
 		"id": id,
 		"name": "%s %d" % [TEAM_NAMES[team], id],
@@ -134,7 +171,7 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"formation": "line",
 		"initiative": 0.0,
 		"pos": pos,
-		"rot": 0.0 if team == "red" else PI,
+		"rot": 0.0 if east else PI,
 		"w": 3.0,
 		"d": 2.0,
 		"org": 3.0, "org_max": 3.0,
@@ -302,7 +339,7 @@ static func unit_fields() -> Array:
 	var f: Array = [
 		{"t": "header", "label": "Identity"},
 		{"t": "str", "k": "name", "label": "Name"},
-		{"t": "enum", "k": "team", "label": "Side", "opts": [["red", "Red"], ["blue", "Blue"]]},
+		{"t": "enum", "k": "team", "label": "Side", "opts": [["red", "Red"], ["blue", "Blue"], ["purple", "Purple"], ["green", "Green"]]},
 		{"t": "enum", "k": "branch", "label": "Type", "opts": [["infantry", "Infantry (X)"], ["cavalry", "Cavalry (diagonal)"], ["other", "Other (bar)"]]},
 		{"t": "bool", "k": "heavy", "label": "Heavy unit (unticked = light)"},
 		{"t": "bool", "k": "shielded", "label": "Shielded (takes armour-damage from shots to its front)"},
@@ -346,9 +383,9 @@ static func unit_fields() -> Array:
 		var bn := b.capitalize()
 		f.append({"t": "bool", "k": "ms_%s_on" % b, "label": "%s range" % bn})
 		f.append({"t": "num", "k": "ms_%s_range" % b, "label": "    reaches out to (MU)"})
-		f.append({"t": "pair", "k": "ms_%s_org" % b, "k2": "ms_%s_mor" % b, "label": "    damage (Org / Morale)", "step": 1.0})
-		f.append({"t": "pair", "k": "ma_%s_org" % b, "k2": "ma_%s_mor" % b, "label": "    vs armour (Org / Morale)", "step": 1.0})
-		f.append({"t": "pair", "k": "mc_%s_org" % b, "k2": "mc_%s_mor" % b, "label": "    vs cavalry (Org / Morale)", "step": 1.0})
+		f.append({"t": "pair", "k": "ms_%s_org" % b, "k2": "ms_%s_mor" % b, "label": "    damage (Org / Morale)", "step": 1.0, "min": -999})
+		f.append({"t": "pair", "k": "ma_%s_org" % b, "k2": "ma_%s_mor" % b, "label": "    vs armour (Org / Morale)", "step": 1.0, "min": -999})
+		f.append({"t": "pair", "k": "mc_%s_org" % b, "k2": "mc_%s_mor" % b, "label": "    vs cavalry (Org / Morale)", "step": 1.0, "min": -999})
 	f.append({"t": "header", "label": "Supply (used when Role = Supply wagon, or the block is ticked as carrying supplies). At the start of a turn, blocks within the supply radius refill their ammo; a supply block's own surplus refills beside a wagon"})
 	f.append({"t": "bool", "k": "supply", "label": "Carries supplies (a regular block can resupply others too)"})
 	f.append({"t": "num", "k": "supply_radius", "label": "Supply radius (MU)"})

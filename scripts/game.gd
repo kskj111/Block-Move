@@ -375,6 +375,28 @@ func gm_set_auto_resolve(on: bool) -> void:
 	Server.rpc_id(1, "c_gm_auto_resolve", on)
 
 
+# The Game Master allies two sides, or breaks them apart again. Applied here
+# at once so the tick responds immediately; the server's copy follows.
+func gm_set_ally(a: String, b: String, on: bool) -> void:
+	if role != "gm":
+		return
+	if _solo:
+		Server.set_ally(1, a, b, on)
+		return
+	var allies: Array = state.get("allies", [])
+	var had := -1
+	for i in allies.size():
+		var pair: Array = allies[i]
+		if pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
+			had = i
+	if on and had < 0:
+		allies.append([a, b])
+	elif not on and had >= 0:
+		allies.remove_at(had)
+	touch()
+	Server.rpc_id(1, "c_gm_set_ally", a, b, on)
+
+
 # Places blocks the Game Master has dragged about.
 func gm_place_units(poses: Array) -> void:
 	if role != "gm":

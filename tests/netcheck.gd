@@ -71,7 +71,7 @@ func _gm() -> void:
 	check("gm: map came back and shows", got_map, "")
 
 	Game.load_demo()
-	var demo: bool = await _until(func() -> bool: return Game.state["units"].size() == 10, 20.0)
+	var demo: bool = await _until(func() -> bool: return Game.state["units"].size() == 20, 20.0)
 	check("gm: demo units arrived", demo, str(Game.state["units"].size()))
 
 	# Scenarios: the GM saves their own copy, and loading one sends it to the
@@ -85,7 +85,7 @@ func _gm() -> void:
 	check("gm: a block was deleted", gone, str(Game.state["units"].size()))
 	var load_err: String = Game.load_scenario(scen)
 	check("gm: scenario sent to the server", load_err == "", load_err)
-	var back: bool = await _until(func() -> bool: return Game.state["units"].size() == 10, 15.0)
+	var back: bool = await _until(func() -> bool: return Game.state["units"].size() == 20, 15.0)
 	check("gm: the loaded scenario came back with every block", back, str(Game.state["units"].size()))
 
 	var joined: bool = await _until(func() -> bool: return Game.peer_list.size() >= 2, 30.0)
@@ -119,6 +119,14 @@ func _gm() -> void:
 	Game.delete_zones(zone_ids)
 	var cleaned: bool = await _until(func() -> bool: return Game.state["zones"].is_empty(), 10.0)
 	check("gm: the areas were removed again", cleaned, str(Game.state["zones"].size()))
+
+	# Diplomacy: the Game Master allies two sides, and can break it again.
+	Game.gm_set_ally("green", "purple", true)
+	var allied: bool = await _until(func() -> bool: return Game.state.get("allies", []).size() == 1, 10.0)
+	check("gm: two sides were allied", allied, str(Game.state.get("allies", [])))
+	Game.gm_set_ally("green", "purple", false)
+	var split: bool = await _until(func() -> bool: return Game.state.get("allies", []).is_empty(), 10.0)
+	check("gm: and unallied again", split, str(Game.state.get("allies", [])))
 
 	var bpos: Vector2 = Game.state["units"][blue[0]]["pos"]
 	Game.set_orders(blue[0], {"steps": [{"p": bpos + Vector2(20, 0), "back": true, "face": null}], "fire": {"mode": "none"}})
@@ -193,7 +201,7 @@ func _gm() -> void:
 
 func _client() -> void:
 	Game.timeline_started.connect(func(_tl: Dictionary) -> void: got_timeline = true)
-	var ready: bool = await _until(func() -> bool: return Game.role == "red" and Game.state["units"].size() == 10 and Game.map_texture != null, 30.0)
+	var ready: bool = await _until(func() -> bool: return Game.role == "red" and Game.state["units"].size() == 20 and Game.map_texture != null, 30.0)
 	check("client: joined as red, with map and blocks", ready, "%s %s %s" % [Game.role, Game.state["units"].size(), Game.map_texture != null])
 	if not ready:
 		tree.quit(1)

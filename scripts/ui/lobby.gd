@@ -53,14 +53,13 @@ func _ready() -> void:
 	_port.value = Defs.PORT
 	vb.add_child(_labelled("Port", _port))
 	_side = OptionButton.new()
-	_side.add_item("Red")
-	_side.set_item_metadata(0, "red")
-	_side.add_item("Blue")
-	_side.set_item_metadata(1, "blue")
+	for t: String in Defs.TEAMS:
+		_side.add_item(Defs.TEAM_NAMES[t])
+		_side.set_item_metadata(_side.item_count - 1, t)
 	_side.add_item("Spectator")
-	_side.set_item_metadata(2, "spectator")
+	_side.set_item_metadata(_side.item_count - 1, "spectator")
 	_side.add_item("Game Master")
-	_side.set_item_metadata(3, "gm")
+	_side.set_item_metadata(_side.item_count - 1, "gm")
 	vb.add_child(_labelled("Play as", _side))
 	_password = LineEdit.new()
 	_password.secret = true
@@ -84,7 +83,7 @@ func _ready() -> void:
 	solo_btn.pressed.connect(_on_solo)
 	vb.add_child(solo_btn)
 	var shint := Label.new()
-	shint.text = "Runs a server inside this window for a game on one PC: the Game Master can plot for both sides. Nothing is opened to the network."
+	shint.text = "Runs a server inside this window for a game on one PC: the Game Master can plot for any side. Nothing is opened to the network."
 	shint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	shint.add_theme_color_override("font_color", Color(0.68, 0.68, 0.68))
 	shint.add_theme_font_size_override("font_size", 13)

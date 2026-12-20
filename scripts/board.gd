@@ -1141,10 +1141,10 @@ func fire_at_will() -> void:
 
 
 # Applies one fire order to every selected missile block. A target is only
-# given to blocks of the other side.
+# given to blocks of the other side, or of a side not allied with them.
 func _set_fire(fire: Dictionary) -> void:
 	for uid: int in _shooters():
-		if fire["mode"] == "target" and _units()[fire["target"]]["team"] == _units()[uid]["team"]:
+		if fire["mode"] == "target" and Defs.allied(Game.state.get("allies", []), _units()[fire["target"]]["team"], _units()[uid]["team"]):
 			continue
 		var o: Dictionary = Game.get_orders(uid).duplicate(true)
 		o["fire"] = fire

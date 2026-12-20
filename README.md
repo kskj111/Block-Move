@@ -12,9 +12,9 @@ A game has one **dedicated server** and any number of clients. Everyone — the 
 
 - **The server**: on Windows, double-click `BlockMoveServer.console.exe` — the server with its own console window — or run it from a terminal with options: `BlockMoveServer.console.exe --port=24555 --gm-password=secret`. On Linux, run `./BlockMoveServer` the same way. It prints what it is doing and stops with Ctrl+C. It needs **UDP** port 24555 opened if friends are to reach it from outside; on a home router that means a port forward or a mesh VPN. The game itself never touches any router.
 - **The Game Master**: join the server from the lobby as *Game Master* and give the password the server was started with.
-- **Players**: join the same address, pick Red, Blue or Spectator.
+- **Players**: join the same address, then pick one of the four sides — Red, Blue, Purple or Green — or Spectator.
 
-Press *Start a local game as Game Master* instead and a server runs inside the window, for a game on one PC: the GM can plot for both sides and nothing is opened to the network.
+Press *Start a local game as Game Master* instead and a server runs inside the window, for a game on one PC: the GM can plot for any side and nothing is opened to the network.
 
 ## Running a server
 
@@ -27,18 +27,18 @@ Command line options:
 | `--server` | run as the dedicated server (a build exported as *Windows Server* or *Linux Server* does this by itself) |
 | `--port=24555` | the port to listen on |
 | `--gm-password=secret` | what a client needs to claim the Game Master role; without it, the first client to ask gets it |
-| `--auto-resolve=false` | do not resolve the turn as soon as both sides lock; the GM presses *Resolve turn* instead |
+| `--auto-resolve=false` | do not resolve the turn as soon as every side in play locks; the GM presses *Resolve turn* instead |
 | `--scenario=C:\maps\battle.bmsave` | load a scenario at startup |
 | `--quit-after=60` | shut down after a while (handy for tests) |
 
 A player whose connection gets no answer is told so after about twelve seconds, rather than being left waiting. If the Game Master drops out, the game waits where it is and the GM can rejoin the server (with the password) to carry on.
 
-The GM can plot orders for both sides, so a whole game can also be run from one PC.
+The GM can plot orders for any side, so a whole game can also be run from one PC.
 
 ## Turn sequence
 
 1. **Plot**: each side plots moves and fire orders. A player only sees their own side's orders.
-2. **Lock in**: when both sides are locked the turn resolves (or the GM presses *Resolve turn*).
+2. **Lock in**: when every side in play is locked the turn resolves (or the GM presses *Resolve turn*).
 3. **Movement**: every block moves at once. Enemy blocks that touch stop dead, deadlocked. Blocks with no morale ignore their orders and rout.
 4. **Missile fire**: the GM reviews a list of shots and can change any number before applying it. Every block that fires spends 1 ammo.
 5. **Melee**: each fight comes up in turn with both blocks outlined in white. The GM picks a result for each side.
@@ -68,7 +68,7 @@ The GM can plot orders for both sides, so a whole game can also be run from one 
 - **Play**: plot orders for either side.
 - **Units**: add, duplicate, delete and edit blocks. Drag to move, right-drag to turn. A block's *Role* can be Melee, Missile or Supply wagon; a missile block carries ammo, and any block can be ticked as carrying supplies, which gives it a supply radius and a surplus.
 - **Terrain**: mark rough, impassable, height, slope and horrible engagement areas as rectangles or freehand shapes, then edit their numbers. Click an area to edit it; **Ctrl-click or drag a box** to pick several, and *Combine areas* (Ctrl+M) merges them into the union of their outlines, keeping the numbers of the one picked first. They must all touch: an area here is a single piece with no holes, so a gap enclosed by the union is filled in, and areas that do not meet cannot be joined. Every area can also block line of sight — from both sides, or from outside, where a block inside it shoots out freely but is seen once it fires — and you can tick either or both. *Erase box* and *Erase freehand* pare existing areas back: a shape that cuts a corner off trims it, and one that cuts right across an area splits it in two, both keeping the area's numbers. An erase dropped entirely inside an area cannot cut a hole in it, so it does nothing — erase from the edge instead. Or press *Load terrain markers* and choose a copy of the map painted in the marker colours — yellow impassable, green rough, blue slope, red horrible, white or magenta height — and the areas are traced out for you, scaled to the map. Any shade of those colours works, and a painted, textured or dithered marker is fine; a transparent background stays empty, and there is no limit on how many areas it makes, so a finely painted marker comes back with its fine shapes. A picture that is not a marker drawing at all (a map, say) will still be read as whatever its colours match, so look at what it found and delete what you do not want — a whole selection of areas can be removed at once with Ctrl-click or a box drag and Delete.
-- **Map**: load the map image, set how many movement units (MU) wide it is, and how far blocks can see each other, save and load scenarios. The map tab also has **Import terrain (advanced)**, which takes a standard Block Move map — the painted kind, like "map 1" — and reads the terrain out of the art itself: woods and orchards (green canopy) become rough, a wood as one area and a lone tree as a small patch of its own; buildings (roofs, together with their stone walls) become rough; ploughed fields, heath and bare earth (pale warm washes) become rough; rivers and standing water (pale blue) impassable; and loose rock and boulders impassable. Roads, cobbles and open ground are left alone, and it tells a pale cobbled path from a pale field by their shapes, a field being a broad patch and a path a thin thread. It takes about ten seconds on a full-size map, and it is a reading of a painting rather than a survey, so look at what it found and correct what it got wrong: it is best at the big shapes — woodland and water — and worst at telling a small boulder from a speck of bare earth. Either importer sends its areas up to the server in batches, so a map's worth of terrain arrives in one go however many hundreds of areas it makes.
+- **Map**: load the map image, set how many movement units (MU) wide it is, how far blocks can see each other, and which sides are **allies** of which; save and load scenarios. The map tab also has **Import terrain (advanced)**, which takes a standard Block Move map — the painted kind, like "map 1" — and reads the terrain out of the art itself: woods and orchards (green canopy) become rough, a wood as one area and a lone tree as a small patch of its own; buildings (roofs, together with their stone walls) become rough; ploughed fields, heath and bare earth (pale warm washes) become rough; rivers and standing water (pale blue) impassable; and loose rock and boulders impassable. Roads, cobbles and open ground are left alone, and it tells a pale cobbled path from a pale field by their shapes, a field being a broad patch and a path a thin thread. It takes about ten seconds on a full-size map, and it is a reading of a painting rather than a survey, so look at what it found and correct what it got wrong: it is best at the big shapes — woodland and water — and worst at telling a small boulder from a speck of bare earth. Either importer sends its areas up to the server in batches, so a map's worth of terrain arrives in one go however many hundreds of areas it makes.
 
 ## How the rules are applied
 
@@ -143,6 +143,8 @@ Both formations take up the ground they are drawn on, so a square will not fit t
 **Annihilation.** Each fighter on the resolution sheet has an "Unit annihilated?" tick box. If the GM ticks it before pressing Apply (or Skip), the block is removed from the game on the spot, as if ground into paste. Nothing is applied automatically; this is entirely the GM's call.
 
 **Fog of war.** The Map tab has a *Units can see each other out to* distance, in MU. Left at 0 there is no fog and every player sees the whole map. Set it and each player is shown only their own blocks plus the enemy blocks one of their own can spot: within that distance, and with any area that blocks line of sight hiding what is behind it. A block standing inside a blocking area sees past it. Each area also has a *Vision for blocks inside* figure, in MU: a hilltop adds to the distance its garrison can spot over, a wood takes away from it, and a block can never spot less than nothing. The Game Master always sees everything. Note that the fog hides blocks from the other player's view, but does not stop a block being *ordered* to fire at something it cannot see — police that between you, or leave the fog off.
+
+**Allies.** The four sides need not all be against one another: the Map tab has a tick box for every pair of sides — *Red and Blue are allies*, and so on — and a pair that is ticked are friends. Allies pass and jostle by one another the way one side's blocks do, never shoot or fight each other, do not run from one another when routing, and each side always sees its allies' blocks, fog of war or no fog. Ticking a pair does not change who gives orders: each side still plots and locks its own, and only its own. Every pair left unticked are enemies as usual. Alliances can be changed at any moment — between turns, or in the middle of a game — so sides can band together against a third, or fall out again.
 
 **Recovery.** After melee, every block that took no part in the turn's fighting is listed. A block that fought, was shot at, or fired its own missiles this turn does not recover. The list shows how much organization and morale each block regains (set per block in the Units tab; the default is 1 and 1). The GM can adjust any figure, or set it to 0, before applying. Blocks cannot pass their maximum. A routed block that rests gets its morale back above 0 and rallies.
 

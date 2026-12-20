@@ -82,6 +82,8 @@ class World:
 	var imp: Array = []
 	var adv: Array = []
 	var blocks: Array = []
+	# The pairs of sides the Game Master has allied; everyone else is an enemy.
+	var allies: Array = []
 	var hit_kind := 0
 	var hit_other: Mover = null
 	# The Game Master's rulings on wedges breaking through, keyed "wedge:foe":
@@ -201,6 +203,7 @@ static func make_world(state: Dictionary) -> World:
 	wd.rect = Rect2(0.0, 0.0, float(mp["w"]), float(mp["h"]))
 	wd.ppm = float(mp["w"]) / maxf(float(mp["width_mu"]), 0.001)
 	wd.rulings = state.get("breakthroughs", {})
+	wd.allies = state.get("allies", [])
 	for z: Dictionary in state["zones"]:
 		var poly: PackedVector2Array = z["poly"]
 		if poly.size() < 3:
@@ -341,6 +344,11 @@ static func _can_overrun(m: Mover) -> bool:
 	return m.u["branch"] == "cavalry" and not m.rout and not Defs.is_routing(m.u)
 
 
+# True when these two blocks are on the same side, allies included.
+static func _friends(wd: World, a: Mover, b: Mover) -> bool:
+	return Defs.allied(wd.allies, a.team, b.team)
+
+
 static func _linked(m: Mover, o: Mover, ppm: float) -> bool:
 	var tol := LINK_GAP * ppm
 	return obb_overlap(m.pos, m.rot, m.w + tol * 2.0, m.d + tol * 2.0, o.pos, o.rot, o.w, o.d)
@@ -442,14 +450,14 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 		var rr := m.rad + o.rad
 		if pos.distance_squared_to(o.pos) > rr * rr:
 			continue
-		if rotating and o.team == m.team and _linked(m, o, wd.ppm):
+		if rotating and _friends(wd, o, m) and _linked(m, o, wd.ppm):
 			continue
 		# Cavalry rides through routed enemies instead of stopping against them.
-		if o.team != m.team and _can_overrun(m) and Defs.is_routing(o.u):
+		if not _friends(wd, o, m) and _can_overrun(m) and Defs.is_routing(o.u):
 			continue
 		if not obb_overlap(pos, rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
 			continue
-		if o.team == m.team and _leeway(m, pos, rot, o, wd.ppm):
+		if _friends(wd, o, m) and _leeway(m, pos, rot, o, wd.ppm):
 			continue
 		# A wedge drives into the block in front of it. Ruled through, it passes
 		# right through and out the far side, paying for it in movement; ruled
@@ -457,7 +465,7 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 		# yet, a genuine drive into the block is noted and the whole movement
 		# stops there so the Game Master can be asked. A wedge that is running
 		# away is just a fleeing mass, so it is stopped like any other block.
-		if o.team != m.team and is_wedge(m.u) and not m.rout and not Defs.is_routing(m.u):
+		if not _friends(wd, o, m) and is_wedge(m.u) and not m.rout and not Defs.is_routing(m.u):
 			var key := _break_key(m.id, o.id)
 			var ruling := String(wd.rulings.get(key, ""))
 			if ruling == "stop":
@@ -477,9 +485,9 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 					wd.held_up = true
 				continue
 		# Units that already overlap (placed that way by the GM) may separate.
-		if o.team != m.team and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
+		if not _friends(wd, o, m) and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
 			continue
-		if o.team != m.team:
+		if not _friends(wd, o, m):
 			wd.hit_other = o
 			return HIT_UNIT
 		if friend == null:
@@ -532,7 +540,7 @@ static func _blocked(m: Mover, wd: World) -> float:
 	elif wd.hit_kind == HIT_UNIT:
 		var o: Mover = wd.hit_other
 		m.stopped_by = o
-		if o.team != m.team:
+		if not _friends(wd, o, m):
 			m.halted = true
 			# Cavalry is not stopped by a routed block that runs into it.
 			if not (_can_overrun(o) and Defs.is_routing(m.u)):
@@ -706,13 +714,14 @@ static func walk_rout(wd: World, units: Dictionary, u: Dictionary) -> Dictionary
 
 
 # Direction leading away from the enemy, with nearer enemies counting for more.
-static func rout_direction(units: Dictionary, u: Dictionary) -> Vector2:
+# Allies are not run from.
+static func rout_direction(allies: Array, units: Dictionary, u: Dictionary) -> Vector2:
 	var pos: Vector2 = u["pos"]
 	var away := Vector2.ZERO
 	var any := false
 	for id: int in units:
 		var o: Dictionary = units[id]
-		if o["team"] == u["team"]:
+		if Defs.allied(allies, o["team"], u["team"]):
 			continue
 		any = true
 		var d: Vector2 = pos - o["pos"]
@@ -727,7 +736,7 @@ static func rout_direction(units: Dictionary, u: Dictionary) -> Vector2:
 
 # A block with no morale left ignores its orders and runs in a straight line.
 static func make_rout_mover(wd: World, units: Dictionary, u: Dictionary) -> Mover:
-	var dir := rout_direction(units, u)
+	var dir := rout_direction(wd.allies, units, u)
 	if dir == Vector2.ZERO:
 		return make_mover(wd, u, [])
 	var pos: Vector2 = u["pos"]
@@ -937,17 +946,17 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 		var cands: Array = []
 		if mode == "target":
 			var tm: Mover = by_id.get(int(fire.get("target", -1)))
-			if tm != null and tm.team != m.team:
+			if tm != null and not _friends(wd, tm, m):
 				cands.append(tm)
 		elif mode == "area":
 			var r: Rect2 = fire.get("rect", Rect2())
 			for c: Mover in movers:
-				if c.team != m.team and r.has_point(c.pos):
+				if not _friends(wd, c, m) and r.has_point(c.pos):
 					cands.append(c)
 		elif mode == "at_will":
 			# Fire at will: everything in range and in sight, wherever it is.
 			for c: Mover in movers:
-				if c.team != m.team:
+				if not _friends(wd, c, m):
 					cands.append(c)
 		for c: Mover in cands:
 			var band := can_shoot(wd, m, c, movers, orders)
@@ -1004,6 +1013,7 @@ static func run_supply(state: Dictionary) -> Array:
 	if ids.size() < 2:
 		return out
 	var ppm := float(state["map"]["w"]) / maxf(float(state["map"]["width_mu"]), 0.001)
+	var allies: Array = state.get("allies", [])
 	for sid: int in ids:
 		var s: Dictionary = units[sid]
 		if not is_supplier(s):
@@ -1018,6 +1028,9 @@ static func run_supply(state: Dictionary) -> Array:
 			if left <= 0.0:
 				break
 			var u: Dictionary = units[uid]
+			# A wagon feeds its friends, not the enemy.
+			if not Defs.allied(allies, s["team"], u["team"]):
+				continue
 			if s["pos"].distance_to(u["pos"]) > radius:
 				continue
 			var want_ammo: bool = u["role"] == "missile" and float(u.get("ammo", 0.0)) < float(u.get("ammo_max", 0.0))
@@ -1128,7 +1141,7 @@ static func _shift(m: Mover, delta: Vector2, wd: World, movers: Array, solid: bo
 	for o: Mover in movers:
 		if o == m:
 			continue
-		if o.team == m.team:
+		if _friends(wd, o, m):
 			if solid and _depth_into(m, np, m.rot, o) > _depth_into(m, m.pos, m.rot, o) + OVERLAP_EPS:
 				return false
 			continue
@@ -1172,7 +1185,7 @@ static func _settle(movers: Array, wd: World, before: Dictionary) -> bool:
 				var b: Mover = movers[j]
 				if before.has(_pair_key(a.id, b.id)):
 					continue
-				if a.team != b.team:
+				if not _friends(wd, a, b):
 					# Cavalry that ended its move inside a routed block brushes it aside
 					# if there is room, or else draws back, unless it is held in a fight.
 					# Neither is pushed into another block; failing that they stay as they are.
@@ -1452,7 +1465,7 @@ static func _note_pass_throughs(wd: World, movers: Array, found: Dictionary) -> 
 		else:
 			continue
 		for o: Mover in movers:
-			if o.team == m.team:
+			if _friends(wd, o, m):
 				continue
 			if by == "cavalry" and not Defs.is_routing(o.u):
 				continue
@@ -1727,7 +1740,7 @@ static func find_engagements(state: Dictionary) -> Array:
 		for j in range(i + 1, ids.size()):
 			var a: Dictionary = units[ids[i]]
 			var b: Dictionary = units[ids[j]]
-			if a["team"] == b["team"]:
+			if Defs.allied(wd.allies, a["team"], b["team"]):
 				continue
 			var f := _pair_fight(wd, a, b)
 			if f.is_empty():

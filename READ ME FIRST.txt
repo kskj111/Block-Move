@@ -1,7 +1,7 @@
 BlockMove
 =========
 
-A tabletop block wargame for two players and a Game Master, on one shared map.
+A tabletop block wargame for up to four players and a Game Master, on one shared map.
 
 GETTING STARTED
 ---------------
@@ -27,15 +27,15 @@ RUN THE SERVER (one machine, usually the one with the best connection)
 
 JOIN IT
   * Double-click BlockMove.exe. Type your name, the server's address, and the
-    port, pick Red, Blue or Spectator - or Game Master, with the password -
-    and press "Join server".
+    port, pick one of the four sides - Red, Blue, Purple or Green - or
+    Spectator, or Game Master, with the password - and press "Join server".
   * A third person can join as Spectator to watch.
   * The address box takes what a host hands out: "192.168.0.12", or
     "game.example.com:24555", pasted straight in.
 
 PLAY ON ONE PC INSTEAD
   * Press "Start a local game as Game Master" in the lobby. A server runs
-    inside the window and the GM can plot for both sides. Nothing is opened
+    inside the window and the GM can plot for any side. Nothing is opened
     to the network.
 
 Everyone must be running the same build. If the server is updated, the

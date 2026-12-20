@@ -28,6 +28,7 @@ const HELP_ORDERS := """Orders
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
  - Backspace undoes the last step. Delete clears the move.
  - T, O, V and H give a target, an overwatch area, fire at will or hold fire to every selected missile block. A missile block spends 1 ammo on any turn it fires, and a supply wagon tops friends back up.
+ - The Game Master can ally any pair of sides on the Map tab: allies march and see together, and will not shoot or fight one another.
 
 View
  - Mouse wheel zooms. Middle-drag pans, and so does right-drag with nothing selected.
@@ -42,8 +43,7 @@ var lbl_turn: Label
 var lbl_locks: Label
 var lbl_players: Label
 var btn_lock: Button
-var btn_lock_red: Button
-var btn_lock_blue: Button
+var lock_btns := {}
 var btn_resolve: Button
 var lbl_server: Label
 var banner: Label
@@ -73,6 +73,8 @@ var btn_zone_merge: Button
 
 var width_spin: SpinBox
 var spot_spin: SpinBox
+var ally_boxes: Array = []
+var lbl_allies: Label
 var map_info: Label
 var map_status: Label
 
@@ -250,12 +252,15 @@ func _build_hud() -> void:
 	btn_lock = _button("Lock in orders", _on_lock_mine)
 	btn_lock.visible = Game.role in Defs.TEAMS
 	hb.add_child(btn_lock)
-	btn_lock_red = _button("Lock Red", func() -> void: Game.set_lock("red", not Game.state["locked"]["red"]))
-	btn_lock_blue = _button("Lock Blue", func() -> void: Game.set_lock("blue", not Game.state["locked"]["blue"]))
+	for t: String in Defs.TEAMS:
+		var team := t
+		var lb := _button("Lock %s" % Defs.TEAM_NAMES[team], func() -> void: Game.set_lock(team, not Game.state["locked"][team]))
+		lb.visible = gm
+		hb.add_child(lb)
+		lock_btns[team] = lb
 	btn_resolve = _button("Resolve turn", func() -> void: Game.resolve_turn())
-	for b: Button in [btn_lock_red, btn_lock_blue, btn_resolve]:
-		b.visible = gm
-		hb.add_child(b)
+	btn_resolve.visible = gm
+	hb.add_child(btn_resolve)
 
 	banner = Label.new()
 	banner.anchor_right = 1.0
@@ -342,6 +347,18 @@ func _build_hud() -> void:
 
 
 func _build_play(vb: VBoxContainer, gm: bool) -> void:
+	# Like the Map tab, this one is taller than the panel and gets a scroll
+	# area of its own.
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(sc)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(col)
+	vb = col
 	info = RichTextLabel.new()
 	info.bbcode_enabled = true
 	info.fit_content = true
@@ -359,6 +376,8 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	row.add_child(btn_group)
 	btn_weld = _button("Weld (Ctrl+L)", func() -> void: board.toggle_weld())
 	row.add_child(btn_weld)
+	lbl_allies = _wrapped("")
+	vb.add_child(lbl_allies)
 	fire_box = VBoxContainer.new()
 	fire_box.add_theme_constant_override("separation", 4)
 	vb.add_child(fire_box)
@@ -385,7 +404,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	form_row.add_child(formation_pick)
 	if gm:
 		var cb := CheckBox.new()
-		cb.text = "Resolve as soon as both sides lock"
+		cb.text = "Resolve as soon as every side in play has locked"
 		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		cb.button_pressed = bool(Game.state.get("auto_resolve", true))
 		cb.toggled.connect(func(on: bool) -> void: Game.gm_set_auto_resolve(on))
@@ -464,6 +483,18 @@ func _build_terrain(vb: VBoxContainer) -> void:
 
 
 func _build_map(vb: VBoxContainer) -> void:
+	# Everything on this tab goes in a scroll area: with the importers, the
+	# alliance boxes and the notes, it is taller than the panel.
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(sc)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(col)
+	vb = col
 	vb.add_child(_button("Load map image...", func() -> void: _open_dialog("map")))
 	vb.add_child(_button("Load terrain markers...", func() -> void: _open_dialog("markers")))
 	vb.add_child(_button("Import terrain (advanced)...", func() -> void: _open_dialog("read_map")))
@@ -496,6 +527,21 @@ func _build_map(vb: VBoxContainer) -> void:
 	srow.add_child(spot_spin)
 	map_info = _wrapped("")
 	vb.add_child(map_info)
+	vb.add_child(HSeparator.new())
+	vb.add_child(_wrapped("Allies: tick a pair of sides and they treat one another as friends - march and see together, and never shoot or fight each other. Every pair left unticked are enemies. Alliances can be changed at any time, even between turns."))
+	ally_boxes = []
+	for i in Defs.TEAMS.size():
+		for j in range(i + 1, Defs.TEAMS.size()):
+			var a: String = Defs.TEAMS[i]
+			var b: String = Defs.TEAMS[j]
+			var cb := CheckBox.new()
+			cb.text = "%s and %s are allies" % [Defs.TEAM_NAMES[a], Defs.TEAM_NAMES[b]]
+			cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			var ta := a
+			var tb := b
+			cb.toggled.connect(func(on: bool) -> void: Game.gm_set_ally(ta, tb, on))
+			vb.add_child(cb)
+			ally_boxes.append([a, b, cb])
 	vb.add_child(HSeparator.new())
 	vb.add_child(_button("Save scenario...", func() -> void: _open_dialog("save")))
 	vb.add_child(_button("Load scenario...", func() -> void: _open_dialog("load")))
@@ -739,14 +785,18 @@ func _banner_text() -> String:
 	match st["phase"]:
 		"plot":
 			if Game.is_gm():
-				if locked["red"] and locked["blue"]:
-					return "Both sides are locked in. Press Resolve turn."
+				var all := true
+				for t: String in Defs.TEAMS:
+					if not locked[t]:
+						all = false
+				if all:
+					return "Every side is locked in. Press Resolve turn."
 				return ""
 			if Game.role in Defs.TEAMS:
 				if locked[Game.role]:
 					return "Orders locked. Waiting for the turn to resolve."
 				return "Plot your orders, then lock them in."
-			return "Both sides are plotting orders."
+			return "The sides are plotting orders."
 		"move":
 			return "All units are moving..."
 		"pursue":
@@ -772,8 +822,13 @@ func _refresh() -> void:
 	var plotting := phase == "plot"
 
 	lbl_turn.text = "  Turn %d  -  %s" % [int(st["turn"]), Defs.PHASE_NAMES[phase]]
-	lbl_locks.text = "Red: %s     Blue: %s" % [
-		"locked" if locked["red"] else "plotting", "locked" if locked["blue"] else "plotting"] if plotting else ""
+	if plotting:
+		var bits: Array = []
+		for t: String in Defs.TEAMS:
+			bits.append("%s: %s" % [Defs.TEAM_NAMES[t], "locked" if locked[t] else "plotting"])
+		lbl_locks.text = "   ".join(bits)
+	else:
+		lbl_locks.text = ""
 	var names: Array = []
 	for p: Dictionary in Game.peer_list:
 		names.append("%s (%s)" % [p["name"], "GM" if p["role"] == "gm" else Defs.TEAM_NAMES.get(p["role"], "watching")])
@@ -782,15 +837,17 @@ func _refresh() -> void:
 	if Game.role in Defs.TEAMS:
 		btn_lock.text = "Unlock orders" if locked[Game.role] else "Lock in orders"
 		btn_lock.disabled = not plotting
-	btn_lock_red.text = "Unlock Red" if locked["red"] else "Lock Red"
-	btn_lock_blue.text = "Unlock Blue" if locked["blue"] else "Lock Blue"
-	btn_lock_red.disabled = not plotting
-	btn_lock_blue.disabled = not plotting
+	for t: String in Defs.TEAMS:
+		var lb: Button = lock_btns[t]
+		lb.text = "Unlock %s" % Defs.TEAM_NAMES[t] if locked[t] else "Lock %s" % Defs.TEAM_NAMES[t]
+		lb.disabled = not plotting
 	btn_resolve.disabled = not plotting
 	banner.text = _banner_text()
 
 	var uid := board.sel_unit
 	var has_unit: bool = st["units"].has(uid)
+	var who := Defs.allies_text(st.get("allies", []))
+	lbl_allies.text = "Allies: %s" % who if who != "" else "Every side is against every other."
 	var grp: Array = board.group()
 	if board.sel_ids.size() > 1:
 		info.text = _group_text()
@@ -841,6 +898,11 @@ func _refresh() -> void:
 			width_spin.set_value_no_signal(float(mp["width_mu"]))
 		if not is_equal_approx(spot_spin.value, float(mp.get("spot_mu", 0.0))):
 			spot_spin.set_value_no_signal(float(mp.get("spot_mu", 0.0)))
+		for entry: Array in ally_boxes:
+			var box: CheckBox = entry[2]
+			var want := Defs.allied(st.get("allies", []), entry[0], entry[1])
+			if box.button_pressed != want:
+				box.set_pressed_no_signal(want)
 		var ppm := float(mp["w"]) / maxf(float(mp["width_mu"]), 0.001)
 		map_info.text = "%s, %d x %d pixels.\n1 MU = %.1f pixels. The map is %s MU wide and %s MU tall." % [
 			"Map image loaded" if Game.map_texture != null else "No map image yet",

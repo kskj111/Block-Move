@@ -177,7 +177,7 @@ func c_hello(pname: String, want: String, password: String) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if peers.has(id):
 		return
-	if not (want in ["red", "blue", "spectator", "gm"]):
+	if not (want in Defs.TEAMS or want == "spectator" or want == "gm"):
 		want = "spectator"
 	if want == "gm":
 		if gm_password != "" and password != gm_password:
@@ -247,6 +247,11 @@ func c_gm_spot(v: float) -> void:
 @rpc("any_peer", "call_remote", "reliable")
 func c_gm_auto_resolve(on: bool) -> void:
 	set_auto_resolve(multiplayer.get_remote_sender_id(), on)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func c_gm_set_ally(a: String, b: String, on: bool) -> void:
+	set_ally(multiplayer.get_remote_sender_id(), a, b, on)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -377,8 +382,9 @@ func touch() -> void:
 		Game._srv_state(state)
 
 
-# The blocks a side can see: its own, and any enemy block one of its own can
-# spot. With the map's spotting distance at 0 the fog is off and all are shown.
+# The blocks a side can see: its own and its allies', and any enemy block one
+# of its own can spot. With the map's spotting distance at 0 the fog is off and
+# all are shown.
 func _visible_units(team: String) -> Dictionary:
 	var base := float(state["map"].get("spot_mu", 0.0))
 	if base <= 0.0:
@@ -387,9 +393,11 @@ func _visible_units(team: String) -> Dictionary:
 	var mine: Array = []
 	var out := {}
 	for uid: int in state["units"]:
-		if state["units"][uid]["team"] == team:
-			mine.append(uid)
+		# Allied blocks are shown as freely as a side's own.
+		if Defs.allied(wd.allies, state["units"][uid]["team"], team):
 			out[uid] = state["units"][uid]
+			if state["units"][uid]["team"] == team:
+				mine.append(uid)
 	if mine.is_empty():
 		return out
 	var ranges := {}
@@ -408,8 +416,8 @@ func _visible_units(team: String) -> Dictionary:
 func _state_for(r: String) -> Dictionary:
 	var s := state.duplicate(false)
 	# A player sees their own side's orders; a spectator none at all. The Game
-	# Master sees every order, because they plot for both sides.
-	if r == "red" or r == "blue":
+	# Master sees every order, because they plot for any side.
+	if r in Defs.TEAMS:
 		var visible := {}
 		for uid: int in state["orders"]:
 			if state["units"].has(uid) and state["units"][uid]["team"] == r:
@@ -418,7 +426,7 @@ func _state_for(r: String) -> Dictionary:
 	elif r != "gm":
 		s["orders"] = {}
 	# A player only sees their own side's formations and welds.
-	if r == "red" or r == "blue":
+	if r in Defs.TEAMS:
 		var mine: Array = []
 		for g: Array in state["groups"]:
 			if not g.is_empty() and state["units"].has(g[0]) and state["units"][g[0]]["team"] == r:
@@ -552,7 +560,7 @@ func _upgrade(st: Dictionary) -> Dictionary:
 		st["fought"] = {}
 		st["fled"] = {}
 		st["stopped"] = {}
-	st["locked"] = {"red": false, "blue": false}
+	st["locked"] = Defs.fresh_locks()
 	return st
 
 
@@ -820,8 +828,33 @@ func _apply_lock(team: String, on: bool) -> void:
 	state["locked"][team] = on
 	_log("%s %s." % [Defs.TEAM_NAMES[team], "locked in orders" if on else "unlocked orders"])
 	commit()
-	if bool(state.get("auto_resolve", true)) and state["locked"]["red"] and state["locked"]["blue"]:
+	# With the auto-resolve option on, the turn goes as soon as every side a
+	# player is sitting on has locked. Sides nobody plays do not hold it up.
+	if bool(state.get("auto_resolve", true)) and _all_played_locked():
 		resolve_turn(0)
+
+
+# True when every side that is being played is locked in. A side is being
+# played when a player is sitting on it; with nobody but the Game Master
+# around, every side that has blocks on the map counts, so a game on one PC
+# still goes as soon as the sides in play are locked.
+func _all_played_locked() -> bool:
+	var played := {}
+	for id: int in peers:
+		var r: String = peers[id]["role"]
+		if r in Defs.TEAMS:
+			played[r] = true
+	if played.is_empty():
+		for uid: int in state["units"]:
+			var t: String = state["units"][uid]["team"]
+			if t in Defs.TEAMS:
+				played[t] = true
+	if played.is_empty():
+		return false
+	for t: String in played:
+		if not state["locked"].get(t, false):
+			return false
+	return true
 
 
 # ------------------------------------------------------------ turn engine
@@ -859,7 +892,7 @@ func resolve_turn(from_id: int) -> void:
 	for uid: int in state["units"]:
 		var u: Dictionary = state["units"][uid]
 		_move_from[uid] = {"pos": u["pos"], "rot": u["rot"]}
-	state["locked"] = {"red": true, "blue": true}
+	state["locked"] = Defs.fresh_locks(true)
 	_run_move_stage()
 
 
@@ -1309,7 +1342,7 @@ func apply_melee(from_id: int, d: Dictionary) -> void:
 func _next_turn() -> void:
 	state["turn"] = int(state["turn"]) + 1
 	state["phase"] = "plot"
-	state["locked"] = {"red": false, "blue": false}
+	state["locked"] = Defs.fresh_locks()
 	state["engagements"] = []
 	state["eng_index"] = 0
 	state["missile_report"] = []
@@ -1372,7 +1405,7 @@ func abort_to_plot(from_id: int) -> void:
 	_move_timer.stop()
 	_pending = {}
 	state["phase"] = "plot"
-	state["locked"] = {"red": false, "blue": false}
+	state["locked"] = Defs.fresh_locks()
 	state["engagements"] = []
 	state["missile_report"] = []
 	state["recovery"] = []
@@ -1461,6 +1494,28 @@ func set_auto_resolve(from_id: int, on: bool) -> void:
 	if not _is_gm(from_id):
 		return
 	state["auto_resolve"] = on
+	commit()
+
+
+# The Game Master allies two sides, or breaks them apart again. This can be
+# done at any time, which is the whole point: sides can switch about between
+# turns, or band together against a third.
+func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
+	if not _is_gm(from_id) or not (a in Defs.TEAMS) or not (b in Defs.TEAMS) or a == b:
+		return
+	var allies: Array = state["allies"]
+	var had := -1
+	for i in allies.size():
+		var pair: Array = allies[i]
+		if pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
+			had = i
+	if on and had < 0:
+		allies.append([a, b])
+	elif not on and had >= 0:
+		allies.remove_at(had)
+	else:
+		return
+	_log("%s and %s are %s." % [Defs.TEAM_NAMES[a], Defs.TEAM_NAMES[b], "allies" if on else "enemies again"])
 	commit()
 
 
@@ -1701,8 +1756,12 @@ func load_demo(from_id: int) -> void:
 		["cavalry", false, "missile", "Horse Archers"],
 		["other", false, "wagon", "Supply Train"],
 	]
+	# Where each side's column starts, left to right. Red and blue keep the
+	# places they have always had; purple takes the far left and green the
+	# far right, clear of the lanes the showcase rides down the middle.
+	var places := {"red": 0.3, "blue": 0.7, "purple": 0.15, "green": 0.85}
 	for team: String in Defs.TEAMS:
-		var x := w * (0.3 if team == "red" else 0.7)
+		var x := w * float(places.get(team, 0.5))
 		for i in setups.size():
 			var s: Array = setups[i]
 			var id: int = state["next_id"]
