@@ -454,6 +454,8 @@ func _build_terrain(vb: VBoxContainer) -> void:
 func _build_map(vb: VBoxContainer) -> void:
 	vb.add_child(_button("Load map image...", func() -> void: _open_dialog("map")))
 	vb.add_child(_button("Load terrain markers...", func() -> void: _open_dialog("markers")))
+	vb.add_child(_button("Import terrain (advanced)...", func() -> void: _open_dialog("read_map")))
+	vb.add_child(_wrapped("Import terrain (advanced): give it a standard Block Move map and it reads the terrain out of the art itself - woods and orchards become rough, buildings rough, rivers and loose rock impassable. Roads, fields and open ground are left alone. It is a reading of a painting rather than a survey, so check what it found and correct what it got wrong."))
 	vb.add_child(_wrapped("Terrain markers: paint the zones on a copy of the map, one colour per kind - yellow impassable, green rough, blue slope, red horrible, white or magenta height - then load that image here and the areas are made for you. Any shade of the colour will do, and a transparent background stays empty; black is left alone."))
 	var row := HBoxContainer.new()
 	vb.add_child(row)
@@ -565,6 +567,8 @@ func _on_file(path: String) -> void:
 			err = Game.load_map_image(path)
 		"markers":
 			err = Game.load_terrain_markers(path)
+		"read_map":
+			err = Game.load_terrain_from_map(path)
 		"save":
 			if path.get_extension().to_lower() != "bmsave":
 				path += ".bmsave"
@@ -598,6 +602,7 @@ func _unit_text(uid: int) -> String:
 	var cas_col := "#ff6666" if cas >= mag - 1 else "#c8b070"
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += " (at %d it is cut down 25%%)\n" % mag
+	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
 	t += "Move %s MU, back %s MU, turn costs %s MU per 90 degrees\n" % [_num(u["move"]), _num(u["back"]), _num(u["turn_cost"])]
 	var mates: Array = Game.weld_members(uid)
 	if mates.size() >= 2:

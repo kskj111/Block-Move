@@ -1,0 +1,16 @@
+# Godot's import cache and editor state: rebuilt on open, never worth keeping.
+.godot/
+
+# Build outputs. The executables are ~100 MB each; they belong in the build
+# folder, not in the project.
+*.exe
+*.dll
+*.pck
+*.zip
+
+# Saved games and scenarios.
+*.bmsave
+
+# Anything the editor leaves lying about.
+*.tmp
+*.translation

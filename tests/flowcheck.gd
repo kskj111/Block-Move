@@ -522,6 +522,10 @@ func _go() -> void:
 		int(units[victim]["casualties"]) == 0, str(units[victim]["casualties"]))
 	check("the magnitude is editable, and defaults to three",
 		int(units[hitter].get("magnitude", 0)) == 3, str(units[hitter].get("magnitude")))
+	check("quality sits alongside it, and defaults to three",
+		int(units[hitter].get("quality", 0)) == 3, str(units[hitter].get("quality")))
+	Server.set_unit_field(1, hitter, "quality", 5)
+	check("and the Game Master can set it", int(units[hitter]["quality"]) == 5, str(units[hitter]["quality"]))
 
 	print("Solo server")
 	check("a game on one PC runs a server inside the window", Game.is_solo(), str(Game.is_solo()))

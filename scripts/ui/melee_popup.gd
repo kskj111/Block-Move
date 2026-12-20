@@ -199,11 +199,11 @@ func refresh() -> void:
 	for key: String in ["a", "b"]:
 		var u: Dictionary = a if key == "a" else b
 		_prev[key].set_unit(u)
-		_info[key].text = "%s\n%s\nOrg %d/%d   Morale %d/%d\nStamina %d/%d  (%s)\nInitiative %s" % [
+		_info[key].text = "%s\n%s\nOrg %d/%d   Morale %d/%d\nStamina %d/%d  (%s)\nInitiative %s   Quality %d" % [
 			u["name"], Defs.unit_class(u).capitalize(),
 			int(u["org"]), int(u["org_max"]), int(u["morale"]), int(u["morale_max"]),
 			int(u["stamina"]), int(u["stamina_max"]), _fight_note(u),
-			_num(float(u.get("initiative", 0.0)))]
+			_num(float(u.get("initiative", 0.0))), int(u.get("quality", 3))]
 
 	var lines: Array = []
 	lines.append("Fights are settled quickest first: this one settles at initiative %s." % _num(Sim.fight_initiative(st["units"], e)))

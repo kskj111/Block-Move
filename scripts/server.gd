@@ -274,8 +274,8 @@ func c_gm_erase_zones(shape: PackedVector2Array) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func c_gm_marker_zones(zones: Array, counts: Dictionary) -> void:
-	marker_zones(multiplayer.get_remote_sender_id(), zones, counts)
+func c_gm_marker_zones(zones: Array, counts: Dictionary, last: bool) -> void:
+	marker_zones(multiplayer.get_remote_sender_id(), zones, counts, last)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1391,7 +1391,7 @@ func add_zone(from_id: int, type: String, poly: PackedVector2Array) -> int:
 
 
 # Adds the areas read out of a colour-coded marker image on the GM's machine.
-func marker_zones(from_id: int, zones: Array, counts: Dictionary) -> void:
+func marker_zones(from_id: int, zones: Array, counts: Dictionary, last: bool = true) -> void:
 	if not _is_gm(from_id):
 		return
 	var added := 0
@@ -1407,8 +1407,9 @@ func marker_zones(from_id: int, zones: Array, counts: Dictionary) -> void:
 	var parts: Array = []
 	for t: String in counts:
 		parts.append("%d %s" % [int(counts[t]), Defs.ZONE_NAMES[t]])
-	_log("Terrain markers read: %d zones (%s)." % [added, ", ".join(parts) if not parts.is_empty() else "none"])
-	commit()
+	if last:
+		_log("Terrain markers read: %d zones (%s)." % [added, ", ".join(parts) if not parts.is_empty() else "none"])
+		commit()
 
 
 func find_zone(zid: int) -> Dictionary:

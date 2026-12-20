@@ -10,8 +10,12 @@ extends Node
 
 const Defs = preload("res://scripts/defs.gd")
 const TerrainImport = preload("res://scripts/terrain_import.gd")
+const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
 
 const CHUNK := 48000
+# How many terrain areas go up in one message. Several hundred polygons in a
+# single RPC is more than a packet will hold.
+const ZONE_CHUNK := 60
 
 signal state_changed
 signal map_changed
@@ -644,13 +648,58 @@ func load_terrain_markers(path: String) -> String:
 	for t: String in counts:
 		parts.append("%d %s" % [int(counts[t]), Defs.ZONE_NAMES[t]])
 	var added: int = res["zones"].size()
-	if _solo:
-		Server.marker_zones(1, res["zones"], counts)
-	else:
-		Server.rpc_id(1, "c_gm_marker_zones", res["zones"], counts)
+	_send_zones(res["zones"], counts)
 	if added == 0:
 		return "No terrain markers found in that image. Paint the zones in the marker colours."
 	return "Added %d terrain zones: %s" % [added, ", ".join(parts)]
+
+
+# Reads a standard Block Move map and works the terrain out of the art.
+func load_terrain_from_map(path: String) -> String:
+	if role != "gm":
+		return "Only the Game Master can add terrain."
+	var bytes := FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty():
+		return "Could not read that file."
+	var img := Image.new()
+	var ext := path.get_extension().to_lower()
+	var err := ERR_FILE_UNRECOGNIZED
+	match ext:
+		"png": err = img.load_png_from_buffer(bytes)
+		"jpg", "jpeg": err = img.load_jpg_from_buffer(bytes)
+		"webp": err = img.load_webp_from_buffer(bytes)
+		"bmp": err = img.load_bmp_from_buffer(bytes)
+	if err != OK or img.is_empty():
+		return "That file is not a PNG, JPG, WebP or BMP image."
+	var mp: Dictionary = state["map"]
+	var res := TerrainImportMap.build(img, Vector2(float(mp["w"]), float(mp["h"])))
+	if res.has("error"):
+		return res["error"]
+	var counts: Dictionary = res["counts"]
+	var parts: Array = []
+	for t: String in counts:
+		parts.append("%d %s" % [int(counts[t]), Defs.ZONE_NAMES[t]])
+	var added: int = res["zones"].size()
+	_send_zones(res["zones"], counts)
+	if added == 0:
+		return "No terrain could be read out of that map."
+	return "Read %d areas out of the map: %s" % [added, ", ".join(parts)]
+
+
+# The areas go up in batches. One RPC carrying several hundred polygons is more
+# than a packet will hold, and it would be dropped without a word.
+func _send_zones(zones: Array, counts: Dictionary) -> void:
+	if _solo:
+		Server.marker_zones(1, zones, counts, true)
+		return
+	if zones.is_empty():
+		Server.rpc_id(1, "c_gm_marker_zones", [], counts, true)
+		return
+	var off := 0
+	while off < zones.size():
+		var n := mini(ZONE_CHUNK, zones.size() - off)
+		Server.rpc_id(1, "c_gm_marker_zones", zones.slice(off, off + n), counts, off + n >= zones.size())
+		off += n
 
 
 # --------------------------------------------------------- save and load
