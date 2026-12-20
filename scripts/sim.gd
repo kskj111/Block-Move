@@ -811,6 +811,13 @@ static func height_reach(wd: World, u: Dictionary) -> float:
 	return height_at(wd, u["pos"]) * 2.0
 
 
+# The reach a shooter loses firing up at a target on higher ground: two
+# movement units for every level of height the target stands above it, so a
+# slope half a level up costs 1 MU of that.
+static func height_penalty(m: Mover, c: Mover) -> float:
+	return maxf(c.height - m.height, 0.0) * 2.0
+
+
 # Does the line from a to b cross this area's edge?
 static func _crosses(poly: PackedVector2Array, a: Vector2, b: Vector2) -> bool:
 	for i in poly.size():
@@ -881,7 +888,7 @@ static func _mode_blocks(mode: String, poly: PackedVector2Array, m: Mover, c: Mo
 # Returns the range band (0 short, 1 medium, 2 long) or -1 when m has no shot at c.
 static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dictionary = {}) -> int:
 	var reach := height_reach(wd, m.u)
-	var band := band_for(m.u, maxf(m.pos.distance_to(c.pos) / wd.ppm - reach, 0.0))
+	var band := band_for(m.u, maxf(m.pos.distance_to(c.pos) / wd.ppm - reach + height_penalty(m, c), 0.0))
 	if band < 0:
 		return -1
 	if m.u["front_only"]:
@@ -916,6 +923,9 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 	for m: Mover in movers:
 		if m.u["role"] != "missile" or m.rout or Defs.is_routing(m.u):
 			continue
+		# A block that has run out of ammo stays quiet, whatever its orders.
+		if float(m.u.get("ammo", 0.0)) <= 0.0:
+			continue
 		var o: Dictionary = orders.get(m.id, {})
 		var fire: Dictionary = o.get("fire", {})
 		var mode: String = fire.get("mode", "none")
@@ -934,6 +944,11 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 			for c: Mover in movers:
 				if c.team != m.team and r.has_point(c.pos):
 					cands.append(c)
+		elif mode == "at_will":
+			# Fire at will: everything in range and in sight, wherever it is.
+			for c: Mover in movers:
+				if c.team != m.team:
+					cands.append(c)
 		for c: Mover in cands:
 			var band := can_shoot(wd, m, c, movers, orders)
 			if band < 0:
@@ -945,6 +960,7 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 			var h: Dictionary = hits[m.id]
 			var bonus := defend_bonus(wd, m.pos, c.pos)
 			var armoured := armoured_against(m.pos, c)
+			var up := height_penalty(m, c)
 			if h.has(c.id):
 				var cur: Array = h[c.id]
 				var better := band < int(cur[0])
@@ -955,11 +971,114 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 				if better:
 					cur[0] = band
 					cur[2] = armoured
+					cur[3] = up
 				cur[1] = maxf(float(cur[1]), bonus)
 			else:
-				h[c.id] = [band, bonus, armoured]
+				h[c.id] = [band, bonus, armoured, up]
 			if rec:
 				shots.append([t, m.id, c.id])
+
+
+# ---------------------------------------------------------------- supply
+
+# A supply wagon is the Role of a block; any other block can also be ticked
+# as carrying supplies, which gives it the same radius and surplus.
+static func is_wagon(u: Dictionary) -> bool:
+	return str(u.get("role", "melee")) == "wagon"
+
+
+static func is_supplier(u: Dictionary) -> bool:
+	return is_wagon(u) or bool(u.get("supply", false))
+
+
+# Tops blocks up from the suppliers near them at the start of a turn: a block
+# within a supplier's supply radius has its ammo refilled to full, and a
+# supply block beside a wagon has its own surplus refilled. Every block
+# refilled costs that supplier 1 surplus, whatever it received; a supplier
+# with nothing left gives nothing. Returns what happened, for the log.
+static func run_supply(state: Dictionary) -> Array:
+	var units: Dictionary = state["units"]
+	var ids: Array = units.keys()
+	ids.sort()
+	var out: Array = []
+	if ids.size() < 2:
+		return out
+	var ppm := float(state["map"]["w"]) / maxf(float(state["map"]["width_mu"]), 0.001)
+	for sid: int in ids:
+		var s: Dictionary = units[sid]
+		if not is_supplier(s):
+			continue
+		var radius := float(s.get("supply_radius", 0.0)) * ppm
+		if radius <= 0.0:
+			continue
+		for uid: int in ids:
+			if uid == sid:
+				continue
+			var left := float(s.get("surplus", 0.0))
+			if left <= 0.0:
+				break
+			var u: Dictionary = units[uid]
+			if s["pos"].distance_to(u["pos"]) > radius:
+				continue
+			var want_ammo: bool = u["role"] == "missile" and float(u.get("ammo", 0.0)) < float(u.get("ammo_max", 0.0))
+			# Only a wagon refills a supply block's own surplus.
+			var want_sup: bool = is_wagon(s) and not is_wagon(u) \
+				and bool(u.get("supply", false)) and float(u.get("surplus", 0.0)) < float(u.get("surplus_max", 0.0))
+			if not want_ammo and not want_sup:
+				continue
+			var got := 0.0
+			if want_ammo:
+				got = float(u["ammo_max"]) - float(u["ammo"])
+				u["ammo"] = float(u["ammo_max"])
+			if want_sup:
+				u["surplus"] = float(u["surplus_max"])
+			s["surplus"] = maxf(0.0, left - 1.0)
+			out.append({"w": sid, "u": uid, "ammo": got, "refilled": want_sup, "left": float(s["surplus"])})
+	return out
+
+
+# ------------------------------------------------------------- terrain
+
+# The union of these outlines as one polygon, or an empty one when they do not
+# all join up into a single piece. An area in this game has no holes, so a hole
+# made by the union is filled in: only the outer contour is kept.
+static func merge_polys(polys: Array) -> PackedVector2Array:
+	var pieces: Array = []
+	for p: PackedVector2Array in polys:
+		if p.size() >= 3:
+			pieces.append(p)
+	if pieces.size() < 2:
+		return PackedVector2Array()
+	var joined := true
+	while joined and pieces.size() > 1:
+		joined = false
+		for i in pieces.size():
+			for j in range(i + 1, pieces.size()):
+				var merged: Array = Geometry2D.merge_polygons(pieces[i], pieces[j])
+				var outers: Array = []
+				for m: PackedVector2Array in merged:
+					if m.size() >= 3 and _is_outer(merged, m):
+						outers.append(m)
+				if outers.size() != 1:
+					continue
+				pieces[i] = outers[0]
+				pieces.remove_at(j)
+				joined = true
+				break
+			if joined:
+				break
+	if pieces.size() != 1:
+		return PackedVector2Array()
+	return pieces[0]
+
+
+# True for the outside of a shape rather than a hole in it.
+static func _is_outer(parts: Array, p: PackedVector2Array) -> bool:
+	var depth := 0
+	for q: PackedVector2Array in parts:
+		if q != p and Geometry2D.is_point_in_polygon(p[0], q):
+			depth += 1
+	return depth % 2 == 0
 
 
 # ---------------------------------------------------------------- settling
@@ -1203,13 +1322,14 @@ static func run(state: Dictionary) -> Dictionary:
 		var sm: Mover = by_id[sid]
 		var h: Dictionary = hits[sid]
 		var fire: Dictionary = orders[sid]["fire"]
-		var split := h.size() if fire["mode"] == "area" else 1
+		var split := h.size() if fire["mode"] in ["area", "at_will"] else 1
 		var tids: Array = h.keys()
 		tids.sort()
 		for tid: int in tids:
 			var b: String = Defs.BANDS[int(h[tid][0])]
 			var adv := float(h[tid][1])
 			var armoured: bool = h[tid][2]
+			var up := float(h[tid][3]) if h[tid].size() > 3 else 0.0
 			var dmg := shot_damage(sm.u, int(h[tid][0]), armoured)
 			# A block can be given extra damage, or less, against cavalry, per band.
 			var cav := Vector2.ZERO
@@ -1225,6 +1345,7 @@ static func run(state: Dictionary) -> Dictionary:
 				"adv": adv,
 				"cav": cav,
 				"reach": height_reach(wd, sm.u),
+				"up": up,
 				"armoured": armoured,
 			})
 

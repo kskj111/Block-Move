@@ -280,6 +280,16 @@ func c_gm_delete_zone(zid: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
+func c_gm_delete_zones(ids: Array) -> void:
+	delete_zones(multiplayer.get_remote_sender_id(), ids)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func c_gm_merge_zones(ids: Array) -> void:
+	merge_zones(multiplayer.get_remote_sender_id(), ids)
+
+
+@rpc("any_peer", "call_remote", "reliable")
 func c_gm_erase_zones(shape: PackedVector2Array) -> void:
 	erase_zones(multiplayer.get_remote_sender_id(), shape)
 
@@ -519,7 +529,9 @@ func _upgrade(st: Dictionary) -> Dictionary:
 			if not u.has(k):
 				u[k] = tmpl[k]
 	for z: Dictionary in st["zones"]:
-		var tmpl := Defs.new_zone(0, "rough", PackedVector2Array())
+		# A saved area keeps its own numbers; anything an older file is missing
+		# comes from the defaults of that kind of area.
+		var tmpl := Defs.new_zone(0, str(z.get("type", "rough")), PackedVector2Array())
 		for k: String in tmpl:
 			if not z.has(k):
 				z[k] = tmpl[k]
@@ -574,6 +586,8 @@ func _clean_orders(o: Dictionary) -> Dictionary:
 			fire = {"mode": "target", "target": rf["target"]}
 		elif rf.get("mode") == "area" and rf.get("rect") is Rect2:
 			fire = {"mode": "area", "rect": rf["rect"]}
+		elif rf.get("mode") == "at_will":
+			fire = {"mode": "at_will"}
 	return {"steps": steps, "fire": fire}
 
 
@@ -1079,6 +1093,7 @@ func apply_missile(from_id: int, rows: Array) -> void:
 	if not _is_gm(from_id) or state["phase"] != "missile":
 		return
 	var units: Dictionary = state["units"]
+	var fired := {}
 	for row in rows:
 		if not (row is Dictionary) or not units.has(row.get("s")) or not units.has(row.get("t")):
 			continue
@@ -1086,9 +1101,20 @@ func apply_missile(from_id: int, rows: Array) -> void:
 			continue
 		var org := float(row["org"])
 		var mor := float(row["mor"])
+		fired[int(row["s"])] = true
 		_log("%s shot %s at %s range: %s org, %s morale." % [
 			units[row["s"]]["name"], units[row["t"]]["name"], str(row.get("band", "?")), _num(org), _num(mor)])
 		_damage(row["t"], org, mor)
+	# Firing costs a point of ammo for the turn, however many targets it hit.
+	var spent: Array = fired.keys()
+	spent.sort()
+	for sid: int in spent:
+		var u: Dictionary = units[sid]
+		if float(u.get("ammo", 0.0)) <= 0.0:
+			continue
+		u["ammo"] = maxf(0.0, float(u["ammo"]) - 1.0)
+		if float(u["ammo"]) <= 0.0:
+			_log("  %s has fired its last shot." % u["name"])
 	state["missile_report"] = []
 	_begin_melee()
 	commit()
@@ -1323,6 +1349,18 @@ func _next_turn() -> void:
 		var fire: Dictionary = o.get("fire", {"mode": "none"})
 		if fire.get("mode") == "target" and not units.has(fire.get("target")):
 			o["fire"] = {"mode": "none"}
+	# Supplies are drawn as the turn begins: blocks within a supplier's radius
+	# refill their ammo, a supply block beside a wagon refills its surplus, and
+	# the supplier spends 1 surplus for each block it refills.
+	for r: Dictionary in Sim.run_supply(state):
+		var wn: String = units[r["w"]]["name"]
+		var un: String = units[r["u"]]["name"]
+		if float(r["ammo"]) > 0.0:
+			_log("%s draws from %s: ammo back to %s." % [un, wn, _num(units[r["u"]]["ammo"])])
+		if bool(r["refilled"]):
+			_log("%s refills its surplus from %s." % [un, wn])
+		if float(r["left"]) <= 0.0:
+			_log("  %s has no supplies left." % wn)
 	_log("Turn %d begins." % int(state["turn"]))
 	print("Turn %d begins." % int(state["turn"]))
 
@@ -1597,6 +1635,57 @@ func delete_zone(from_id: int, zid: int) -> void:
 			return
 
 
+# Removes every area in the list in one go.
+func delete_zones(from_id: int, ids: Array) -> void:
+	if not _is_gm(from_id):
+		return
+	var zones: Array = state["zones"]
+	var removed := 0
+	for i in range(zones.size() - 1, -1, -1):
+		if zones[i]["id"] in ids:
+			zones.remove_at(i)
+			removed += 1
+	if removed > 0:
+		_log("Terrain erased: %d area%s removed." % [removed, "" if removed == 1 else "s"])
+		commit()
+
+
+# Combines several areas into one: the union of their outlines, keeping the
+# numbers of the first, which is the main area of the selection. They must all
+# touch, because an area here is a single piece with no holes.
+func merge_zones(from_id: int, ids: Array) -> void:
+	if not _is_gm(from_id):
+		return
+	var want: Array = []
+	for zid in ids:
+		if zid is int and not (zid in want) and not find_zone(zid).is_empty():
+			want.append(zid)
+	if want.size() < 2:
+		return
+	var primary: Dictionary = find_zone(want[0])
+	var polys: Array = []
+	for zid: int in want:
+		polys.append(find_zone(zid)["poly"])
+	var union := Sim.merge_polys(polys)
+	if union.is_empty():
+		_log("Cannot combine %d areas: they are not all touching." % want.size())
+		commit()
+		return
+	var out: Array = []
+	for z: Dictionary in state["zones"]:
+		if z["id"] == primary["id"]:
+			z["poly"] = union
+			out.append(z)
+		elif z["id"] in want:
+			continue
+		else:
+			out.append(z)
+	state["zones"].clear()
+	state["zones"].append_array(out)
+	_log("Combined %d areas into one." % want.size())
+	commit()
+
+
 func load_demo(from_id: int) -> void:
 	if not _is_gm(from_id):
 		return
@@ -1610,6 +1699,7 @@ func load_demo(from_id: int) -> void:
 		["infantry", false, "missile", "Shot"],
 		["cavalry", true, "melee", "Lancers"],
 		["cavalry", false, "missile", "Horse Archers"],
+		["other", false, "wagon", "Supply Train"],
 	]
 	for team: String in Defs.TEAMS:
 		var x := w * (0.3 if team == "red" else 0.7)

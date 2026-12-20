@@ -71,7 +71,7 @@ func _gm() -> void:
 	check("gm: map came back and shows", got_map, "")
 
 	Game.load_demo()
-	var demo: bool = await _until(func() -> bool: return Game.state["units"].size() == 8, 20.0)
+	var demo: bool = await _until(func() -> bool: return Game.state["units"].size() == 10, 20.0)
 	check("gm: demo units arrived", demo, str(Game.state["units"].size()))
 
 	# Scenarios: the GM saves their own copy, and loading one sends it to the
@@ -85,7 +85,7 @@ func _gm() -> void:
 	check("gm: a block was deleted", gone, str(Game.state["units"].size()))
 	var load_err: String = Game.load_scenario(scen)
 	check("gm: scenario sent to the server", load_err == "", load_err)
-	var back: bool = await _until(func() -> bool: return Game.state["units"].size() == 8, 15.0)
+	var back: bool = await _until(func() -> bool: return Game.state["units"].size() == 10, 15.0)
 	check("gm: the loaded scenario came back with every block", back, str(Game.state["units"].size()))
 
 	var joined: bool = await _until(func() -> bool: return Game.peer_list.size() >= 2, 30.0)
@@ -103,6 +103,22 @@ func _gm() -> void:
 	Game.toggle_weld([blue[0], blue[1]])
 	var welded: bool = await _until(func() -> bool: return Game.state["welds"].size() == 1 and Game.state["welds"][0].size() == 2, 10.0)
 	check("gm: two touching blue blocks welded", welded, str(Game.state["welds"]))
+
+	# Terrain areas go up to the server, combine there, and come back.
+	# Over the network an add returns no id, so take them from the state.
+	Game.add_zone("rough", PackedVector2Array([Vector2(300, 300), Vector2(500, 300), Vector2(500, 500), Vector2(300, 500)]))
+	Game.add_zone("height", PackedVector2Array([Vector2(450, 350), Vector2(650, 350), Vector2(650, 550), Vector2(450, 550)]))
+	var zoned: bool = await _until(func() -> bool: return Game.state["zones"].size() == 2, 10.0)
+	var zone_ids: Array = []
+	for z: Dictionary in Game.state["zones"]:
+		zone_ids.append(int(z["id"]))
+	check("gm: the areas arrived", zoned and zone_ids.size() == 2, str(zone_ids))
+	Game.merge_zones([zone_ids[0], zone_ids[1]])
+	var merged_zone: bool = await _until(func() -> bool: return Game.state["zones"].size() == 1 and int(Game.state["zones"][0]["id"]) == zone_ids[0], 10.0)
+	check("gm: two touching areas were combined by the server", merged_zone, str(Game.state["zones"].size()))
+	Game.delete_zones(zone_ids)
+	var cleaned: bool = await _until(func() -> bool: return Game.state["zones"].is_empty(), 10.0)
+	check("gm: the areas were removed again", cleaned, str(Game.state["zones"].size()))
 
 	var bpos: Vector2 = Game.state["units"][blue[0]]["pos"]
 	Game.set_orders(blue[0], {"steps": [{"p": bpos + Vector2(20, 0), "back": true, "face": null}], "fire": {"mode": "none"}})
@@ -177,7 +193,7 @@ func _gm() -> void:
 
 func _client() -> void:
 	Game.timeline_started.connect(func(_tl: Dictionary) -> void: got_timeline = true)
-	var ready: bool = await _until(func() -> bool: return Game.role == "red" and Game.state["units"].size() == 8 and Game.map_texture != null, 30.0)
+	var ready: bool = await _until(func() -> bool: return Game.role == "red" and Game.state["units"].size() == 10 and Game.map_texture != null, 30.0)
 	check("client: joined as red, with map and blocks", ready, "%s %s %s" % [Game.role, Game.state["units"].size(), Game.map_texture != null])
 	if not ready:
 		tree.quit(1)

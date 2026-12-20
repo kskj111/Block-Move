@@ -18,6 +18,7 @@ var mode := "orders"
 var sel_unit := -1
 var sel_ids: Array = []
 var sel_zone := -1
+var sel_zones: Array = []
 var zone_tool := "select"
 var zone_type := "rough"
 var fire_pick := ""
@@ -28,6 +29,7 @@ var _press_screen := Vector2.ZERO
 var _previews := {}
 var _collapse_to := -1
 var _box_add := false
+var _zone_add := false
 var _zone_pts := PackedVector2Array()
 var _rect_a := Vector2.ZERO
 var _rect_b := Vector2.ZERO
@@ -290,7 +292,46 @@ func _group_ref(grp: Array) -> int:
 
 func select_zone(zid: int) -> void:
 	sel_zone = zid
+	sel_zones = [zid] if zid >= 0 else []
 	selection_changed.emit()
+
+
+# Ctrl-clicking an area adds it to the selection or takes it back out. The
+# first area picked stays the main one, whose numbers the form shows.
+func toggle_select_zone(zid: int) -> void:
+	if zid < 0:
+		return
+	if zid in sel_zones:
+		sel_zones.erase(zid)
+		if sel_zone == zid:
+			sel_zone = sel_zones[0] if not sel_zones.is_empty() else -1
+	else:
+		sel_zones.append(zid)
+		if sel_zone < 0:
+			sel_zone = zid
+	selection_changed.emit()
+
+
+# A box drag over the map picks every area whose middle lies inside it.
+func select_zones(ids: Array, additive: bool) -> void:
+	var out: Array = sel_zones.duplicate() if additive else []
+	for zid: int in ids:
+		if not (zid in out):
+			out.append(zid)
+	sel_zones = out
+	if out.is_empty():
+		sel_zone = -1
+	elif not (sel_zone in out):
+		sel_zone = out[0]
+	selection_changed.emit()
+
+
+# Combines the selected areas into the main one: the union of their outlines,
+# keeping the numbers of the one picked first. They must all touch.
+func merge_zones() -> void:
+	if mode != "terrain" or sel_zones.size() < 2:
+		return
+	Game.merge_zones(sel_zones)
 
 
 func set_mode(m: String) -> void:
@@ -355,8 +396,11 @@ func _on_state() -> void:
 		if not (sel_unit in kept):
 			sel_unit = kept.back() if not kept.is_empty() else -1
 		selection_changed.emit()
-	if sel_zone >= 0 and Game.find_zone(sel_zone).is_empty():
-		sel_zone = -1
+	var kept_zones: Array = sel_zones.filter(func(i: int) -> bool: return not Game.find_zone(i).is_empty())
+	if kept_zones.size() != sel_zones.size() or (sel_zone >= 0 and not (sel_zone in kept_zones)):
+		sel_zones = kept_zones
+		if not (sel_zone in kept_zones):
+			sel_zone = kept_zones[0] if not kept_zones.is_empty() else -1
 		selection_changed.emit()
 	if st["phase"] != "plot":
 		fire_pick = ""
@@ -575,7 +619,16 @@ func _left_press(sp: Vector2) -> void:
 				return
 			match zone_tool:
 				"select":
-					select_zone(zone_at(wp))
+					var z := zone_at(wp)
+					if Input.is_key_pressed(KEY_CTRL):
+						if z >= 0:
+							toggle_select_zone(z)
+					else:
+						select_zone(z)
+					_zone_add = Input.is_key_pressed(KEY_CTRL)
+					_drag = "zone_box"
+					_rect_a = wp
+					_rect_b = wp
 				"rect", "erase_rect":
 					_drag = "zone_rect"
 					_rect_a = wp
@@ -629,12 +682,14 @@ func _key(code: int) -> void:
 				clear_orders()
 			elif mode == "units" and sel_unit >= 0 and _can_edit():
 				Game.delete_unit(sel_unit)
-			elif mode == "terrain" and sel_zone >= 0 and _can_edit():
-				Game.delete_zone(sel_zone)
+			elif mode == "terrain" and not sel_zones.is_empty() and _can_edit():
+				Game.delete_zones(sel_zones)
 		KEY_T:
 			start_fire_pick("target")
 		KEY_O:
 			start_fire_pick("area")
+		KEY_V:
+			fire_at_will()
 		KEY_H:
 			hold_fire()
 		KEY_G:
@@ -643,6 +698,9 @@ func _key(code: int) -> void:
 		KEY_L:
 			if Input.is_key_pressed(KEY_CTRL):
 				toggle_weld()
+		KEY_M:
+			if Input.is_key_pressed(KEY_CTRL):
+				merge_zones()
 		KEY_F:
 			fit_view()
 
@@ -719,7 +777,7 @@ func _drag_update(ms: Vector2) -> void:
 					ang = snappedf(ang, PI / 12.0)
 				_rotate_weld(sel_unit, angle_difference(float(u["rot"]), ang))
 				Game.touch()
-		"zone_rect", "area":
+		"zone_rect", "zone_box", "area":
 			_rect_b = wp
 		"zone_free":
 			if _zone_pts[_zone_pts.size() - 1].distance_to(wp) > 6.0 / _zoom():
@@ -773,6 +831,14 @@ func _drag_end() -> void:
 					Game.erase_zones(poly)
 				else:
 					Game.add_zone(zone_type, poly)
+		"zone_box":
+			var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
+			if r.size.x > 8.0 / _zoom() or r.size.y > 8.0 / _zoom():
+				var ids: Array = []
+				for zn: Dictionary in Game.state["zones"]:
+					if r.has_point(_zone_centre(zn)):
+						ids.append(zn["id"])
+				select_zones(ids, _zone_add)
 		"zone_free":
 			var poly := _clean_polygon(_zone_pts)
 			if poly.size() >= 3:
@@ -1065,6 +1131,15 @@ func hold_fire() -> void:
 	_set_fire({"mode": "none"})
 
 
+# Fire at will: like overwatch, but at every target in range and in sight
+# rather than only those inside a box.
+func fire_at_will() -> void:
+	if mode != "orders" or _shooters().is_empty():
+		return
+	fire_pick = ""
+	_set_fire({"mode": "at_will"})
+
+
 # Applies one fire order to every selected missile block. A target is only
 # given to blocks of the other side.
 func _set_fire(fire: Dictionary) -> void:
@@ -1154,6 +1229,12 @@ func _outline(poly: PackedVector2Array, col: Color, width: float) -> void:
 	draw_polyline(pts, col, width, true)
 
 
+static func _fmt(v: float) -> String:
+	if absf(v - roundf(v)) < 0.005:
+		return str(int(roundf(v)))
+	return "%.1f" % v
+
+
 func _can_fill(z: Dictionary) -> bool:
 	var poly: PackedVector2Array = z["poly"]
 	var key := hash(poly)
@@ -1181,11 +1262,28 @@ func _hatch(poly: PackedVector2Array, col: Color, spacing: float, width: float) 
 		k += spacing
 
 
+func _zone_centre(z: Dictionary) -> Vector2:
+	var poly: PackedVector2Array = z["poly"]
+	if poly.is_empty():
+		return Vector2.ZERO
+	var c := Vector2.ZERO
+	for p: Vector2 in poly:
+		c += p
+	return c / poly.size()
+
+
 func _draw_zones() -> void:
 	var z := _zoom()
 	for zn: Dictionary in Game.state["zones"]:
 		var poly: PackedVector2Array = zn["poly"]
 		if poly.size() < 3:
+			continue
+		var bb := Rect2(poly[0], Vector2.ZERO)
+		for p: Vector2 in poly:
+			bb = bb.expand(p)
+		# A shape that covers a couple of screen pixels is not worth drawing.
+		var span := maxf(bb.size.x, bb.size.y) * z
+		if span < 3.0:
 			continue
 		var col: Color = Defs.ZONE_COLORS[zn["type"]]
 		var fill := col
@@ -1194,14 +1292,20 @@ func _draw_zones() -> void:
 			draw_colored_polygon(poly, fill)
 		if zn["type"] == "slope":
 			_hatch(poly, col, 14.0 / z, 1.0 / z)
-		var selected: bool = zn["id"] == sel_zone and mode == "terrain"
+		var selected: bool = (zn["id"] in sel_zones) and mode == "terrain"
+		var primary: bool = selected and zn["id"] == sel_zone
 		var line := col.lightened(0.2)
 		line.a = 0.9
-		_outline(poly, Color.WHITE if selected else line, (3.5 if selected else 2.0) / z)
-		var centre := Vector2.ZERO
-		for p in poly:
-			centre += p
-		_text(centre / poly.size(), Defs.zone_label(zn), 13, Color(1, 1, 1, 0.9))
+		if primary:
+			_outline(poly, Color.WHITE, 3.5 / z)
+		elif selected:
+			_outline(poly, Color(1.0, 0.9, 0.25), 2.5 / z)
+		else:
+			_outline(poly, line, 2.0 / z)
+		# The name only once the shape is big enough on screen to be read: a
+		# busy map's worth of tiny labels costs more than it tells.
+		if span >= 60.0:
+			_text(_zone_centre(zn), Defs.zone_label(zn), 13, Color(1, 1, 1, 0.9))
 
 	if _drag == "zone_rect":
 		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
@@ -1212,6 +1316,10 @@ func _draw_zones() -> void:
 		else:
 			draw_rect(r, Color(col.r, col.g, col.b, 0.25))
 			draw_rect(r, Color.WHITE, false, 2.0 / z)
+	elif _drag == "zone_box":
+		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
+		draw_rect(r, Color(0.8, 0.9, 1.0, 0.12))
+		draw_rect(r, Color(0.85, 0.95, 1.0, 0.9), false, 1.5 / z)
 	elif _drag == "zone_free" and _zone_pts.size() >= 2:
 		draw_polyline(_zone_pts, Color.WHITE if zone_tool != "erase_free" else Color(1.0, 0.5, 0.5), 2.0 / z, true)
 		draw_dashed_line(_zone_pts[_zone_pts.size() - 1], _zone_pts[0], Color(1, 1, 1, 0.6), 1.5 / z, 8.0 / z)
@@ -1325,6 +1433,20 @@ func _draw_orders(uid: int) -> void:
 		draw_rect(r, Color(1.0, 0.75, 0.2, 0.08))
 		draw_rect(r, fcol, false, 2.0 / z)
 		draw_dashed_line(upos, r.get_center(), Color(1.0, 0.75, 0.2, 0.5), 1.5 / z, 7.0 / z)
+	elif fire.get("mode") == "at_will":
+		# Fire at will: a dashed ring at the far edge of its reach, around
+		# everything it will shoot at.
+		var far := 0.0
+		for i in 3:
+			var rb: String = Defs.BANDS[i]
+			if u["ms_%s_on" % rb]:
+				far = maxf(far, float(u["ms_%s_range" % rb]) * ppm + Sim.height_reach(_get_world(), u) * ppm)
+		if far > 0.0:
+			var dashes := 48
+			for i in dashes:
+				if i % 4 == 3:
+					continue
+				draw_arc(upos, far, TAU * i / dashes, TAU * (i + 1) / dashes, 4, fcol, 2.0 / z, true)
 
 
 func _draw_units() -> void:
@@ -1380,6 +1502,13 @@ func _draw_units() -> void:
 				draw_rect(slot, Color(0, 0, 0, 0.8), false, 1.0 / z)
 				px += pip + gap
 			y += pip + 1.0 / z
+		# Ammo: shown on the selected block, and whenever it has run dry.
+		if u["role"] == "missile" and (is_selected(uid) or float(u.get("ammo", 0.0)) <= 0.0):
+			if float(u.get("ammo", 0.0)) <= 0.0:
+				_text(Vector2(pos.x, y + 9.0 / z), "Out of ammo", 12, Color(1.0, 0.5, 0.3))
+			else:
+				_text(Vector2(pos.x, y + 9.0 / z), "Ammo %s / %s" % [_fmt(float(u["ammo"])), _fmt(float(u.get("ammo_max", 0.0)))], 12, Color(1.0, 0.9, 0.55))
+			y += 16.0 / z
 		if Defs.is_routing(u):
 			_outline(Sim.unit_poly(pos, rot, w, d), Color(1.0, 0.55, 0.15), 2.5 / z)
 			_text(pos, "ROUT", 13, Color(1.0, 0.65, 0.25))
@@ -1391,6 +1520,17 @@ func _draw_overlays() -> void:
 	var st: Dictionary = Game.state
 	var z := _zoom()
 	var ppm := _ppm()
+
+	# A selected supply block shows the ground it can resupply.
+	for sid: int in sel_ids:
+		if playing or not _units().has(sid):
+			continue
+		var su: Dictionary = _units()[sid]
+		if not Sim.is_supplier(su):
+			continue
+		var sr := float(su.get("supply_radius", 0.0)) * ppm
+		if sr > 0.0:
+			draw_arc(su["pos"], sr, 0.0, TAU, 96, Color(0.45, 0.95, 0.55, 0.6), 1.5 / z, true)
 
 	for sid: int in sel_ids:
 		if playing or not _units().has(sid) or _units()[sid]["role"] != "missile":

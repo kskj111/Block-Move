@@ -128,6 +128,7 @@ func _go() -> void:
 	var fired: bool = await _until(func() -> bool: return Game.state["phase"] == "missile", 20.0)
 	check("the shot is reported", fired and Game.state["missile_report"].size() == 1, Game.state["phase"])
 	Game.apply_missile(Game.state["missile_report"])
+	check("firing spends a point of ammo", units[shooter]["ammo"] == 4.0, str(units[shooter]["ammo"]))
 	check("the turn goes on to recovery", Game.state["phase"] == "recover", Game.state["phase"])
 	ids = []
 	for row: Dictionary in Game.state["recovery"]:
@@ -136,6 +137,34 @@ func _go() -> void:
 	check("a block that was shot at does not recover", not (target in ids), str(ids))
 	check("a block that did neither still does", r2 in ids, str(ids))
 	Game.apply_recovery([])
+
+	print("Fire at will, ammo and supply")
+	# The shooter keeps its fire order between turns; give it a second target
+	# in range and let it fire at will.
+	var target2 := _unit("blue", Vector2(1250, 1320), PI)
+	units[shooter]["ammo"] = 3.0
+	Game.set_orders(shooter, {"steps": [], "fire": {"mode": "at_will"}})
+	check("the at-will order survives the server", Game.get_orders(shooter)["fire"].get("mode") == "at_will", str(Game.get_orders(shooter)))
+	Game.resolve_turn()
+	var at_will: bool = await _until(func() -> bool: return Game.state["phase"] == "missile", 20.0)
+	check("fire at will reports every target in range", at_will and Game.state["missile_report"].size() == 2, str(Game.state["missile_report"].size()))
+	check("and splits the damage between them", Game.state["missile_report"].size() == 2 and Game.state["missile_report"][0]["org"] == 1.0, str(Game.state["missile_report"][0].get("org")))
+	Game.apply_missile(Game.state["missile_report"])
+	check("two targets still cost only 1 ammo", units[shooter]["ammo"] == 2.0, str(units[shooter]["ammo"]))
+	if Game.state["phase"] == "recover":
+		Game.apply_recovery([])
+	# Fire with nothing left: no shots at all.
+	units[shooter]["ammo"] = 0.0
+	Game.set_orders(shooter, {"steps": [], "fire": {"mode": "at_will"}})
+	Game.resolve_turn()
+	var quiet: bool = await _until(func() -> bool: return Game.state["phase"] == "recover", 20.0)
+	check("a block with no ammo shoots at nothing", quiet and Game.state["missile_report"].is_empty(), Game.state["phase"])
+	# A wagon beside it as the next turn begins tops it back up.
+	var wagon := _unit("red", Vector2(1060, 1250), 0.0)
+	units[wagon]["role"] = "wagon"
+	Game.apply_recovery([])
+	check("a wagon in range refills the shooter's ammo as the turn begins", units[shooter]["ammo"] == 5.0, str(units[shooter]["ammo"]))
+	check("and spends 1 surplus", units[wagon]["surplus"] == 5.0, str(units[wagon]["surplus"]))
 
 	print("Routing fights")
 	# The shooter keeps its fire order from turn to turn, as the rules say; the

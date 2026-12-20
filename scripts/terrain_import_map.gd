@@ -4,22 +4,31 @@ extends RefCounted
 # the terrain out of the art itself, so no marker drawing is needed.
 #
 # What it looks for, and what it makes of it:
-#   woods and orchards (dark green canopy)   rough
-#   buildings (red-brown roofs, with their stone walls)   rough
-#   rivers and standing water (pale blue)   impassable
-#   loose rock and boulders (blue-grey)   impassable
+#   woods and orchards (green canopy, dark leaves to lit)   rough
+#   buildings (roofs, with their stone walls)               rough
+#   ploughed fields, heath and bare earth (warm washes)     rough
+#   rivers and standing water (pale blue)                   impassable
+#   loose rock and boulders (blue-grey)                     impassable
 # and what it leaves alone:
-#   roads and cobbles (pale, washed out), ploughed fields, open ground.
+#   roads and cobbles (pale, washed out), open ground.
+#
+# The maps are paper — white, or a painted ground — with the terrain painted on
+# it: anything with colour on it is a feature, and what separates a house from a
+# ploughed field — both painted the same warm brown — is that a field is one
+# huge wash while a house is a small shape, so each category is filtered by the
+# size it ought to be.
 #
 # This is a reading of a painting, not a survey, so it is a first pass: it is
 # meant to be looked at and corrected, not trusted blindly.
 
-const WORK_MAX := 800
-# More areas than this and the picture is not a map of this kind at all.
-const SANE_MAX := 1500
+const WORK_MAX := 1200
 # The smallest traced shape worth keeping, in working pixels. Below this it is
 # texture, not terrain.
 const MIN_AREA := 40.0
+# A lone tree is far smaller than a wood, a village house far smaller than a
+# ploughed field, so their floors differ.
+const MIN_WOOD := 14.0
+const MIN_FIELD := 40.0
 # A grey blob bigger than this share of the picture is a building, not a rock.
 const ROCK_MAX_SHARE := 0.00012
 # A building is between these shares of the picture. Bigger and it is a
@@ -29,9 +38,12 @@ const BUILDING_MAX_SHARE := 0.0016
 # Buildings are grown by this many work pixels so the stone walls go with the
 # roof rather than being left behind as loose rock.
 const ROOF_GROW := 3
+# Woods are grown by this much once closed, so the dotted canopies of the
+# painting come back as one shape rather than a shower of leaf.
+const WOOD_GROW := 1
 
 # What each pixel is. Ground is 0, so an unfilled index means "nothing here".
-enum { GROUND, WOOD, WATER, ROOF, STONE, PALE, INK }
+enum { GROUND, WOOD, WATER, ROOF, STONE, FIELD, PALE, INK }
 
 
 # Which of the above a pixel is.
@@ -39,22 +51,36 @@ static func classify(c: Color) -> int:
 	var h := c.h * 360.0
 	var s := c.s
 	var v := c.v
-	# Heavy ink outlines round every shape: not terrain, just edges.
+	# Heavy ink outlines round every shape: not terrain, just edges. Dark
+	# brushwork that is still clearly green or warm is the thing it draws,
+	# so the deepest leaves and the brightest roofs keep their colours. The
+	# hue floors here keep a map's dark grass out of the woods.
 	if v < 0.17:
+		if s >= 0.25 and h >= 75.0 and h <= 165.0:
+			return WOOD
+		if s >= 0.25 and (h < 40.0 or h > 340.0):
+			return ROOF
 		return INK
 	# Roads, cobbles and other washed-out light stone.
 	if s < 0.16 and v > 0.70:
 		return PALE
-	# Canopy: dark, clearly green.
-	if h >= 65.0 and h <= 125.0 and s >= 0.20 and v < 0.55:
+	# Canopy: green, from the dark leaves under the trees to the lit ones. A
+	# map's grass sits at hue 50-65, so the band starts above it.
+	if h >= 68.0 and h <= 155.0 and s >= 0.22 and v < 0.75:
 		return WOOD
 	# Water: pale and blue, and never dark.
-	if h >= 130.0 and h <= 210.0 and s < 0.34 and v >= 0.42:
+	if h >= 130.0 and h <= 215.0 and s < 0.34 and v >= 0.42:
 		return WATER
 	# Roofs and timber: warm red-brown, well saturated. The ground is a yellower
 	# brown (hue 40-65), so the band has to stop short of it.
 	if (h < 35.0 or h > 345.0) and s >= 0.28:
 		return ROOF
+	# Ploughed fields, heath and bare earth: pale warm washes. A painted map's
+	# open ground is a darker khaki, so the band sits above it; paper is too
+	# washed out for this and stone too grey. A broad wash becomes one rough
+	# area, while the specks painted on it are filtered away by size.
+	if h >= 30.0 and h <= 75.0 and s >= 0.20 and v >= 0.62 and v < 0.95:
+		return FIELD
 	# Grey stone: almost no colour left, and cool rather than warm.
 	if s < 0.20 and v >= 0.28 and (h < 40.0 or h > 175.0):
 		return STONE
@@ -67,6 +93,7 @@ static func label_of(kind: int) -> String:
 		WOOD: return "woods and orchards"
 		WATER: return "water"
 		ROOF, STONE: return "buildings and rock"
+		FIELD: return "fields and bare earth"
 		_: return "ground"
 
 
@@ -79,14 +106,16 @@ static func _area(poly: PackedVector2Array) -> float:
 	return absf(a) * 0.5
 
 
-# A 0/1 map from an alpha mask.
-static func _flags_of(mask: PackedByteArray, w: int, h: int) -> PackedByteArray:
-	var out := PackedByteArray()
-	out.resize(w * h)
-	for p in w * h:
-		if mask[p * 4 + 3] != 0:
-			out[p] = 1
-	return out
+# True when a traced shape is a thin ribbon rather than a patch: a cobbled road
+# or a path. A ploughed field is a broad wash; the roads on a painted map run
+# as long narrow threads of the same pale colour, and are meant to be walked on.
+static func _slim(poly: PackedVector2Array) -> bool:
+	var per := 0.0
+	for i in poly.size():
+		per += poly[i].distance_to(poly[(i + 1) % poly.size()])
+	if per <= 0.0:
+		return false
+	return _area(poly) / (per * per) < 0.012
 
 
 # An alpha mask from a 0/1 map.
@@ -116,66 +145,96 @@ static func _fill(flags: PackedByteArray, poly: PackedVector2Array, w: int, h: i
 				flags[y * w + x] = 1
 
 
-# Grows a mask by n pixels, in place-ish: returns a new mask.
+# True when the middle of this shape sits on the given 0/1 map, which is how a
+# roof-coloured speck painted inside a ploughed field is told from a house.
+static func _centre_on(flags: PackedByteArray, w: int, h: int, poly: PackedVector2Array) -> bool:
+	if flags.size() == 0 or poly.is_empty():
+		return false
+	var c := Vector2.ZERO
+	for p: Vector2 in poly:
+		c += p
+	c /= poly.size()
+	var x := clampi(int(c.x), 0, w - 1)
+	var y := clampi(int(c.y), 0, h - 1)
+	return flags[y * w + x] != 0
+
+
+# The morphology below works on 0/1 maps, one byte per pixel. Each step is a
+# three-wide pass first across, then down, so a pixel is visited twice rather
+# than nine times.
+
+static func _dilate_x(src: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		var row := y * w
+		for x in w:
+			if src[row + x] != 0 or (x > 0 and src[row + x - 1] != 0) or (x < w - 1 and src[row + x + 1] != 0):
+				out[row + x] = 1
+	return out
+
+
+static func _dilate_y(src: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		var row := y * w
+		var up := row - w
+		var down := row + w
+		for x in w:
+			if src[row + x] != 0 \
+					or (y > 0 and src[up + x] != 0) \
+					or (y < h - 1 and src[down + x] != 0):
+				out[row + x] = 1
+	return out
+
+
+static func _erode_x(src: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		var row := y * w
+		for x in w:
+			if src[row + x] == 0:
+				continue
+			if x > 0 and src[row + x - 1] == 0:
+				continue
+			if x < w - 1 and src[row + x + 1] == 0:
+				continue
+			out[row + x] = 1
+	return out
+
+
+static func _erode_y(src: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		var row := y * w
+		var up := row - w
+		var down := row + w
+		for x in w:
+			if src[row + x] == 0:
+				continue
+			if y > 0 and src[up + x] == 0:
+				continue
+			if y < h - 1 and src[down + x] == 0:
+				continue
+			out[row + x] = 1
+	return out
+
+
+# Grows a 0/1 map by n pixels.
 static func _grow(mask: PackedByteArray, w: int, h: int, n: int) -> PackedByteArray:
 	var cur := mask
 	for _step in n:
-		var next := cur.duplicate()
-		for y in h:
-			for x in w:
-				var p := y * w + x
-				if cur[p] != 0:
-					continue
-				var hit := false
-				for dy in range(-1, 2):
-					for dx in range(-1, 2):
-						var nx := x + dx
-						var ny := y + dy
-						if nx < 0 or ny < 0 or nx >= w or ny >= h:
-							continue
-						if cur[ny * w + nx] != 0:
-							hit = true
-							break
-					if hit:
-						break
-				if hit:
-					next[p] = 1
-		cur = next
+		cur = _dilate_y(_dilate_x(cur, w, h), w, h)
 	return cur
 
 
-# Fills single-pixel gaps so a textured painting traces as solid shapes.
+# Fills single-pixel gaps so a textured painting traces as solid shapes:
+# a dilation followed by an erosion, eight-neighbours both ways.
 static func _close(mask: PackedByteArray, w: int, h: int) -> PackedByteArray:
-	var grow := mask.duplicate()
-	for y in h:
-		for x in w:
-			var p := y * w + x
-			if mask[p] != 0:
-				continue
-			for dy in range(-1, 2):
-				for dx in range(-1, 2):
-					var nx := x + dx
-					var ny := y + dy
-					if nx < 0 or ny < 0 or nx >= w or ny >= h:
-						continue
-					if mask[ny * w + nx] != 0:
-						grow[p] = 1
-						break
-				if grow[p] != 0:
-					break
-	var back := grow.duplicate()
-	for y in h:
-		for x in w:
-			var p := y * w + x
-			if grow[p] == 0:
-				continue
-			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var nx := x + d.x
-				var ny := y + d.y
-				if nx < 0 or ny < 0 or nx >= w or ny >= h or grow[ny * w + nx] == 0:
-					back[p] = 0
-					break
-	return back
+	return _erode_y(_erode_x(_dilate_y(_dilate_x(mask, w, h), w, h), w, h), w, h)
 
 
 # Traces a mask into polygons in map coordinates.
@@ -219,76 +278,107 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 2.5) -> Dictio
 			continue
 		kind[p] = classify(Color8(data[p * 4], data[p * 4 + 1], data[p * 4 + 2]))
 
-	# One mask per category that becomes terrain.
-	var masks := {}
-	for k: int in [WOOD, WATER, ROOF, STONE]:
-		var m := PackedByteArray()
-		m.resize(w * h * 4)
+	# One set of flags per category that becomes terrain.
+	var flags := {}
+	for k: int in [WOOD, WATER, ROOF, STONE, FIELD]:
+		var f := PackedByteArray()
+		f.resize(w * h)
 		var any := false
 		for p in w * h:
 			if kind[p] == k:
-				m[p * 4 + 3] = 255
+				f[p] = 1
 				any = true
 		if any:
-			masks[k] = _close(m, w, h)
+			flags[k] = f
 
 	var sx := map_size.x / float(w)
 	var sy := map_size.y / float(h)
-	var min_area := MIN_AREA
 	var zones: Array = []
 	var counts := {}
 
-	# Woods, water: straight through.
-	for k: int in [WOOD, WATER]:
-		if not masks.has(k):
-			continue
-		var t := "rough" if k == WOOD else "impassable"
-		for poly: PackedVector2Array in _trace(masks[k], w, h, sx, sy, epsilon, min_area):
-			zones.append({"type": t, "poly": poly})
-			counts[t] = int(counts.get(t, 0)) + 1
+	# Woods and orchards: the painted canopy is a shower of leaf dots, so close
+	# and grow it a little first. A wood then traces as one shape and a lone
+	# tree survives as a small patch rather than being lost.
+	var wood := PackedByteArray()
+	wood.resize(w * h)
+	if flags.has(WOOD):
+		wood = _grow(_close(flags[WOOD], w, h), w, h, WOOD_GROW)
+		for poly: PackedVector2Array in _trace(_mask_of(wood, w, h), w, h, sx, sy, epsilon, MIN_WOOD):
+			zones.append({"type": "rough", "poly": poly})
+			counts["rough"] = int(counts.get("rough", 0)) + 1
 
-	# Buildings: the roof, grown so the stone walls come with it. A ploughed
-	# field is the same warm brown as a roof, so only roof shapes of a sensible
-	# size count: a field is one huge blob, a house is a small one.
-	var building := PackedByteArray()
-	building.resize(w * h)
-	if masks.has(ROOF):
-		var roof_flags := _flags_of(masks[ROOF], w, h)
-		var kept := PackedByteArray()
-		kept.resize(w * h)
-		for poly: PackedVector2Array in _trace(_mask_of(roof_flags, w, h), w, h, 1.0, 1.0, epsilon, MIN_AREA):
+	# Water: straight through.
+	if flags.has(WATER):
+		for poly: PackedVector2Array in _trace(_mask_of(flags[WATER], w, h), w, h, sx, sy, epsilon, MIN_AREA):
+			zones.append({"type": "impassable", "poly": poly})
+			counts["impassable"] = int(counts.get("impassable", 0)) + 1
+
+	# Ploughed fields, heath and bare earth: one rough area per patch. A warm
+	# wash too big to be a building is a field wearing roof colours, so the
+	# oversized roof blobs join them.
+	var field := PackedByteArray()
+	field.resize(w * h)
+	var kept := PackedByteArray()
+	kept.resize(w * h)
+	if flags.has(FIELD):
+		field = _grow(_close(flags[FIELD], w, h), w, h, 1)
+	if flags.has(ROOF):
+		var roof := _close(flags[ROOF], w, h)
+		for poly: PackedVector2Array in _trace(_mask_of(roof, w, h), w, h, 1.0, 1.0, epsilon, MIN_AREA):
 			var share := _area(poly) / float(w * h)
-			if share > BUILDING_MAX_SHARE or share < BUILDING_MIN_SHARE:
+			if share < BUILDING_MIN_SHARE:
+				# Too small to be anything: a speck of texture.
+				continue
+			if share > BUILDING_MAX_SHARE:
+				# Too big to be a building: a ploughed field or orchard.
+				_fill(field, poly, w, h)
+				continue
+			# A roof-coloured speck painted inside a field patch is the field,
+			# not a house standing on it.
+			if _centre_on(field, w, h, poly):
 				continue
 			_fill(kept, poly, w, h)
-		var grown := _grow(_mask_of(kept, w, h), w, h, ROOF_GROW)
+	if flags.has(FIELD) or flags.has(ROOF):
+		for poly: PackedVector2Array in _trace(_mask_of(_close(field, w, h), w, h), w, h, sx, sy, epsilon, MIN_FIELD):
+			if _slim(poly):
+				continue
+			zones.append({"type": "rough", "poly": poly})
+			counts["rough"] = int(counts.get("rough", 0)) + 1
+
+	# Buildings: the roof, grown so the stone walls come with it rather than
+	# being left behind as loose rock.
+	var building := PackedByteArray()
+	building.resize(w * h)
+	if flags.has(ROOF):
+		var grown := _grow(kept, w, h, ROOF_GROW)
 		for p in w * h:
-			if grown[p * 4 + 3] != 0:
+			if grown[p] != 0:
 				building[p] = 1
 	# Grey stone standing on its own is rock: impassable if it is a boulder,
-	# a building if it is big enough to be one.
-	if masks.has(STONE):
+	# a building if it is big enough to be one. Grey inside a wood or a field
+	# is that texture's own shading, not a stone.
+	if flags.has(STONE):
 		var stone := PackedByteArray()
-		stone.resize(w * h * 4)
+		stone.resize(w * h)
 		for p in w * h:
-			if masks[STONE][p * 4 + 3] != 0 and building[p] == 0:
-				stone[p * 4 + 3] = 255
+			if flags[STONE][p] != 0 and building[p] == 0:
+				stone[p] = 1
 		var big := float(w * h) * ROCK_MAX_SHARE
-		for poly: PackedVector2Array in _trace(stone, w, h, sx, sy, epsilon, min_area):
+		for poly: PackedVector2Array in _trace(_mask_of(_close(stone, w, h), w, h), w, h, sx, sy, epsilon, MIN_AREA):
+			if _centre_on(wood, w, h, poly) or _centre_on(field, w, h, poly):
+				continue
 			var t := "impassable" if _area(poly) < big * (sx * sy) else "rough"
 			zones.append({"type": t, "poly": poly})
 			counts[t] = int(counts.get(t, 0)) + 1
 	# The building footprints themselves.
-	if masks.has(ROOF):
+	if flags.has(ROOF):
 		var bmask := PackedByteArray()
 		bmask.resize(w * h * 4)
 		for p in w * h:
 			if building[p] != 0:
 				bmask[p * 4 + 3] = 255
-		for poly: PackedVector2Array in _trace(bmask, w, h, sx, sy, epsilon, min_area):
+		for poly: PackedVector2Array in _trace(bmask, w, h, sx, sy, epsilon, MIN_AREA):
 			zones.append({"type": "rough", "poly": poly})
 			counts["rough"] = int(counts.get("rough", 0)) + 1
 
-	if zones.size() > SANE_MAX:
-		return {"error": "That image traced %d separate areas, which is too many to be a map of this kind. Try the marker importer instead." % zones.size()}
 	return {"zones": zones, "counts": counts, "size": Vector2(w, h)}

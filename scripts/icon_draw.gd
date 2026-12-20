@@ -44,6 +44,9 @@ static func draw_block(ci: CanvasItem, u: Dictionary, w: float, d: float, alpha:
 			segs.append([195, 50, 270, 50])
 			segs.append([335, 50, 410, 50])
 			segs.append([303, 68, 303, 143])
+		elif u["role"] == "wagon":
+			segs.append([245, 45, 355, 45])
+			segs.append([300, 15, 300, 105])
 		else:
 			segs.append([215, 15, 300, 85])
 			segs.append([300, 85, 385, 15])
@@ -91,6 +94,9 @@ static func draw_wedge(ci: CanvasItem, u: Dictionary, w: float, d: float, alpha:
 		if u["role"] == "missile":
 			segs.append([-0.18 * s, 0.22 * s, -0.04 * s, 0.22 * s])
 			segs.append([0.04 * s, 0.22 * s, 0.18 * s, 0.22 * s])
+			segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
+		elif u["role"] == "wagon":
+			segs.append([-0.12 * s, 0.24 * s, 0.12 * s, 0.24 * s])
 			segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
 		else:
 			segs.append([0.0, -0.34 * s, -0.12 * s, -0.16 * s])

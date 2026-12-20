@@ -163,6 +163,10 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"dmg_negligible_org": 0.0, "dmg_negligible_mor": 0.0,
 		"shoot_moving": false,
 		"front_only": true,
+		"ammo": 5.0, "ammo_max": 5.0,
+		"supply": false,
+		"supply_radius": 6.0,
+		"surplus": 6.0, "surplus_max": 6.0,
 		"ms_short_on": true, "ms_short_range": 6.0, "ms_short_org": 2.0, "ms_short_mor": 1.0,
 		"ms_medium_on": true, "ms_medium_range": 12.0, "ms_medium_org": 2.0, "ms_medium_mor": 0.0,
 		"ms_long_on": true, "ms_long_range": 18.0, "ms_long_org": 1.0, "ms_long_mor": 0.0,
@@ -179,7 +183,7 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 
 
 static func new_zone(id: int, type: String, poly: PackedVector2Array) -> Dictionary:
-	return {
+	var z := {
 		"id": id,
 		"type": type,
 		"name": "",
@@ -193,6 +197,39 @@ static func new_zone(id: int, type: String, poly: PackedVector2Array) -> Diction
 		"blocks_los": [],
 		"vision": 0.0,
 	}
+	# Sensible numbers for the kind of area it is. They are only starting
+	# points: every one of them is editable on the Terrain tab.
+	match type:
+		"rough":
+			# Difficult ground: it hides what is inside until that shoots, it
+			# slows blocks down, and defending from it gives a point of damage
+			# back against enemies still on open ground.
+			z["blocks_los"] = ["hiding"]
+			z["pen_light"] = 30.0
+			z["pen_heavy"] = 50.0
+			z["pen_cav"] = 50.0
+			z["adv_defend"] = 1.0
+		"impassable":
+			# A wall to sight from both sides.
+			z["blocks_los"] = ["always"]
+		"height":
+			# High ground: heavy to climb, and worth a couple of points of
+			# damage to whoever defends it against blocks below.
+			z["climb_heavy"] = 2.0
+			z["climb_light"] = 2.0
+			z["adv_defend"] = 2.0
+		"slope":
+			# The climb up: a slow trudge that costs stamina by the step.
+			z["stam_heavy"] = 0.5
+			z["stam_light"] = 0.5
+		"horrible":
+			# Mud and bog: fighting from it costs a point of damage, and
+			# another when defending against blocks on firm ground.
+			z["dmg_heavy"] = 1.0
+			z["dmg_light"] = 1.0
+			z["dmg_cav"] = 1.0
+			z["adv_defend"] = -1.0
+	return z
 
 
 # The ways an area blocks line of sight, as a list. Older scenarios stored a
@@ -246,6 +283,11 @@ static func is_routing(u: Dictionary) -> bool:
 
 
 static func unit_class(u: Dictionary) -> String:
+	if str(u.get("role", "melee")) == "wagon":
+		var wagon := "Supply wagon"
+		if u.get("shielded", false):
+			wagon += ", shielded"
+		return wagon
 	var weight := "Heavy" if u["heavy"] else "Light"
 	var branch: String = u["branch"]
 	if branch == "other":
@@ -264,7 +306,7 @@ static func unit_fields() -> Array:
 		{"t": "enum", "k": "branch", "label": "Type", "opts": [["infantry", "Infantry (X)"], ["cavalry", "Cavalry (diagonal)"], ["other", "Other (bar)"]]},
 		{"t": "bool", "k": "heavy", "label": "Heavy unit (unticked = light)"},
 		{"t": "bool", "k": "shielded", "label": "Shielded (takes armour-damage from shots to its front)"},
-		{"t": "enum", "k": "role", "label": "Role", "opts": [["melee", "Melee (V)"], ["missile", "Missile (T)"]]},
+		{"t": "enum", "k": "role", "label": "Role", "opts": [["melee", "Melee (V)"], ["missile", "Missile (T)"], ["wagon", "Supply wagon (+)"]]},
 		{"t": "enum", "k": "formation", "label": "Formation", "opts": [
 			["line", "Line (ordinary)"],
 			["square", "Square: cannot move, and fights and is struck on every side as a front"],
@@ -297,6 +339,7 @@ static func unit_fields() -> Array:
 	for t: String in ZONE_TYPES:
 		f.append({"t": "num", "k": "terr_%s" % t, "label": ZONE_NAMES[t], "step": 1.0, "min": -999})
 	f.append({"t": "header", "label": "Missile (used when Role = Missile). 'vs armour' applies to shielded blocks hit from the front, and to heavy blocks from any side. 'vs cavalry' applies to mounted blocks, on top of whichever of the other two is used"})
+	f.append({"t": "pair", "k": "ammo", "k2": "ammo_max", "label": "Ammo (1 is spent on any turn it fires; at 0 it cannot shoot)", "step": 1.0})
 	f.append({"t": "bool", "k": "shoot_moving", "label": "Can shoot while moving"})
 	f.append({"t": "bool", "k": "front_only", "label": "Front arc only (unticked = all round)"})
 	for b in BANDS:
@@ -306,6 +349,10 @@ static func unit_fields() -> Array:
 		f.append({"t": "pair", "k": "ms_%s_org" % b, "k2": "ms_%s_mor" % b, "label": "    damage (Org / Morale)", "step": 1.0})
 		f.append({"t": "pair", "k": "ma_%s_org" % b, "k2": "ma_%s_mor" % b, "label": "    vs armour (Org / Morale)", "step": 1.0})
 		f.append({"t": "pair", "k": "mc_%s_org" % b, "k2": "mc_%s_mor" % b, "label": "    vs cavalry (Org / Morale)", "step": 1.0})
+	f.append({"t": "header", "label": "Supply (used when Role = Supply wagon, or the block is ticked as carrying supplies). At the start of a turn, blocks within the supply radius refill their ammo; a supply block's own surplus refills beside a wagon"})
+	f.append({"t": "bool", "k": "supply", "label": "Carries supplies (a regular block can resupply others too)"})
+	f.append({"t": "num", "k": "supply_radius", "label": "Supply radius (MU)"})
+	f.append({"t": "pair", "k": "surplus", "k2": "surplus_max", "label": "Surplus (1 is spent per block refilled)", "step": 1.0})
 	return f
 
 

@@ -27,7 +27,7 @@ const HELP_ORDERS := """Orders
  - Right-drag to set the facing at the last checkpoint. Hold Ctrl to snap to 15 degrees. A group all faces the same way.
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
  - Backspace undoes the last step. Delete clears the move.
- - T, O and H give a target, an overwatch area or hold fire to every selected missile block.
+ - T, O, V and H give a target, an overwatch area, fire at will or hold fire to every selected missile block. A missile block spends 1 ammo on any turn it fires, and a supply wagon tops friends back up.
 
 View
  - Mouse wheel zooms. Middle-drag pans, and so does right-drag with nothing selected.
@@ -55,7 +55,7 @@ var btn_clear: Button
 var btn_select_all: Button
 var btn_group: Button
 var btn_weld: Button
-var fire_row: HBoxContainer
+var fire_box: VBoxContainer
 var form_row: HBoxContainer
 var formation_pick: OptionButton
 
@@ -69,6 +69,7 @@ var btn_del: Button
 var zone_form: Form
 var zone_scroll: ScrollContainer
 var btn_zone_del: Button
+var btn_zone_merge: Button
 
 var width_spin: SpinBox
 var spot_spin: SpinBox
@@ -358,11 +359,17 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	row.add_child(btn_group)
 	btn_weld = _button("Weld (Ctrl+L)", func() -> void: board.toggle_weld())
 	row.add_child(btn_weld)
-	fire_row = HBoxContainer.new()
-	vb.add_child(fire_row)
+	fire_box = VBoxContainer.new()
+	fire_box.add_theme_constant_override("separation", 4)
+	vb.add_child(fire_box)
+	var fire_row := HBoxContainer.new()
+	fire_box.add_child(fire_row)
 	fire_row.add_child(_button("Target (T)", func() -> void: board.start_fire_pick("target")))
 	fire_row.add_child(_button("Overwatch (O)", func() -> void: board.start_fire_pick("area")))
-	fire_row.add_child(_button("Hold (H)", func() -> void: board.hold_fire()))
+	var fire_row2 := HBoxContainer.new()
+	fire_box.add_child(fire_row2)
+	fire_row2.add_child(_button("At will (V)", func() -> void: board.fire_at_will()))
+	fire_row2.add_child(_button("Hold (H)", func() -> void: board.hold_fire()))
 	form_row = HBoxContainer.new()
 	vb.add_child(form_row)
 	var fl := Label.new()
@@ -440,7 +447,7 @@ func _build_terrain(vb: VBoxContainer) -> void:
 	kind.item_selected.connect(func(i: int) -> void: board.zone_type = Defs.ZONE_TYPES[i])
 	kind.select(Defs.ZONE_TYPES.find(board.zone_type))
 	kind_row.add_child(kind)
-	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers, Erase box or Erase freehand to pare areas back, and Delete to remove the selected area. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
+	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers — Ctrl-click or drag a box to pick several, and Combine areas to merge them into one (they must all touch). Erase box or Erase freehand pare areas back, and Delete removes the selected areas. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
 	zone_scroll = ScrollContainer.new()
 	zone_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	zone_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -450,7 +457,9 @@ func _build_terrain(vb: VBoxContainer) -> void:
 	zone_form.setup(Defs.zone_fields())
 	zone_form.changed.connect(_on_zone_field)
 	zone_scroll.add_child(zone_form)
-	btn_zone_del = _button("Delete area", func() -> void: Game.delete_zone(board.sel_zone))
+	btn_zone_merge = _button("Combine areas (Ctrl+M)", func() -> void: board.merge_zones())
+	vb.add_child(btn_zone_merge)
+	btn_zone_del = _button("Delete area", func() -> void: Game.delete_zones(board.sel_zones))
 	vb.add_child(btn_zone_del)
 
 
@@ -605,6 +614,12 @@ func _unit_text(uid: int) -> String:
 	t += "[color=#55dd66]Organization %s / %s[/color]\n" % [_num(u["org"]), _num(u["org_max"])]
 	t += "[color=#6f9bff]Morale %s / %s[/color]\n" % [_num(u["morale"]), _num(u["morale_max"])]
 	t += "[color=#ff6666]Stamina %s / %s[/color]\n" % [_num(u["stamina"]), _num(u["stamina_max"])]
+	if u["role"] == "missile":
+		var ammo := float(u.get("ammo", 0.0))
+		if ammo <= 0.0:
+			t += "[color=#ff8866]Ammo 0 / %s[/color] (out of ammo: it cannot shoot until it is resupplied)\n" % _num(u.get("ammo_max", 0.0))
+		else:
+			t += "[color=#e8cf6a]Ammo %s / %s[/color] (1 is spent on any turn it fires)\n" % [_num(ammo), _num(u.get("ammo_max", 0.0))]
 	t += "[color=#e6c35c]Initiative %s[/color] (a fight settles at the quicker block's initiative)\n" % _num(u.get("initiative", 0.0))
 	var cas := int(u.get("casualties", 0))
 	var mag := maxi(int(u.get("magnitude", 3)), 1)
@@ -612,6 +627,13 @@ func _unit_text(uid: int) -> String:
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += " (at %d it is cut down 25%%)\n" % mag
 	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
+	var is_wagon := str(u.get("role", "melee")) == "wagon"
+	if is_wagon or bool(u.get("supply", false)):
+		var surplus := float(u.get("surplus", 0.0))
+		var kind := "Supply wagon" if is_wagon else "Carries supplies"
+		t += "[color=#7ee8a2]%s: radius %s MU, surplus %s / %s[/color]%s\n" % [
+			kind, _num(u.get("supply_radius", 0.0)), _num(surplus), _num(u.get("surplus_max", 0.0)),
+			" - empty" if surplus <= 0.0 else " (1 spent per block refilled)"]
 	var run_mu := float(u.get("run_mu", 0.0))
 	if run_mu > 0.05:
 		t += "[color=#8fd0ff]Has moved %s MU without stopping[/color] (for judging a charge)\n" % _num(run_mu)
@@ -648,8 +670,12 @@ func _unit_text(uid: int) -> String:
 					t += "Fire: targeting %s\n" % (st["units"][tid]["name"] if st["units"].has(tid) else "nobody")
 				"area":
 					t += "Fire: overwatching an area\n"
+				"at_will":
+					t += "Fire: at will\n"
 				_:
 					t += "Fire: holding fire\n"
+			if fire.get("mode", "none") != "none" and float(u.get("ammo", 0.0)) <= 0.0:
+				t += "[color=#ff8866]It is out of ammo, so it will not shoot.[/color]\n"
 	return t
 
 
@@ -697,7 +723,7 @@ func _group_text() -> String:
 	if _selection_is_one_weld():
 		t += "\n[color=#d9a0ff]Welded: they move and turn as one body. Ctrl+L breaks the weld up.[/color]"
 	if shooters > 0:
-		t += "\n%d missile block(s): T, O and H order them all at once." % shooters
+		t += "\n%d missile block(s): T, O, V and H order them all at once." % shooters
 	var locked := board.group().size() < ids.size()
 	if locked:
 		t += "\n[color=#ff9944]Some of these cannot take orders now.[/color]"
@@ -783,7 +809,7 @@ func _refresh() -> void:
 	for gid: int in grp:
 		if st["units"][gid]["role"] == "missile":
 			any_missile = true
-	fire_row.visible = any_missile
+	fire_box.visible = any_missile
 	form_row.visible = not grp.is_empty()
 	formation_pick.disabled = grp.is_empty()
 	if not grp.is_empty():
@@ -804,6 +830,10 @@ func _refresh() -> void:
 		var z := Game.find_zone(board.sel_zone)
 		zone_scroll.visible = not z.is_empty()
 		btn_zone_del.disabled = z.is_empty()
+		var zone_count: int = board.sel_zones.size()
+		btn_zone_del.text = "Delete area" if zone_count < 2 else "Delete %d areas" % zone_count
+		btn_zone_merge.disabled = zone_count < 2
+		btn_zone_merge.text = "Combine areas (Ctrl+M)" if zone_count < 2 else "Combine %d areas (Ctrl+M)" % zone_count
 		if not z.is_empty():
 			zone_form.set_data(z)
 		var mp: Dictionary = st["map"]

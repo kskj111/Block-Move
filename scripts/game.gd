@@ -430,6 +430,25 @@ func delete_zone(zid: int) -> void:
 		Server.rpc_id(1, "c_gm_delete_zone", zid)
 
 
+func delete_zones(ids: Array) -> void:
+	if role != "gm":
+		return
+	if _solo:
+		Server.delete_zones(1, ids)
+	else:
+		Server.rpc_id(1, "c_gm_delete_zones", ids)
+
+
+# Combines several selected areas into the main one (the first in the list).
+func merge_zones(ids: Array) -> void:
+	if role != "gm":
+		return
+	if _solo:
+		Server.merge_zones(1, ids)
+	else:
+		Server.rpc_id(1, "c_gm_merge_zones", ids)
+
+
 func erase_zones(shape: PackedVector2Array) -> void:
 	if role != "gm":
 		return

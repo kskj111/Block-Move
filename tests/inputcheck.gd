@@ -152,6 +152,9 @@ func _go() -> void:
 	check("O then drag sets an overwatch area", fire.get("mode") == "area" and fire["rect"].has_point(units[blue[1]]["pos"]), str(fire))
 	await _tap(KEY_H)
 	check("H holds fire", Game.get_orders(shot)["fire"].get("mode") == "none")
+	await _tap(KEY_V)
+	check("V fires at will", Game.get_orders(shot)["fire"].get("mode") == "at_will")
+	await _tap(KEY_H)
 
 	var empty := w2s(Vector2(1000, 150))
 	await _button(empty, MOUSE_BUTTON_LEFT, true)
@@ -175,7 +178,7 @@ func _go() -> void:
 	board.select(-1)
 	await _frames()
 	await _drag(w2s(Vector2(420, 380)), w2s(Vector2(780, 1040)))
-	var red_ok: bool = board.sel_ids.size() == 4
+	var red_ok: bool = board.sel_ids.size() == 5
 	for gid: int in board.sel_ids:
 		if units[gid]["team"] != "red":
 			red_ok = false
@@ -184,7 +187,7 @@ func _go() -> void:
 	var lead: int = board.sel_unit
 	var lp := w2s(units[lead]["pos"])
 	await _drag(lp, lp + Vector2(400, 0))
-	check("dragging a selected block keeps the group", board.sel_ids.size() == 4, str(board.sel_ids))
+	check("dragging a selected block keeps the group", board.sel_ids.size() == 5, str(board.sel_ids))
 	var deltas: Array = []
 	var all_planned := true
 	for gid: int in board.sel_ids:
@@ -194,7 +197,7 @@ func _go() -> void:
 			continue
 		deltas.append(gs[0]["p"] - units[gid]["pos"])
 	check("every block in the group got a move", all_planned, str(board.sel_ids.map(func(i: int) -> int: return _steps(i).size())))
-	var same := all_planned and deltas.size() == 4
+	var same := all_planned and deltas.size() == 5
 	for dl: Vector2 in deltas:
 		if dl.distance_to(deltas[0]) > 0.01:
 			same = false
@@ -247,8 +250,8 @@ func _go() -> void:
 				targeted += 1
 		elif f.get("mode", "none") == "none":
 			untouched += 1
-	check("T targets one enemy with every missile block selected", targeted == 2 and untouched == 2, "%d %d" % [targeted, untouched])
-	check("the group stays selected afterwards", board.sel_ids.size() == 4, str(board.sel_ids))
+	check("T targets one enemy with every missile block selected", targeted == 2 and untouched == 3, "%d %d" % [targeted, untouched])
+	check("the group stays selected afterwards", board.sel_ids.size() == 5, str(board.sel_ids))
 
 	await _tap(KEY_O)
 	var area_a := w2s(Vector2(1250, 550))
@@ -278,12 +281,12 @@ func _go() -> void:
 	await _button(ts3, MOUSE_BUTTON_LEFT, true)
 	await _button(ts3, MOUSE_BUTTON_LEFT, false)
 	await _key(KEY_CTRL, false)
-	check("Ctrl-click removes a block from the selection", board.sel_ids.size() == 3 and not (third in board.sel_ids), str(board.sel_ids))
+	check("Ctrl-click removes a block from the selection", board.sel_ids.size() == 4 and not (third in board.sel_ids), str(board.sel_ids))
 	await _key(KEY_CTRL, true)
 	await _button(ts3, MOUSE_BUTTON_LEFT, true)
 	await _button(ts3, MOUSE_BUTTON_LEFT, false)
 	await _key(KEY_CTRL, false)
-	check("Ctrl-click adds it back", board.sel_ids.size() == 4 and third in board.sel_ids, str(board.sel_ids))
+	check("Ctrl-click adds it back", board.sel_ids.size() == 5 and third in board.sel_ids, str(board.sel_ids))
 
 	var one: int = board.sel_ids[1]
 	var os := w2s(units[one]["pos"])
@@ -293,7 +296,7 @@ func _go() -> void:
 
 	board.select(red[0])
 	board.select_all_of_side()
-	check("Select all picks the whole side", board.sel_ids.size() == 4, str(board.sel_ids))
+	check("Select all picks the whole side", board.sel_ids.size() == 5, str(board.sel_ids))
 	await _tap(KEY_ESCAPE)
 	check("Esc clears the whole selection", board.sel_ids.is_empty() and board.sel_unit == -1, str(board.sel_ids))
 
@@ -303,11 +306,11 @@ func _go() -> void:
 	await _key(KEY_CTRL, true)
 	await _tap(KEY_G)
 	await _key(KEY_CTRL, false)
-	check("Ctrl+G groups the selected blocks", Game.state["groups"].size() == 1 and Game.state["groups"][0].size() == 4, str(Game.state["groups"]))
+	check("Ctrl+G groups the selected blocks", Game.state["groups"].size() == 1 and Game.state["groups"][0].size() == 5, str(Game.state["groups"]))
 	board.select(-1)
 	await _frames()
 	board.select(red[1])
-	check("touching one member picks up the whole formation", board.sel_ids.size() == 4, str(board.sel_ids))
+	check("touching one member picks up the whole formation", board.sel_ids.size() == 5, str(board.sel_ids))
 	var f_lead := w2s(units[board.sel_unit]["pos"])
 	await _drag(f_lead, f_lead + Vector2(30, 0))
 	var f_all := true
@@ -337,8 +340,8 @@ func _go() -> void:
 			continue
 		ends[gid] = Sim.walk(wd, units[gid], steps)
 	check("right-dragging a formation plans a leg for every block",
-		planned and ends.size() == 4, str(board.sel_ids.map(func(i: int) -> int: return _steps(i).size())))
-	if ends.size() == 4:
+		planned and ends.size() == 5, str(board.sel_ids.map(func(i: int) -> int: return _steps(i).size())))
+	if ends.size() == 5:
 		check("the block you turn stays where it is", ends[pivot_id]["end_pos"].distance_to(pv0) < 1.0, str(ends[pivot_id]["end_pos"]))
 		var turned: float = ends[pivot_id]["end_rot"]
 		check("and turns towards the drag", turned > 0.05, str(turned))
@@ -535,6 +538,44 @@ func _go() -> void:
 	await _button(zs, MOUSE_BUTTON_LEFT, true)
 	await _button(zs, MOUSE_BUTTON_LEFT, false)
 	check("select tool picks the area under the pointer", zones.size() >= 1 and board.sel_zone == zones[0]["id"], str(board.sel_zone))
+
+	# Several areas can be picked and combined into one.
+	var first_zone: int = zones[0]["id"]
+	var circle_zone: int = zones[1]["id"]
+	await _key(KEY_CTRL, true)
+	await _button(w2s(Vector2(1000, 1000)), MOUSE_BUTTON_LEFT, true)
+	await _button(w2s(Vector2(1000, 1000)), MOUSE_BUTTON_LEFT, false)
+	await _key(KEY_CTRL, false)
+	check("Ctrl-click adds an area to the selection", board.sel_zones.size() == 2 and circle_zone in board.sel_zones and board.sel_zone == first_zone, str(board.sel_zones))
+	await _key(KEY_CTRL, true)
+	await _button(w2s(Vector2(1000, 1000)), MOUSE_BUTTON_LEFT, true)
+	await _button(w2s(Vector2(1000, 1000)), MOUSE_BUTTON_LEFT, false)
+	await _key(KEY_CTRL, false)
+	check("Ctrl-click again takes it back out", board.sel_zones.size() == 1 and not (circle_zone in board.sel_zones), str(board.sel_zones))
+
+	# A box drag with the select tool picks every area whose middle is inside.
+	await _drag(w2s(Vector2(860, 120)), w2s(Vector2(1280, 320)))
+	check("a box drag picks the areas inside it", board.sel_zones == [first_zone] and board.sel_zone == first_zone, str(board.sel_zones))
+
+	board.zone_tool = "rect"
+	board.zone_type = "rough"
+	await _drag(w2s(Vector2(1100, 150)), w2s(Vector2(1250, 300)))
+	check("a touching area is added", zones.size() == 3, str(zones.size()))
+	board.zone_tool = "select"
+	var third_zone: int = zones[2]["id"]
+	await _drag(w2s(Vector2(860, 120)), w2s(Vector2(1280, 320)))
+	check("both touching areas are picked up", board.sel_zones.size() == 2 and first_zone in board.sel_zones and third_zone in board.sel_zones, str(board.sel_zones))
+	await _key(KEY_CTRL, true)
+	await _tap(KEY_M)
+	await _key(KEY_CTRL, false)
+	var merged: Dictionary = Game.find_zone(first_zone)
+	check("Ctrl+M combines them into the main area", zones.size() == 2 and Game.find_zone(third_zone).is_empty() and not merged.is_empty(), str(zones.size()))
+	check("the combined area holds the ground of both",
+		not merged.is_empty() and merged["type"] == "height" \
+			and Geometry2D.is_point_in_polygon(Vector2(1000, 220), merged["poly"]) \
+			and Geometry2D.is_point_in_polygon(Vector2(1200, 250), merged["poly"]), str(merged.get("poly")))
+	check("the selection follows through the combine", board.sel_zones.size() == 1 and board.sel_zone == first_zone, str(board.sel_zones))
+
 	await _tap(KEY_DELETE)
 	check("Delete removes the selected area", zones.size() == 1, str(zones.size()))
 

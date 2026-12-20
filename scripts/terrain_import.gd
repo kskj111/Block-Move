@@ -21,8 +21,9 @@ const MARKERS: Array = [
 ]
 
 # Marker images are scaled down to about this size before they are traced, so
-# a full-resolution painting does not take all day or make huge polygons.
-const WORK_MAX := 450
+# a full-resolution painting does not take all day or make huge polygons. The
+# bigger this is the finer the marks it can read.
+const WORK_MAX := 900
 
 
 # The index of the marker that means a kind of terrain.
@@ -77,10 +78,9 @@ static func _is_outer(polys: Array, i: int) -> bool:
 	return depth % 2 == 0
 
 
-# More outlines than this and the picture is not a marker drawing at all, but
-# a map or a photograph that happens to contain the marker colours. Nothing is
-# created in that case, so a mis-click cannot fill the map with rubbish.
-const SANE_MAX := 300
+# There is no cap on the number of areas: a hand painted marker can be as
+# granular as the Game Master likes, and whatever it traces is theirs to keep
+# or delete.
 
 
 # The area a polygon encloses, in its own units.
@@ -182,14 +182,13 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 3.0) -> Dictio
 		for j in polys.size():
 			if not _is_outer(polys, j):
 				continue
-			# Speckle left by the texture of the painting is not a zone.
-			if _area(polys[j]) < float(w * h) * 0.00001:
+			# Speckle left by the texture of the painting is not a zone; a
+			# deliberate mark is far bigger than a brush dot or two.
+			if _area(polys[j]) < float(w * h) * 0.0001:
 				continue
 			var scaled := PackedVector2Array()
 			for p: Vector2 in polys[j]:
 				scaled.append(Vector2(p.x * sx, p.y * sy))
 			zones.append({"type": kind, "poly": scaled})
 			counts[kind] = int(counts.get(kind, 0)) + 1
-	if zones.size() > SANE_MAX:
-		return {"error": "That image does not look like a terrain marker drawing: it traced %d separate areas. Paint the zones on a copy of the map in the marker colours and try again." % zones.size()}
 	return {"zones": zones, "counts": counts, "size": Vector2(w, h)}

@@ -349,6 +349,9 @@ func _go() -> void:
 		Game.state["zones"].size() > before and "Added" in note, note)
 	var last: Dictionary = Game.state["zones"][Game.state["zones"].size() - 1]
 	check("of the kind its colour asked for", last["type"] == "rough", str(last["type"]))
+	check("and a new area arrives with the defaults of its kind",
+		last["blocks_los"] == ["hiding"] and last["pen_light"] == 30.0 and last["dmg_light"] == 0.0 and last["adv_defend"] == 1.0,
+		str(last))
 	check("and the log records it", "Terrain markers read" in "\n".join(Game.state["log"]), str(Game.state["log"].back()))
 
 	print("Erasing terrain")
@@ -377,6 +380,26 @@ func _go() -> void:
 	for z: Dictionary in Game.state["zones"].duplicate():
 		Game.delete_zone(z["id"])
 	check("and the map is clear again", Game.state["zones"].is_empty(), str(Game.state["zones"].size()))
+
+	print("Combining terrain")
+	_to_plot()
+	var part_a: int = Game.add_zone("rough", PackedVector2Array([Vector2(200, 200), Vector2(600, 200), Vector2(600, 600), Vector2(200, 600)]))
+	Game.find_zone(part_a)["height"] = 4
+	var part_b: int = Game.add_zone("height", PackedVector2Array([Vector2(500, 300), Vector2(900, 300), Vector2(900, 700), Vector2(500, 700)]))
+	Game.merge_zones([part_a, part_b])
+	var joined: Dictionary = Game.find_zone(part_a)
+	check("two touching areas combine into one",
+		Game.state["zones"].size() == 1 and not joined.is_empty(), str(Game.state["zones"].size()))
+	check("the combined area keeps the numbers of the main one",
+		not joined.is_empty() and joined["type"] == "rough" and int(joined["height"]) == 4, str(joined))
+	check("and its outline is the union of both",
+		not joined.is_empty() and absf(_poly_area(joined["poly"]) - 290000.0) < 3000.0, str(_poly_area(joined["poly"])))
+	var far_zone: int = Game.add_zone("rough", PackedVector2Array([Vector2(1200, 1100), Vector2(1400, 1100), Vector2(1400, 1300), Vector2(1200, 1300)]))
+	Game.merge_zones([part_a, far_zone])
+	check("areas that do not touch refuse to combine",
+		Game.state["zones"].size() == 2 and "not all touching" in "\n".join(Game.state["log"]), str(Game.state["zones"].size()))
+	Game.delete_zones([part_a, far_zone])
+	check("deleting several areas at once clears them", Game.state["zones"].is_empty(), str(Game.state["zones"].size()))
 
 	print("Fog of war")
 	_to_plot()

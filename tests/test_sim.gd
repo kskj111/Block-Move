@@ -6,6 +6,7 @@ extends SceneTree
 const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
 const TerrainImport = preload("res://scripts/terrain_import.gd")
+const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
 
 var fails := 0
 var checks := 0
@@ -354,6 +355,78 @@ func _init() -> void:
 	res = Sim.run(st)
 	rep = res["missile"]
 	check("defender's advantage adds to missile damage (8 + 3)", rep.size() == 1 and rep[0]["org"] == 11.0 and rep[0]["mor"] == 8.0, str(rep))
+
+	print("Ammunition, fire at will and supply")
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "blue", Vector2(800, 500), PI)
+	order(st, a, [], {"mode": "target", "target": b["id"]})
+	res = Sim.run(st)
+	check("a missile block with ammo fires", res["missile"].size() == 1, str(res["missile"]))
+	a["ammo"] = 0.0
+	res = Sim.run(st)
+	check("a block out of ammo does not, whatever its orders", res["missile"].is_empty(), str(res["missile"]))
+	a["ammo"] = 1.0
+	res = Sim.run(st)
+	check("one point of ammo is enough for a shot", res["missile"].size() == 1, str(res["missile"]))
+
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "blue", Vector2(800, 500), PI)
+	c = add(st, "blue", Vector2(800, 580), PI)
+	order(st, a, [], {"mode": "at_will"})
+	res = Sim.run(st)
+	rep = res["missile"]
+	check("fire at will shoots every enemy in range", rep.size() == 2, str(rep))
+	check("and splits the damage evenly between them",
+		rep.size() == 2 and rep[0]["split"] == 2 and rep[1]["split"] == 2 and rep[0]["org"] == 4.0 and rep[0]["mor"] == 2.5, str(rep))
+	c["pos"] = Vector2(200, 500)
+	res = Sim.run(st)
+	check("but not one behind the front arc", res["missile"].size() == 1, str(res["missile"]))
+	a["front_only"] = false
+	res = Sim.run(st)
+	check("an all-round block shoots at the one behind as well", res["missile"].size() == 2, str(res["missile"]))
+
+	var gun := add(st, "red", Vector2(500, 500), 0.0)
+	var wagon := add(st, "red", Vector2(580, 500), 0.0)
+	st = fresh()
+	gun = add(st, "red", Vector2(500, 500), 0.0)
+	gun["role"] = "missile"
+	gun["ammo"] = 1.0
+	wagon = add(st, "red", Vector2(580, 500), 0.0)
+	wagon["role"] = "wagon"
+	var rows := Sim.run_supply(st)
+	check("a wagon refills a missile block in range to full", rows.size() == 1 and gun["ammo"] == 5.0, str([rows, gun["ammo"]]))
+	check("and spends 1 surplus for it", wagon["surplus"] == 5.0, str(wagon["surplus"]))
+	rows = Sim.run_supply(st)
+	check("a block already full is left alone", rows.is_empty(), str(rows))
+	gun["ammo"] = 0.0
+	wagon["surplus"] = 0.0
+	rows = Sim.run_supply(st)
+	check("a wagon with no surplus gives nothing", rows.is_empty() and gun["ammo"] == 0.0, str([rows, gun["ammo"]]))
+	wagon["surplus"] = 2.0
+	wagon["pos"] = Vector2(1400, 500)
+	rows = Sim.run_supply(st)
+	check("a block out of the radius is not supplied", rows.is_empty() and gun["ammo"] == 0.0, str(rows))
+	var carrier := add(st, "red", Vector2(440, 500), 0.0)
+	carrier["supply"] = true
+	carrier["surplus"] = 1.0
+	rows = Sim.run_supply(st)
+	check("a block ticked as carrying supplies can resupply too", rows.size() == 1 and gun["ammo"] == 5.0 and carrier["surplus"] == 0.0, str([rows, gun["ammo"]]))
+	wagon["pos"] = Vector2(540, 500)
+	rows = Sim.run_supply(st)
+	check("a supply block's own surplus refills beside a wagon", rows.size() == 1 and carrier["surplus"] == 6.0 and wagon["surplus"] == 1.0, str([rows, carrier["surplus"]]))
+	var carrier2 := add(st, "red", Vector2(400, 500), 0.0)
+	carrier2["supply"] = true
+	carrier2["surplus"] = 0.0
+	wagon["pos"] = Vector2(1400, 500)
+	rows = Sim.run_supply(st)
+	check("a supply block does not refill another's surplus: only a wagon does", carrier2["surplus"] == 0.0, str([rows, carrier2["surplus"]]))
+	carrier["supply_radius"] = 0.0
+	rows = Sim.run_supply(st)
+	check("a supply radius of 0 reaches nobody", rows.is_empty() and carrier2["surplus"] == 0.0, str(rows))
 
 	print("Missile damage against cavalry")
 	st = fresh()
@@ -740,6 +813,34 @@ func _init() -> void:
 				scaled = false
 	check("the zones come back in map coordinates", scaled, str(built["zones"][0]["poly"]))
 
+	print("Terrain from a painted map")
+	# A small painted map: white paper with a wood, a lone tree, a ploughed
+	# field, a house, a boulder and a river on it. Everything painted is a
+	# feature and the white is open ground.
+	var paint := Image.create(1200, 900, false, Image.FORMAT_RGBA8)
+	paint.fill(Color(1, 1, 1))
+	paint.fill_rect(Rect2i(100, 100, 200, 200), Color(0.09, 0.25, 0.08))
+	paint.fill_rect(Rect2i(360, 120, 7, 7), Color(0.09, 0.25, 0.08))
+	paint.fill_rect(Rect2i(100, 500, 300, 200), Color(0.85, 0.77, 0.62))
+	paint.fill_rect(Rect2i(600, 500, 24, 24), Color(0.67, 0.27, 0.16))
+	paint.fill_rect(Rect2i(750, 300, 8, 8), Color(0.45, 0.47, 0.52))
+	paint.fill_rect(Rect2i(900, 100, 60, 400), Color(0.70, 0.83, 0.95))
+	var built_map := TerrainImportMap.build(paint, Vector2(1200, 900))
+	check("the painted map reads", not built_map.has("error") and not built_map["zones"].is_empty(), str(built_map.get("error")))
+	var covers := func(p: Vector2, t: String) -> bool:
+		for zn: Dictionary in built_map["zones"]:
+			if zn["type"] == t and Geometry2D.is_point_in_polygon(p, zn["poly"]):
+				return true
+		return false
+	check("a wood reads as rough", covers.call(Vector2(200, 200), "rough"), str(built_map["counts"]))
+	check("a lone painted tree reads as rough too", covers.call(Vector2(363, 123), "rough"), str(built_map["counts"]))
+	check("a ploughed field reads as rough", covers.call(Vector2(250, 600), "rough"), str(built_map["counts"]))
+	check("a house reads as rough, walls and all", covers.call(Vector2(612, 512), "rough"), str(built_map["counts"]))
+	check("a boulder reads as impassable", covers.call(Vector2(754, 304), "impassable"), str(built_map["counts"]))
+	check("a river reads as impassable", covers.call(Vector2(930, 300), "impassable"), str(built_map["counts"]))
+	check("and the white paper is left open",
+		not covers.call(Vector2(700, 800), "rough") and not covers.call(Vector2(700, 800), "impassable"), str(built_map["counts"]))
+
 	print("Missile range from high ground")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
@@ -755,6 +856,53 @@ func _init() -> void:
 	check("standing two levels up adds 4 MU of reach", res["missile"].size() == 1 and res["missile"][0]["band"] == "long", str(res["missile"]))
 	check("and the sheet says where the reach came from", res["missile"].size() == 1 and float(res["missile"][0]["reach"]) == 4.0, str(res["missile"][0].get("reach")))
 
+	# Shooting up at a target on higher ground loses reach, level for level.
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "blue", Vector2(800, 500), PI)
+	order(st, a, [], {"mode": "target", "target": b["id"]})
+	res = Sim.run(st)
+	check("before any ground is involved, 15 MU is medium range", res["missile"].size() == 1 and res["missile"][0]["band"] == "medium" and float(res["missile"][0]["up"]) == 0.0, str(res["missile"]))
+	z = Defs.new_zone(1, "height", rect_poly(Rect2(700, 300, 300, 400)))
+	z["height"] = 1
+	st["zones"].append(z)
+	res = Sim.run(st)
+	check("shooting one level up costs 2 MU of reach, so 15 MU is long range", res["missile"].size() == 1 and res["missile"][0]["band"] == "long", str(res["missile"]))
+	check("and the sheet says where the reach went", float(res["missile"][0]["up"]) == 2.0, str(res["missile"][0].get("up")))
+	b["pos"] = Vector2(780, 500)
+	res = Sim.run(st)
+	check("one level up, 14 MU is exactly on the medium edge", res["missile"].size() == 1 and res["missile"][0]["band"] == "medium", str(res["missile"]))
+	z["height"] = 2
+	res = Sim.run(st)
+	check("two levels up it falls to long range", res["missile"].size() == 1 and res["missile"][0]["band"] == "long" and float(res["missile"][0]["up"]) == 4.0, str(res["missile"]))
+
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "blue", Vector2(820, 500), PI)
+	order(st, a, [], {"mode": "target", "target": b["id"]})
+	res = Sim.run(st)
+	check("16 MU is medium range on the flat", res["missile"].size() == 1 and res["missile"][0]["band"] == "medium", str(res["missile"]))
+	z = Defs.new_zone(1, "slope", rect_poly(Rect2(700, 300, 300, 400)))
+	z["height"] = 1
+	st["zones"].append(z)
+	res = Sim.run(st)
+	check("a slope half a level up costs 1 MU, enough to drop it to long range", res["missile"].size() == 1 and res["missile"][0]["band"] == "long" and float(res["missile"][0]["up"]) == 1.0, str(res["missile"]))
+
+	st = fresh()
+	a = add(st, "red", Vector2(800, 500), 0.0)
+	a["role"] = "missile"
+	b = add(st, "blue", Vector2(1300, 500), PI)
+	order(st, a, [], {"mode": "target", "target": b["id"]})
+	res = Sim.run(st)
+	check("a target at 25 MU is beyond reach from low ground", res["missile"].is_empty(), str(res["missile"]))
+	z = Defs.new_zone(1, "height", rect_poly(Rect2(700, 300, 300, 400)))
+	z["height"] = 2
+	st["zones"].append(z)
+	res = Sim.run(st)
+	check("but standing on a height shooting down gets the reach, with no penalty", res["missile"].size() == 1 and res["missile"][0]["band"] == "long" and float(res["missile"][0]["up"]) == 0.0, str(res["missile"]))
+
 	print("Terrain that blocks line of sight")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
@@ -764,7 +912,10 @@ func _init() -> void:
 	z = Defs.new_zone(1, "impassable", rect_poly(Rect2(650, 400, 60, 200)))
 	st["zones"].append(z)
 	res = Sim.run(st)
-	check("terrain does not block a shot unless asked", res["missile"].size() == 1, str(res["missile"]))
+	check("impassable terrain blocks sight from both sides by default", res["missile"].is_empty(), str(res["missile"]))
+	z["blocks_los"] = []
+	res = Sim.run(st)
+	check("and with that switched off the shot goes through", res["missile"].size() == 1, str(res["missile"]))
 	z["blocks_los"] = "always"
 	res = Sim.run(st)
 	check("marking it as blocking stops the shot", res["missile"].is_empty(), str(res["missile"]))
@@ -1235,6 +1386,31 @@ func _init() -> void:
 		and d["ma_medium_org"] == 1.0 and d["ma_medium_mor"] == 0.0
 		and d["ma_long_org"] == 0.5 and d["ma_long_mor"] == 0.0)
 	check("blocks are not shielded by default", d["shielded"] == false)
+	check("missile blocks start with 5 ammo", d["ammo"] == 5.0 and d["ammo_max"] == 5.0)
+	check("a fresh block has a 6 MU supply radius and 6 surplus, and does not carry supplies",
+		d["supply_radius"] == 6.0 and d["surplus"] == 6.0 and d["surplus_max"] == 6.0 and d["supply"] == false)
+
+	print("Terrain defaults")
+	var tzone := Defs.new_zone(1, "rough", PackedVector2Array())
+	check("rough terrain hides what is inside until it fires by default",
+		Defs.los_modes(tzone) == ["hiding"], str(tzone["blocks_los"]))
+	check("and slows blocks of every kind, with a point back when defending",
+		tzone["pen_light"] == 30.0 and tzone["pen_heavy"] == 50.0 and tzone["pen_cav"] == 50.0
+		and tzone["dmg_light"] == 0.0 and tzone["dmg_heavy"] == 0.0 and tzone["dmg_cav"] == 0.0
+		and tzone["adv_defend"] == 1.0, str(tzone))
+	tzone = Defs.new_zone(1, "impassable", PackedVector2Array())
+	check("impassable terrain blocks sight from both sides by default",
+		Defs.los_modes(tzone) == ["always"], str(tzone["blocks_los"]))
+	tzone = Defs.new_zone(1, "height", PackedVector2Array())
+	check("a height costs 2 stamina to climb and gives 2 when defending by default",
+		tzone["climb_heavy"] == 2.0 and tzone["climb_light"] == 2.0 and tzone["adv_defend"] == 2.0, str(tzone))
+	tzone = Defs.new_zone(1, "slope", PackedVector2Array())
+	check("a slope charges half a stamina per MU moved by default",
+		tzone["stam_heavy"] == 0.5 and tzone["stam_light"] == 0.5, str(tzone))
+	tzone = Defs.new_zone(1, "horrible", PackedVector2Array())
+	check("horrible ground costs a point of damage from inside it, and another defending, by default",
+		tzone["dmg_light"] == 1.0 and tzone["dmg_heavy"] == 1.0 and tzone["dmg_cav"] == 1.0
+		and tzone["adv_defend"] == -1.0, str(tzone))
 	check("melee damage defaults are 3/1, 2/0, 1/0, 0.5/0, 0/0",
 		d["dmg_overwhelming_org"] == 3.0 and d["dmg_overwhelming_mor"] == 1.0
 		and d["dmg_winning_org"] == 2.0 and d["dmg_winning_mor"] == 0.0
