@@ -1152,6 +1152,27 @@ func _init() -> void:
 		res["final"][a["id"]]["pos"].x > 600.0 and res["final"][a["id"]]["pos"].x < 660.0,
 		str(res["final"][a["id"]]["pos"]))
 
+	# A wedge that has broken and is running is a fleeing mass, not a wedge
+	# driving in, so a block stops it like anything else.
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["formation"] = "wedge"
+	b = add(st, "blue", Vector2(700, 500), PI)
+	var wd_r := Sim.make_world(st)
+	var m_wedge := Sim.make_mover(wd_r, a, [])
+	var m_block := Sim.make_mover(wd_r, b, [])
+	var at_block := Vector2(640, 500)
+	var driving := Sim._hit(m_wedge, at_block, 0.0, wd_r, [m_wedge, m_block])
+	check("a wedge driving in is let through, and put to the Game Master",
+		driving == Sim.HIT_NONE and wd_r.held_up, "%s held %s" % [driving, wd_r.held_up])
+	var wd_q := Sim.make_world(st)
+	var m_rout := Sim.make_mover(wd_q, a, [])
+	var m_foe := Sim.make_mover(wd_q, b, [])
+	m_rout.rout = true
+	var rout_kind := Sim._hit(m_rout, at_block, 0.0, wd_q, [m_rout, m_foe])
+	check("but a wedge that has broken is stopped by the block, not let through it",
+		rout_kind == Sim.HIT_UNIT and not wd_q.held_up, "%s held %s" % [rout_kind, wd_q.held_up])
+
 	print("Armour")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)

@@ -40,6 +40,10 @@ var _move_timer: Timer
 var _held_for_gm := false
 # How much of the movement the players have already been shown.
 var _sent_t := 0.0
+# Where every block stood when the movement began. Each stage is run from
+# these, so a ruling never changes where a stage starts, while the blocks the
+# players see sit where they actually got to.
+var _move_from := {}
 
 
 func _ready() -> void:
@@ -835,15 +839,43 @@ func resolve_turn(from_id: int) -> void:
 	state["breakthroughs"] = {}
 	state["ask"] = {}
 	_sent_t = 0.0
+	_move_from = {}
+	for uid: int in state["units"]:
+		var u: Dictionary = state["units"][uid]
+		_move_from[uid] = {"pos": u["pos"], "rot": u["rot"]}
 	state["locked"] = {"red": true, "blue": true}
 	_run_move_stage()
+
+
+# Puts every block back where the movement began, so each stage can be run from
+# the top again whatever has been ruled since.
+func _restore_move_start() -> void:
+	var units: Dictionary = state["units"]
+	for uid: int in _move_from:
+		if units.has(uid):
+			units[uid]["pos"] = _move_from[uid]["pos"]
+			units[uid]["rot"] = _move_from[uid]["rot"]
+
+
+# Puts where every block got to into the state the players are sent, so the map
+# is right at a breakthrough screen and nothing jumps back when a ruling is
+# made. The movement itself always runs on from the positions it began at.
+func _write_reached() -> void:
+	var units: Dictionary = state["units"]
+	var final: Dictionary = _pending.get("final", {})
+	for uid: int in final:
+		if units.has(uid):
+			units[uid]["pos"] = final[uid]["pos"]
+			units[uid]["rot"] = final[uid]["rot"]
 
 
 # Runs the movement as far as the next block a wedge is driving into, or to the
 # end of the phase. What has happened is shown to the players either way; where
 # a wedge is held up, the movement waits there for the Game Master's ruling.
 func _run_move_stage() -> void:
+	_restore_move_start()
 	_pending = Sim.run(state)
+	_write_reached()
 	var ask := _next_attempt()
 	var append := _sent_t > 0.0
 	if ask.is_empty():
@@ -856,11 +888,14 @@ func _run_move_stage() -> void:
 		state["ask"] = ask
 		_held_for_gm = true
 		_log("%s drives into %s: the Game Master rules on the breakthrough." % [ask["a_name"], ask["b_name"]])
-	commit()
 	var tl := {"frames": _pending["frames"], "shots": _pending["shots"],
 		"duration": float(_pending["duration"]), "append": append}
 	_sent_t = float(_pending["duration"])
+	# The animation goes out before the new positions, so the blocks the players
+	# are watching carry on from where they were rather than jumping to where
+	# this stage ends and then starting again.
 	_play_timeline(tl)
+	commit()
 
 
 # The first wedge still driving into a block nobody has ruled on.

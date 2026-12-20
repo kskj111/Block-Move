@@ -447,10 +447,16 @@ func _process(delta: float) -> void:
 		else:
 			_drag_end()
 	if playing:
+		var dur := float(_tl.get("duration", 0.0))
 		_tl_t += delta
-		# The server ends the movement phase itself, a moment after the
-		# timeline it sent has played; this is only a local safety net.
-		if _tl_t >= float(_tl.get("duration", 0.0)) + 2.0:
+		if String(Game.state.get("phase", "")) == "breakthrough":
+			# Held at a breakthrough. Keep the last frame where it is and hold
+			# the clock there too, so when the Game Master's ruling comes back
+			# the movement carries on from this spot rather than starting over.
+			_tl_t = minf(_tl_t, dur)
+		elif _tl_t >= dur + 2.0:
+			# The server ends the movement phase itself, a moment after the
+			# timeline it sent has played; this is only a local safety net.
 			playing = false
 	queue_redraw()
 

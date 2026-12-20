@@ -92,6 +92,9 @@ class World:
 	# Set the moment a wedge meets a block nobody has ruled on yet, so the
 	# movement stops there and the Game Master can be asked.
 	var held_up := false
+	# False while the movement is a follow-through rather than the ordered
+	# movement itself, where there is nobody to ask and nothing should stall.
+	var asks := true
 
 
 # A welded cluster on the move: the leading block carries the rest, so the
@@ -452,8 +455,9 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 		# right through and out the far side, paying for it in movement; ruled
 		# against, it is stopped like any other block. With nothing ruled on it
 		# yet, a genuine drive into the block is noted and the whole movement
-		# stops there so the Game Master can be asked.
-		if o.team != m.team and is_wedge(m.u):
+		# stops there so the Game Master can be asked. A wedge that is running
+		# away is just a fleeing mass, so it is stopped like any other block.
+		if o.team != m.team and is_wedge(m.u) and not m.rout and not Defs.is_routing(m.u):
 			var key := _break_key(m.id, o.id)
 			var ruling := String(wd.rulings.get(key, ""))
 			if ruling == "stop":
@@ -469,7 +473,8 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 				continue
 			if _wedge_may_enter(m, pos, rot, o):
 				wd.attempts[key] = {"a": m.id, "b": o.id}
-				wd.held_up = true
+				if wd.asks:
+					wd.held_up = true
 				continue
 		# Units that already overlap (placed that way by the GM) may separate.
 		if o.team != m.team and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
@@ -1225,6 +1230,10 @@ static func run(state: Dictionary) -> Dictionary:
 # once, and blocks whose orders were cut short carry on with what was left.
 static func run_pursuit(state: Dictionary, leftover: Dictionary, fled: Dictionary) -> Dictionary:
 	var wd := make_world(state)
+	# A follow-through is not the ordered movement, so a wedge meeting a block
+	# here is not put to the Game Master: it either has a ruling already or it
+	# is stopped like any other block.
+	wd.asks = false
 	var movers: Array = []
 	var ids: Array = state["units"].keys()
 	ids.sort()

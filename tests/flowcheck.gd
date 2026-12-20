@@ -507,6 +507,10 @@ func _go() -> void:
 			and float(ask.get("cost", 0.0)) > 0.0, str(ask))
 	check("the wedge is held short of the block",
 		Game.state["units"][breach]["pos"].x < 660.0, str(Game.state["units"][breach]["pos"]))
+	# While the screen is up the wedge must sit where it actually got to, not
+	# back at the spot it started the move from.
+	check("and it sits where it got to, not back where it started",
+		Game.state["units"][breach]["pos"].x > 560.0, str(Game.state["units"][breach]["pos"]))
 	Game.apply_breakthrough({"through": false, "skip": true})
 	asked = await _until(func() -> bool: return Game.state["phase"] == "melee", 25.0)
 	check("ruled against, the turn goes on to the melee", asked, Game.state["phase"])
@@ -529,10 +533,29 @@ func _go() -> void:
 	Game.resolve_turn()
 	asked = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
 	check("a cavalry wedge is held at the block as well", asked, Game.state["phase"])
+	# The map must play the movement out to where the wedge is held, hold it
+	# there while the screen is up, and carry on from that spot when the ruling
+	# comes back - not snap back and start the move over.
+	var board: Node = main.board
+	var was_at := 0.0
+	if board != null:
+		var played: bool = await _until(func() -> bool:
+			return float(board._tl_t) >= float(board._tl.get("duration", 0.0)), 30.0)
+		check("the movement plays out to where the wedge is held", played,
+			"%s of %s" % [board._tl_t, board._tl.get("duration", 0.0)])
+		await tree.create_timer(2.5).timeout
+		var held_at: Array = board._pose(charger)
+		check("and the map holds it there while the screen is up",
+			board.playing and held_at[0].x > 450.0,
+			"playing %s at %s, from 300" % [board.playing, held_at[0]])
+		was_at = float(board._tl_t)
 	Game.apply_breakthrough({"through": true, "skip": false,
 		"a_org": 2.0, "a_mor": 0.0, "b_org": 1.0, "b_mor": 0.0})
 	var carried_on: bool = await _until(func() -> bool: return Game.state["phase"] != "breakthrough", 25.0)
 	check("ruled through, the movement carries on", carried_on, Game.state["phase"])
+	if board != null:
+		check("and the animation carries on from where it was held, not from the start",
+			float(board._tl_t) >= was_at - 0.2, "t %s -> %s" % [was_at, board._tl_t])
 	check("and the block took the damage the Game Master set",
 		float(Game.state["units"][obstacle]["org"]) < float(Game.state["units"][obstacle]["org_max"]),
 		str(Game.state["units"][obstacle]["org"]))
