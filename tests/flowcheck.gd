@@ -575,6 +575,43 @@ func _go() -> void:
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
+	# A wedge broken by what it took on the breakthrough screen holds the ground
+	# it reached. It must not be run back to where it started the move and sent
+	# off from there.
+	_to_plot()
+	_wipe()
+	var breaker := _unit("red", Vector2(300, 500), 0.0)
+	Game.state["units"][breaker]["formation"] = "wedge"
+	Game.state["units"][breaker]["branch"] = "cavalry"
+	Game.state["units"][breaker]["move"] = 30.0
+	Game.state["units"][breaker]["speed"] = 6.0
+	_unit("blue", Vector2(700, 500), PI)
+	_order(breaker, Vector2(1300, 500))
+	Game.resolve_turn()
+	var to_break: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
+	check("a wedge is held at the block, to be broken on", to_break, Game.state["phase"])
+	var at_block: Vector2 = Game.state["units"][breaker]["pos"]
+	check("and it is drawn where it got to", at_block.x > 450.0, str(at_block))
+	# The block deals enough to break the wedge outright: morale to nothing.
+	Game.apply_breakthrough({"through": false, "skip": false,
+		"a_org": 0.0, "a_mor": 0.0, "b_org": 0.0, "b_mor": 100.0})
+	var went_on: bool = await _until(func() -> bool:
+		return Game.state["phase"] in ["melee", "recover", "plot"], 25.0)
+	check("ruled against and broken, the turn goes on", went_on, Game.state["phase"])
+	check("the wedge is broken", Defs.is_routing(Game.state["units"][breaker]),
+		str(Game.state["units"][breaker]["org"]))
+	check("and it holds the ground it reached, not back where it started the move",
+		absf(Game.state["units"][breaker]["pos"].x - at_block.x) < 40.0,
+		"%s, held at %s" % [Game.state["units"][breaker]["pos"], at_block])
+	if board != null:
+		var drawn: Array = board._pose(breaker)
+		check("and the map keeps it there rather than snapping it back",
+			absf(drawn[0].x - at_block.x) < 40.0, "%s, held at %s" % [drawn[0], at_block])
+	if Game.state["phase"] == "melee":
+		Game.apply_melee({"skip": true})
+	if Game.state["phase"] == "recover":
+		Game.apply_recovery([])
+
 	print("Casualty markers")
 	_to_plot()
 	_wipe()

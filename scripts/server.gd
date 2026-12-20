@@ -539,6 +539,7 @@ func _upgrade(st: Dictionary) -> Dictionary:
 		st["overruns"] = []
 		st["fought"] = {}
 		st["fled"] = {}
+		st["stopped"] = {}
 	st["locked"] = {"red": false, "blue": false}
 	return st
 
@@ -823,6 +824,7 @@ func resolve_turn(from_id: int) -> void:
 		if Defs.is_routing(state["units"][uid]):
 			fled[uid] = true
 	state["fled"] = fled
+	state["stopped"] = {}
 	# A block that is given no move this turn has come to a halt, so its run of
 	# continuous movement starts again from nothing.
 	for uid: int in state["units"]:
@@ -851,8 +853,11 @@ func resolve_turn(from_id: int) -> void:
 # the top again whatever has been ruled since.
 func _restore_move_start() -> void:
 	var units: Dictionary = state["units"]
+	var stopped: Dictionary = state.get("stopped", {})
 	for uid: int in _move_from:
-		if units.has(uid):
+		# A block that broke part-way through holds the spot it reached; every
+		# other block goes back so the stage runs the same way it did before.
+		if units.has(uid) and not stopped.has(uid):
 			units[uid]["pos"] = _move_from[uid]["pos"]
 			units[uid]["rot"] = _move_from[uid]["rot"]
 
@@ -951,6 +956,11 @@ func apply_breakthrough(from_id: int, d: Dictionary) -> void:
 	if not d.get("skip", false):
 		_damage(b, float(d.get("a_org", 0.0)), float(d.get("a_mor", 0.0)))
 		_damage(a, float(d.get("b_org", 0.0)), float(d.get("b_mor", 0.0)))
+	# A wedge broken by what it took holds the ground it reached, locked with
+	# the block, rather than being run back to where it started the move and
+	# sent off from there. It still flees in the pursuit step.
+	if Defs.is_routing(units[a]):
+		state["stopped"][a] = true
 	state["ask"] = {}
 	commit()
 	_run_move_stage()
@@ -1298,6 +1308,7 @@ func _next_turn() -> void:
 	state["overruns"] = []
 	state["fought"] = {}
 	state["fled"] = {}
+	state["stopped"] = {}
 	state["breakthroughs"] = {}
 	state["ask"] = {}
 	_held_for_gm = false
@@ -1335,6 +1346,7 @@ func abort_to_plot(from_id: int) -> void:
 	state["overruns"] = []
 	state["fought"] = {}
 	state["fled"] = {}
+	state["stopped"] = {}
 	state["breakthroughs"] = {}
 	state["ask"] = {}
 	_held_for_gm = false

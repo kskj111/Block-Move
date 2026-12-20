@@ -95,6 +95,9 @@ static func new_state() -> Dictionary:
 		"ask": {},
 		"fought": {},
 		"fled": {},
+		# Blocks that have broken where they stand part-way through a movement,
+		# so they hold their ground instead of being run on from it.
+		"stopped": {},
 		"log": [],
 	}
 

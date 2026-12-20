@@ -1162,7 +1162,13 @@ static func run(state: Dictionary) -> Dictionary:
 		var u: Dictionary = state["units"][uid]
 		var m: Mover
 		if Defs.is_routing(u):
-			m = make_rout_mover(wd, state["units"], u)
+			# A block that has just broken where it stands is spent for this
+			# movement: it holds its ground rather than being run on from a spot
+			# it never reached. It still flees in the pursuit step.
+			if state.get("stopped", {}).has(uid):
+				m = make_mover(wd, u, [])
+			else:
+				m = make_rout_mover(wd, state["units"], u)
 		elif is_square(u):
 			# A square stands its ground: its orders are ignored.
 			m = make_mover(wd, u, [])
