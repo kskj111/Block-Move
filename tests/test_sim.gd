@@ -887,8 +887,10 @@ func _init() -> void:
 	a["formation"] = "wedge"
 	b = add(st, "blue", Vector2(700, 500), PI)
 	order(st, a, [step(Vector2(1200, 500))])
+	# A wedge is only let through a block the Game Master has ruled on.
+	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
 	res = Sim.run(st)
-	check("a wedge drives in until its point reaches the enemy's back",
+	check("a wedge ruled through drives in until its point reaches the enemy's back",
 		absf((res["final"][a["id"]]["pos"].x + 60.0) - 740.0) < 2.0, str(res["final"][a["id"]]["pos"]))
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
@@ -1049,6 +1051,7 @@ func _init() -> void:
 	a["move"] = 40.0
 	b = add(st, "blue", Vector2(700, 500), 0.0)
 	order(st, a, [step(Vector2(1400, 500))])
+	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
 	res = Sim.run(st)
 	var passed: Array = res["overruns"]
 	check("a wedge that pierces a rear leaves a pass-through fight behind",
@@ -1084,6 +1087,51 @@ func _init() -> void:
 	eng = Sim.find_engagements(st)
 	check("fights that settle at the same initiative keep their old order",
 		eng.size() == 2 and eng[0]["a"] == slow_red["id"] and eng[1]["a"] == quick_red["id"], str(eng))
+
+	print("Breakthroughs")
+	var br_heavy := Defs.new_unit(900, "red", Vector2.ZERO)
+	var br_light := Defs.new_unit(901, "blue", Vector2.ZERO)
+	br_heavy["heavy"] = true
+	check("a fresh block weighs its density plus its condition",
+		absf(Sim.breakthrough_weight(br_light, br_light) - 12.0) < 0.01,
+		str(Sim.breakthrough_weight(br_light, br_light)))
+	check("a heavy block doubles its density against a light one",
+		absf(Sim.breakthrough_weight(br_heavy, br_light) - 15.0) < 0.01,
+		str(Sim.breakthrough_weight(br_heavy, br_light)))
+	check("and a light block does not double against a heavy one",
+		absf(Sim.breakthrough_weight(br_light, br_heavy) - 12.0) < 0.01,
+		str(Sim.breakthrough_weight(br_light, br_heavy)))
+	check("so a light wedge breaking a heavy block loses 3 MU",
+		absf(Sim.breakthrough_cost(br_light, br_heavy) - 3.0) < 0.01,
+		str(Sim.breakthrough_cost(br_light, br_heavy)))
+
+	st = fresh()
+	a = add(st, "red", Vector2(500, 500), 0.0)
+	a["formation"] = "wedge"
+	a["move"] = 12.0
+	b = add(st, "blue", Vector2(700, 500), PI)
+	order(st, a, [step(Vector2(1100, 500))])
+	var br_key := "%d:%d" % [a["id"], b["id"]]
+	res = Sim.run(st)
+	check("a wedge driving into a block is put to the Game Master",
+		res["attempts"].has(br_key), str(res["attempts"]))
+	check("and its run of continuous movement is reported",
+		float(res["final"][a["id"]]["moved"]) > 0.0, str(res["final"][a["id"]]["moved"]))
+	st["breakthroughs"] = {br_key: "stop"}
+	res = Sim.run(st)
+	# These are 6 x 4 blocks: the wedge is 6 MU long, so it halts when its
+	# point reaches the enemy's front edge at x 660, i.e. centred on 600.
+	check("ruled against, the wedge stops against the block",
+		absf(res["final"][a["id"]]["pos"].x - 600.0) < 2.0, str(res["final"][a["id"]]["pos"]))
+	check("and nothing is left to rule on", res["attempts"].is_empty(), str(res["attempts"]))
+	st["breakthroughs"] = {br_key: "through"}
+	b["density"] = 12.0
+	res = Sim.run(st)
+	check("ruled through a denser block, it pays for it in movement",
+		float(res["final"][a["id"]]["broke"]) > 0.0, str(res["final"][a["id"]]["broke"]))
+	check("and it is bogged down inside the block rather than sailing through",
+		res["final"][a["id"]]["pos"].x > 600.0 and res["final"][a["id"]]["pos"].x < 660.0,
+		str(res["final"][a["id"]]["pos"]))
 
 	print("Armour")
 	st = fresh()

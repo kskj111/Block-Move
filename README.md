@@ -103,6 +103,17 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 
 **Damage bleed.** Organization damage beyond what a block has left carries over into its morale, point for point. A block with no organization takes all organization damage as morale damage.
 
+**Breakthroughs.** A wedge does not fight its way through a block; it *breaks through* it, and whether it manages it is the Game Master's call. Each block has a **density** (Units tab), and a block's *weight* is its density — **doubled when it is heavy and the other side is light** — plus what is left of its stamina, organization and morale. A fresh block weighs 12; a fresh heavy block against a light one weighs 15.
+
+When a wedge drives into an enemy block, **the movement stops dead there** and the players see it stop. The Game Master gets a screen showing both blocks, their weights, and what the breakthrough will cost, and rules:
+
+- **what each side takes** for it, in organization and morale — the same casualty markers apply as anywhere else, and
+- **whether the wedge gets through.** Ruled through, it carries on and the movement resumes, having paid **1 MU for every point the enemy weighed over it** — so a dense, fresh block can bog a wedge right down. Ruled against, the wedge **stays where it stands, inside the block's reach, and fights it that turn**.
+
+Because the ruling is made mid-movement, a wedge can be stopped at one block, waved through the next, and run out of movement before the third.
+
+**Continuous movement.** Every block keeps a tally of how far it has moved **in one unbroken run**, in MU. It builds up turn after turn and starts again from nothing the turn the block stands still. It is shown in the side panel and on the resolution sheet as *"Moved N MU without stopping"* — the figure you want when a block finally charges home, or when a wedge has been rolling for several turns before it hits something.
+
 **Casualties and magnitude.** A block collects a **casualty marker** each time its organization is broken (reaches 0), each time its morale is broken, and every time it is made to fight while routing. The tally is shown under the block as a row of small slots, and in the side panel. Each block also has a **magnitude**: the number of markers it can take before it is **cut down in size by a quarter** (its width and depth are multiplied by 0.75), after which the tally starts again from nothing. The default magnitude is 3, and both figures are editable on the Units tab, so the Game Master can set them per block and put the tally up or down by hand as they judge. Every marker and every reduction is written into the log.
 
 **Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3. It is a figure for the Game Master to read and set: no rule reads it yet.

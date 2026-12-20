@@ -35,6 +35,7 @@ const WEDGE_BACK := 0.84
 const PHASE_NAMES := {
 	"plot": "Plotting orders",
 	"move": "Movement",
+	"breakthrough": "Breakthrough",
 	"missile": "Missile fire",
 	"melee": "Melee",
 	"pursue": "Pursuit",
@@ -90,6 +91,8 @@ static func new_state() -> Dictionary:
 		"forced": {},
 		"round": 1,
 		"overruns": [],
+		"breakthroughs": {},
+		"ask": {},
 		"fought": {},
 		"fled": {},
 		"log": [],
@@ -140,6 +143,10 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"casualties": 0,
 		"magnitude": 3,
 		"quality": 3,
+		"density": 3,
+		# How far this block has moved in one unbroken run, in MU: it builds up
+		# turn after turn and starts again whenever the block stands still.
+		"run_mu": 0.0,
 		"move": mv.x,
 		"speed": mv.y,
 		"turn_cost": 2.0,
@@ -269,6 +276,7 @@ static func unit_fields() -> Array:
 		{"t": "int", "k": "casualties", "label": "Casualty markers", "min": 0},
 		{"t": "int", "k": "magnitude", "label": "Magnitude (markers before it is cut down 25%)", "min": 1},
 		{"t": "int", "k": "quality", "label": "Quality (how good the troops are)", "min": 1},
+		{"t": "num", "k": "density", "label": "Density (how hard it is to break through)", "step": 1.0, "min": 0},
 		{"t": "header", "label": "Recovery on a quiet turn (Org / Morale)"},
 		{"t": "pair", "k": "rec_org", "k2": "rec_mor", "label": "Regains", "step": 1.0},
 		{"t": "header", "label": "Movement"},

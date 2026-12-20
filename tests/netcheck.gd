@@ -1,9 +1,9 @@
 extends RefCounted
 
 # Development aid: checks the client/server link with real processes.
-#   server:  Godot_console.exe --headless --path E:\BlockMove -- --server --port=24567 --gm-password=secret --quit-after=120
-#   gm:      Godot_console.exe --headless --path E:\BlockMove -- --join=127.0.0.1 --port=24567 --name=GM --side=gm --gm-password=secret --netcheck=gm
-#   player:  Godot_console.exe --headless --path E:\BlockMove -- --join=127.0.0.1 --port=24567 --name=Alice --side=red --netcheck=client
+#   server:  Godot_console.exe --headless --path E:\Block-Move -- --server --port=24567 --gm-password=secret --quit-after=120
+#   gm:      Godot_console.exe --headless --path E:\Block-Move -- --join=127.0.0.1 --port=24567 --name=GM --side=gm --gm-password=secret --netcheck=gm
+#   player:  Godot_console.exe --headless --path E:\Block-Move -- --join=127.0.0.1 --port=24567 --name=Alice --side=red --netcheck=client
 #
 # Start the server first, then the GM, then the player. The GM drives the
 # turn and the player checks what a player may and may not do.
@@ -118,6 +118,51 @@ func _gm() -> void:
 		var now: Vector2 = Game.state["units"][blue[0]]["pos"]
 		check("gm: the blue block moved as ordered", now.distance_to(bpos) > 10.0, "%s -> %s" % [bpos, now])
 
+	# A breakthrough, over the network: a wedge drives into a block and the
+	# server holds the movement there until the Game Master rules on it. The
+	# ruling has to travel out to the server and the movement resume, which is
+	# the whole point of the round trip.
+	var red := _team_ids("red")
+	var spot := Vector2(float(Game.state["units"][blue[0]]["pos"].x) - 24.0, float(Game.state["units"][blue[0]]["pos"].y))
+	Game.gm_place_units([{"id": red[0], "pos": spot, "rot": 0.0}])
+	var placed: bool = await _until(func() -> bool: return Game.state["units"][red[0]]["pos"].distance_to(spot) < 1.0, 10.0)
+	check("gm: the wedge was placed to drive at a block", placed, str(Game.state["units"][red[0]]["pos"]))
+	Game.gm_set_unit_field(red[0], "formation", "wedge")
+	Game.gm_set_unit_field(red[0], "move", 60.0)
+	Game.gm_set_unit_field(blue[0], "density", 9.0)
+	var set_up: bool = await _until(func() -> bool:
+		return str(Game.state["units"][red[0]].get("formation", "")) == "wedge" \
+			and float(Game.state["units"][blue[0]].get("density", 0.0)) > 8.5, 10.0)
+	check("gm: the wedge and the dense block are ready", set_up,
+		"%s %s" % [Game.state["units"][red[0]].get("formation", ""), Game.state["units"][blue[0]].get("density", 0.0)])
+	var drive := Vector2(float(Game.state["units"][blue[0]]["pos"].x) + 400.0, float(Game.state["units"][blue[0]]["pos"].y))
+	Game.set_orders(red[0], {"steps": [{"p": drive, "back": false, "face": null}], "fire": {"mode": "none"}})
+	await _until(func() -> bool: return Game.state["orders"].has(red[0]), 10.0)
+	Game.resolve_turn()
+	var held: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 30.0)
+	check("gm: the movement stopped and asked for a ruling", held, "%s %s" % [Game.state["phase"], Game.state["turn"]])
+	var ask: Dictionary = Game.state.get("ask", {})
+	check("gm: the question arrived over the network",
+		not ask.is_empty() and int(ask.get("a", -1)) == red[0] and int(ask.get("b", -1)) == blue[0], str(ask))
+	# A wedge can meet more than one block on its way through, and the Game
+	# Master is asked about each in turn, so rule until the movement is free.
+	var rulings := 0
+	while rulings < 6 and Game.state["phase"] == "breakthrough":
+		Game.apply_breakthrough({"through": true, "skip": rulings > 0,
+			"a_org": 1.0, "a_mor": 0.0, "b_org": 2.0, "b_mor": 0.0})
+		rulings += 1
+		await _until(func() -> bool: return Game.state["phase"] != "breakthrough", 20.0)
+	var carried: bool = Game.state["phase"] != "breakthrough"
+	check("gm: each ruling was taken and the movement carried on", carried,
+		"%s after %d rulings" % [Game.state["phase"], rulings])
+	check("gm: the block took the damage the ruling set",
+		float(Game.state["units"][blue[0]]["org"]) < float(Game.state["units"][blue[0]]["org_max"]),
+		str(Game.state["units"][blue[0]]["org"]))
+	check("gm: the wedge's run of continuous movement was recorded",
+		float(Game.state["units"][red[0]].get("run_mu", 0.0)) > 0.0, str(Game.state["units"][red[0]].get("run_mu")))
+	Game.abort_to_plot()
+	await _until(func() -> bool: return Game.state["phase"] == "plot", 10.0)
+
 	# Stay up a little while so the player's refusal checks still see a GM.
 	await _wait(15.0)
 	print("NETCHECK GM %d failed" % fails)
@@ -151,6 +196,13 @@ func _client() -> void:
 	Server.rpc_id(1, "c_gm_resolve")
 	await _wait(0.8)
 	check("client: a forged GM command was refused", Game.state["units"].has(red[1]) and Game.state["phase"] == "plot", "%s %s" % [Game.state["units"].has(red[1]), Game.state["phase"]])
+
+	# Nor the ruling on a breakthrough.
+	Server.rpc_id(1, "c_gm_breakthrough", {"through": false})
+	await _wait(0.8)
+	check("client: a forged breakthrough ruling was refused",
+		Game.state.get("breakthroughs", {}).is_empty() and Game.state["phase"] == "plot",
+		"%s %s" % [Game.state.get("breakthroughs", {}), Game.state["phase"]])
 
 	# A player's own blocks may be grouped; the enemy's may not.
 	Game.toggle_group([red[0], red[1]])

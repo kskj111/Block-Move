@@ -49,6 +49,11 @@ class Mover:
 	var stage := 0
 	var budget := 1.0
 	var stam := 0.0
+	# Breakthroughs already paid for, MU lost to them, and how far this block
+	# has travelled in one continuous run.
+	var paid := {}
+	var broke := 0.0
+	var moved := 0.0
 	var height := 0.0
 	var rout := false
 	var rout_dir := Vector2.ZERO
@@ -79,6 +84,14 @@ class World:
 	var blocks: Array = []
 	var hit_kind := 0
 	var hit_other: Mover = null
+	# The Game Master's rulings on wedges breaking through, keyed "wedge:foe":
+	# "through" or "stop". A wedge driving into a block with no ruling yet is
+	# noted in attempts so the Game Master can be asked about it.
+	var rulings := {}
+	var attempts := {}
+	# Set the moment a wedge meets a block nobody has ruled on yet, so the
+	# movement stops there and the Game Master can be asked.
+	var held_up := false
 
 
 # A welded cluster on the move: the leading block carries the rest, so the
@@ -184,6 +197,7 @@ static func make_world(state: Dictionary) -> World:
 	var mp: Dictionary = state["map"]
 	wd.rect = Rect2(0.0, 0.0, float(mp["w"]), float(mp["h"]))
 	wd.ppm = float(mp["w"]) / maxf(float(mp["width_mu"]), 0.001)
+	wd.rulings = state.get("breakthroughs", {})
 	for z: Dictionary in state["zones"]:
 		var poly: PackedVector2Array = z["poly"]
 		if poly.size() < 3:
@@ -390,6 +404,26 @@ static func _wedge_may_enter(m: Mover, pos: Vector2, rot: float, o: Mover) -> bo
 	return rel.dot(fwd(o.rot)) >= -(o.d * 0.5) and absf(rel.dot(side(o.rot))) <= (o.w + m.w) * 0.5
 
 
+static func _break_key(a: int, b: int) -> String:
+	return "%d:%d" % [a, b]
+
+
+# How hard a block is to shift: its density, doubled when it is heavy and the
+# other side is light, plus what is left of its stamina, organization and
+# morale.
+static func breakthrough_weight(u: Dictionary, other: Dictionary) -> float:
+	var den := float(u.get("density", 0.0))
+	if bool(u.get("heavy", false)) and not bool(other.get("heavy", false)):
+		den *= 2.0
+	return den + float(u["stamina"]) + float(u["org"]) + float(u["morale"])
+
+
+# What breaking through a block costs the wedge: one MU for every point the
+# block has over it, so a fresh dense block can bog a wedge right down.
+static func breakthrough_cost(wedge: Dictionary, foe: Dictionary) -> float:
+	return maxf(0.0, breakthrough_weight(foe, wedge) - breakthrough_weight(wedge, foe))
+
+
 # "rotating" is true for a turn on the spot, where a block packed against its
 # friends is let through them so the whole block can turn together.
 static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, rotating: bool = false) -> int:
@@ -414,9 +448,29 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 			continue
 		if o.team == m.team and _leeway(m, pos, rot, o, wd.ppm):
 			continue
-		# A wedge drives into the block in front of it, as far as its back.
-		if o.team != m.team and is_wedge(m.u) and _wedge_may_enter(m, pos, rot, o):
-			continue
+		# A wedge drives into the block in front of it. Where the Game Master
+		# has ruled that it breaks through, it carries on through and pays for
+		# it in movement; where the ruling is that it does not, it is stopped
+		# like any other block. Where there is no ruling yet, the attempt is
+		# noted so the Game Master can be asked about it.
+		if o.team != m.team and is_wedge(m.u):
+			var key := _break_key(m.id, o.id)
+			if String(wd.rulings.get(key, "")) == "stop":
+				wd.hit_other = o
+				return HIT_UNIT
+			if _wedge_may_enter(m, pos, rot, o):
+				wd.attempts[key] = {"a": m.id, "b": o.id}
+				if String(wd.rulings.get(key, "")) != "through":
+					# Nothing has been ruled on this one yet, so the whole
+					# movement stops here and the Game Master is asked.
+					wd.held_up = true
+				elif not m.paid.has(key):
+					m.paid[key] = true
+					var cost := breakthrough_cost(m.u, o.u)
+					if cost > 0.0:
+						m.budget = maxf(m.budget - cost / maxf(float(m.u["move"]), 0.001), 0.0)
+						m.broke += cost
+				continue
 		# Units that already overlap (placed that way by the GM) may separate.
 		if o.team != m.team and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
 			continue
@@ -556,6 +610,7 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 		var moved := step * frac
 		m.pos = np if frac >= 1.0 else m.pos + dir * moved
 		m.budget = maxf(m.budget - moved / (allow * mult), 0.0)
+		m.moved += moved / wd.ppm
 		m.stam += (moved / wd.ppm) * float(m.ti["stam"])
 		m.ti = terrain_info(wd, m.pos, m.u)
 		var h := float(m.ti["h"])
@@ -1163,7 +1218,7 @@ static func run(state: Dictionary) -> Dictionary:
 			})
 
 	return {"frames": frames, "final": final, "duration": t, "shots": shots, "missile": report,
-		"leftover": leftover, "overruns": found.values()}
+		"leftover": leftover, "overruns": found.values(), "attempts": wd.attempts}
 
 
 # The movement that follows the fighting: blocks that broke this turn flee at
@@ -1197,7 +1252,8 @@ static func run_pursuit(state: Dictionary, leftover: Dictionary, fled: Dictionar
 		if m.pos.distance_to(start["pos"]) > 0.5 or absf(angle_difference(m.rot, float(start["rot"]))) > 0.01:
 			moved = true
 	return {"frames": collected["frames"], "final": collected["final"], "duration": t, "shots": [],
-		"moved": moved, "overruns": found.values(), "leftover": _leftover(movers)}
+		"moved": moved, "overruns": found.values(), "leftover": _leftover(movers),
+		"attempts": wd.attempts}
 
 
 # What each block still had to do when it stopped, if it could do it later.
@@ -1217,7 +1273,9 @@ static func _collect(movers: Array) -> Dictionary:
 	var final := {}
 	for m: Mover in movers:
 		frames[m.id] = m.frames
-		final[m.id] = {"pos": m.pos, "rot": wrapf(m.rot, -PI, PI), "stam": m.stam, "halted": m.halted}
+		final[m.id] = {"pos": m.pos, "rot": wrapf(m.rot, -PI, PI), "stam": m.stam, "halted": m.halted,
+			"moved": m.moved, "broke": m.broke,
+			"stopped": m.halted or m.blocked or m.stopped_by != null}
 	return {"frames": frames, "final": final}
 
 
@@ -1314,6 +1372,10 @@ static func _move_all(wd: World, movers: Array, found: Dictionary, mctx: Diction
 			if m.dirty and (tick % 2 == 0 or not m.progressed):
 				_record(m, t)
 		_note_pass_throughs(wd, movers, found)
+		# A wedge has met a block nobody has ruled on: the movement stops
+		# here, and what has happened so far is what the players are shown.
+		if wd.held_up:
+			break
 		if not mctx.is_empty() and tick % 3 == 0:
 			_missile_tick(wd, movers, mctx["by_id"], mctx["orders"], mctx["hits"], mctx["shots"], t, tick % 15 == 0)
 		if not any:

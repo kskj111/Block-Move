@@ -11,6 +11,7 @@ const Lobby = preload("res://scripts/ui/lobby.gd")
 const MeleePopup = preload("res://scripts/ui/melee_popup.gd")
 const MissilePopup = preload("res://scripts/ui/missile_popup.gd")
 const RecoveryPopup = preload("res://scripts/ui/recovery_popup.gd")
+const BreakthroughPopup = preload("res://scripts/ui/breakthrough_popup.gd")
 const UiTheme = preload("res://scripts/ui/theme.gd")
 
 const PANEL_W := 350.0
@@ -78,6 +79,7 @@ var log_box: RichTextLabel
 var melee: MeleePopup
 var missile: MissilePopup
 var recovery: RecoveryPopup
+var breakthrough: BreakthroughPopup
 var dlg: FileDialog
 var _dlg_action := ""
 var _log_key := ""
@@ -315,7 +317,8 @@ func _build_hud() -> void:
 	melee = MeleePopup.new()
 	missile = MissilePopup.new()
 	recovery = RecoveryPopup.new()
-	for p: Control in [melee, missile, recovery]:
+	breakthrough = BreakthroughPopup.new()
+	for p: Control in [melee, missile, recovery, breakthrough]:
 		p.anchor_left = 0.5
 		p.anchor_right = 0.5
 		p.offset_left = -390 - PANEL_W * 0.5
@@ -609,6 +612,9 @@ func _unit_text(uid: int) -> String:
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += " (at %d it is cut down 25%%)\n" % mag
 	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
+	var run_mu := float(u.get("run_mu", 0.0))
+	if run_mu > 0.05:
+		t += "[color=#8fd0ff]Has moved %s MU without stopping[/color] (for judging a charge)\n" % _num(run_mu)
 	t += "Move %s MU, back %s MU, turn costs %s MU per 90 degrees\n" % [_num(u["move"]), _num(u["back"]), _num(u["turn_cost"])]
 	var mates: Array = Game.weld_members(uid)
 	if mates.size() >= 2:
@@ -719,6 +725,8 @@ func _banner_text() -> String:
 			return "All units are moving..."
 		"pursue":
 			return "Pursuit: broken blocks flee and the rest finish their moves..."
+		"breakthrough":
+			return "Review the breakthrough." if Game.is_gm() else "The Game Master is ruling on a breakthrough."
 		"missile":
 			return "Review the missile fire." if Game.is_gm() else "The Game Master is resolving missile fire."
 		"melee":
@@ -817,3 +825,4 @@ func _refresh() -> void:
 	melee.refresh()
 	missile.refresh()
 	recovery.refresh()
+	breakthrough.refresh()

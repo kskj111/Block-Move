@@ -204,6 +204,9 @@ func refresh() -> void:
 			int(u["org"]), int(u["org_max"]), int(u["morale"]), int(u["morale_max"]),
 			int(u["stamina"]), int(u["stamina_max"]), _fight_note(u),
 			_num(float(u.get("initiative", 0.0))), int(u.get("quality", 3))]
+		var moved: float = float(u.get("run_mu", 0.0))
+		if moved > 0.05:
+			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
 
 	var lines: Array = []
 	lines.append("Fights are settled quickest first: this one settles at initiative %s." % _num(Sim.fight_initiative(st["units"], e)))

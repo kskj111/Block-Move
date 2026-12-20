@@ -495,6 +495,16 @@ func apply_recovery(rows: Array) -> void:
 		Server.rpc_id(1, "c_gm_recovery", rows)
 
 
+# The Game Master's ruling on a wedge breaking through, made mid-movement.
+func apply_breakthrough(d: Dictionary) -> void:
+	if role != "gm":
+		return
+	if _solo:
+		Server.apply_breakthrough(1, d)
+	else:
+		Server.rpc_id(1, "c_gm_breakthrough", d)
+
+
 # Marks local state as changed without telling the server, for live drags.
 func touch() -> void:
 	rev += 1

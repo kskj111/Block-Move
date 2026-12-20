@@ -36,6 +36,10 @@ var _pending := {}
 var _carry := {}
 var _rx := {}
 var _move_timer: Timer
+# Set while the movement is waiting at a breakthrough for the Game Master.
+var _held_for_gm := false
+# How much of the movement the players have already been shown.
+var _sent_t := 0.0
 
 
 func _ready() -> void:
@@ -149,8 +153,11 @@ func refuse(peer_id: int, reason: String) -> void:
 
 
 func _drop_peer(peer_id: int) -> void:
+	# A refused peer often hangs up on its own before the timer fires, so only
+	# close a link that is still there.
 	if running and not local and multiplayer.multiplayer_peer != null:
-		multiplayer.multiplayer_peer.disconnect_peer(peer_id)
+		if peer_id in multiplayer.get_peers():
+			multiplayer.multiplayer_peer.disconnect_peer(peer_id)
 
 
 func _is_gm(from_id: int) -> bool:
@@ -276,6 +283,11 @@ func c_gm_erase_zones(shape: PackedVector2Array) -> void:
 @rpc("any_peer", "call_remote", "reliable")
 func c_gm_marker_zones(zones: Array, counts: Dictionary, last: bool) -> void:
 	marker_zones(multiplayer.get_remote_sender_id(), zones, counts, last)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func c_gm_breakthrough(d: Dictionary) -> void:
+	apply_breakthrough(multiplayer.get_remote_sender_id(), d)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -807,22 +819,111 @@ func resolve_turn(from_id: int) -> void:
 		if Defs.is_routing(state["units"][uid]):
 			fled[uid] = true
 	state["fled"] = fled
+	# A block that is given no move this turn has come to a halt, so its run of
+	# continuous movement starts again from nothing.
+	for uid: int in state["units"]:
+		var u: Dictionary = state["units"][uid]
+		if Defs.is_routing(u):
+			continue
+		var steps: Array = state["orders"].get(uid, {}).get("steps", [])
+		if steps.is_empty():
+			u["run_mu"] = 0.0
 	state["round"] = 1
 	state["fought"] = {}
 	state["overruns"] = []
 	_carry = {}
-	_pending = Sim.run(state)
-	state["phase"] = "move"
+	state["breakthroughs"] = {}
+	state["ask"] = {}
+	_sent_t = 0.0
 	state["locked"] = {"red": true, "blue": true}
-	_log("Turn %d: all units move." % int(state["turn"]))
-	print("Turn %d resolved." % int(state["turn"]))
+	_run_move_stage()
+
+
+# Runs the movement as far as the next block a wedge is driving into, or to the
+# end of the phase. What has happened is shown to the players either way; where
+# a wedge is held up, the movement waits there for the Game Master's ruling.
+func _run_move_stage() -> void:
+	_pending = Sim.run(state)
+	var ask := _next_attempt()
+	var append := _sent_t > 0.0
+	if ask.is_empty():
+		state["phase"] = "move"
+		_held_for_gm = false
+		_log("Turn %d: all units move." % int(state["turn"]))
+		print("Turn %d resolved." % int(state["turn"]))
+	else:
+		state["phase"] = "breakthrough"
+		state["ask"] = ask
+		_held_for_gm = true
+		_log("%s drives into %s: the Game Master rules on the breakthrough." % [ask["a_name"], ask["b_name"]])
 	commit()
-	_play_timeline({"frames": _pending["frames"], "shots": _pending["shots"], "duration": _pending["duration"]})
+	var tl := {"frames": _pending["frames"], "shots": _pending["shots"],
+		"duration": float(_pending["duration"]), "append": append}
+	_sent_t = float(_pending["duration"])
+	_play_timeline(tl)
+
+
+# The first wedge still driving into a block nobody has ruled on.
+func _next_attempt() -> Dictionary:
+	var att: Dictionary = _pending.get("attempts", {})
+	var units: Dictionary = state["units"]
+	var out := {}
+	var best := 1 << 30
+	for key: String in att:
+		if state["breakthroughs"].has(key):
+			continue
+		var e: Dictionary = att[key]
+		if not units.has(e["a"]) or not units.has(e["b"]):
+			continue
+		var a := int(e["a"])
+		var b := int(e["b"])
+		if a < best:
+			best = a
+			out = {"a": a, "b": b}
+	if out.is_empty():
+		return {}
+	var ua: Dictionary = units[out["a"]]
+	var ub: Dictionary = units[out["b"]]
+	out["a_name"] = ua["name"]
+	out["b_name"] = ub["name"]
+	out["a_weight"] = Sim.breakthrough_weight(ua, ub)
+	out["b_weight"] = Sim.breakthrough_weight(ub, ua)
+	out["cost"] = Sim.breakthrough_cost(ua, ub)
+	out["a_density"] = float(ua.get("density", 0.0))
+	out["b_density"] = float(ub.get("density", 0.0))
+	return out
+
+
+# The Game Master's ruling on one breakthrough: what each side takes, and
+# whether the wedge gets through.
+func apply_breakthrough(from_id: int, d: Dictionary) -> void:
+	if not _is_gm(from_id) or state["phase"] != "breakthrough":
+		return
+	var ask: Dictionary = state["ask"]
+	if ask.is_empty():
+		return
+	var units: Dictionary = state["units"]
+	var a := int(ask["a"])
+	var b := int(ask["b"])
+	if not units.has(a) or not units.has(b):
+		state["ask"] = {}
+		_run_move_stage()
+		return
+	var through: bool = bool(d.get("through", true))
+	state["breakthroughs"]["%d:%d" % [a, b]] = "through" if through else "stop"
+	_log("Breakthrough: %s %s %s." % [
+		units[a]["name"], "breaks through" if through else "is held up by", units[b]["name"]])
+	if not d.get("skip", false):
+		_damage(b, float(d.get("a_org", 0.0)), float(d.get("a_mor", 0.0)))
+		_damage(a, float(d.get("b_org", 0.0)), float(d.get("b_mor", 0.0)))
+	state["ask"] = {}
+	commit()
+	_run_move_stage()
 
 
 # Sends a movement timeline out and waits for it to play before the phase is
-# ended. The clients animate it; the server only needs to know how long it
-# lasts.
+# ended. With append set, the clients carry on from where they are rather than
+# starting the animation again.
 func _play_timeline(tl: Dictionary) -> void:
 	if local:
 		Game._srv_timeline(tl)
@@ -833,6 +934,9 @@ func _play_timeline(tl: Dictionary) -> void:
 
 
 func _on_move_timeout() -> void:
+	# Held up at a breakthrough: the turn waits for the Game Master.
+	if _held_for_gm:
+		return
 	movement_finished()
 
 
@@ -852,6 +956,11 @@ func movement_finished() -> void:
 		u["pos"] = f["pos"]
 		u["rot"] = f["rot"]
 		u["stamina"] = maxf(0.0, float(u["stamina"]) - float(f["stam"]))
+		# How far this block has come in one unbroken run. It builds up turn
+		# after turn, so a charge can be judged on the ground it covered, and
+		# starts again from nothing the turn it stands still.
+		if float(f.get("moved", 0.0)) > 0.01:
+			u["run_mu"] = float(u.get("run_mu", 0.0)) + float(f["moved"])
 	state["overruns"] = _pending.get("overruns", [])
 	if pursuit:
 		_carry = _pending.get("leftover", {})
@@ -1154,6 +1263,10 @@ func _next_turn() -> void:
 	state["overruns"] = []
 	state["fought"] = {}
 	state["fled"] = {}
+	state["breakthroughs"] = {}
+	state["ask"] = {}
+	_held_for_gm = false
+	_sent_t = 0.0
 	_carry = {}
 	for uid: int in orders.keys():
 		if not units.has(uid):
@@ -1187,6 +1300,10 @@ func abort_to_plot(from_id: int) -> void:
 	state["overruns"] = []
 	state["fought"] = {}
 	state["fled"] = {}
+	state["breakthroughs"] = {}
+	state["ask"] = {}
+	_held_for_gm = false
+	_sent_t = 0.0
 	_carry = {}
 	_log("The Game Master returned the game to plotting.")
 	commit()

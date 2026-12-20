@@ -444,6 +444,10 @@ func _go() -> void:
 	_unit("blue", Vector2(700, 500), 0.0)
 	_order(piercer, Vector2(1200, 500))
 	Game.resolve_turn()
+	# A wedge is held at the block until the Game Master rules it through.
+	await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 20.0)
+	if Game.state["phase"] == "breakthrough":
+		Game.apply_breakthrough({"through": true, "skip": true})
 	var clashed: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("the wedge comes to blows", clashed, Game.state["phase"])
 	var rear_fight: Dictionary = {}
@@ -470,6 +474,9 @@ func _go() -> void:
 	_unit("blue", Vector2(700, 500), PI)
 	_order(stopper, Vector2(1200, 500))
 	Game.resolve_turn()
+	await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 20.0)
+	if Game.state["phase"] == "breakthrough":
+		Game.apply_breakthrough({"through": true, "skip": true})
 	clashed = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	var its_fights := 0
 	for e: Dictionary in Game.state["engagements"]:
@@ -481,6 +488,64 @@ func _go() -> void:
 		Game.state["engagements"].size() == 1 and bool(Game.state["engagements"][0]["mutual"])
 			and str(Game.state["engagements"][0]["kind"]) == "front",
 		str(Game.state["engagements"]))
+
+	print("Breakthroughs")
+	_to_plot()
+	_wipe()
+	var breach := _unit("red", Vector2(500, 500), 0.0)
+	Game.state["units"][breach]["formation"] = "wedge"
+	Game.state["units"][breach]["move"] = 30.0
+	var wall := _unit("blue", Vector2(700, 500), PI)
+	Game.state["units"][wall]["density"] = 9.0
+	_order(breach, Vector2(1200, 500))
+	Game.resolve_turn()
+	var asked: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
+	check("the movement stops and asks the Game Master", asked, Game.state["phase"])
+	var ask: Dictionary = Game.state.get("ask", {})
+	check("and the question names both blocks, with what it will cost",
+		not ask.is_empty() and int(ask.get("a", -1)) == breach and int(ask.get("b", -1)) == wall
+			and float(ask.get("cost", 0.0)) > 0.0, str(ask))
+	check("the wedge is held short of the block",
+		Game.state["units"][breach]["pos"].x < 660.0, str(Game.state["units"][breach]["pos"]))
+	Game.apply_breakthrough({"through": false, "skip": true})
+	asked = await _until(func() -> bool: return Game.state["phase"] == "melee", 25.0)
+	check("ruled against, the turn goes on to the melee", asked, Game.state["phase"])
+	check("and the wedge never got past the block",
+		Game.state["units"][breach]["pos"].x < 680.0, str(Game.state["units"][breach]["pos"]))
+	if Game.state["phase"] == "melee":
+		Game.apply_melee({"skip": true})
+	if Game.state["phase"] == "recover":
+		Game.apply_recovery([])
+
+	_to_plot()
+	_wipe()
+	var charger := _unit("red", Vector2(300, 500), 0.0)
+	Game.state["units"][charger]["formation"] = "wedge"
+	Game.state["units"][charger]["branch"] = "cavalry"
+	Game.state["units"][charger]["move"] = 30.0
+	Game.state["units"][charger]["speed"] = 6.0
+	var obstacle := _unit("blue", Vector2(700, 500), PI)
+	_order(charger, Vector2(1300, 500))
+	Game.resolve_turn()
+	asked = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
+	check("a cavalry wedge is held at the block as well", asked, Game.state["phase"])
+	Game.apply_breakthrough({"through": true, "skip": false,
+		"a_org": 2.0, "a_mor": 0.0, "b_org": 1.0, "b_mor": 0.0})
+	var carried_on: bool = await _until(func() -> bool: return Game.state["phase"] != "breakthrough", 25.0)
+	check("ruled through, the movement carries on", carried_on, Game.state["phase"])
+	check("and the block took the damage the Game Master set",
+		float(Game.state["units"][obstacle]["org"]) < float(Game.state["units"][obstacle]["org_max"]),
+		str(Game.state["units"][obstacle]["org"]))
+	check("the wedge took its share too",
+		float(Game.state["units"][charger]["org"]) < float(Game.state["units"][charger]["org_max"]),
+		str(Game.state["units"][charger]["org"]))
+	var run_recorded: bool = await _until(func() -> bool: return float(Game.state["units"][charger].get("run_mu", 0.0)) > 0.0, 30.0)
+	check("and its run of continuous movement is recorded", run_recorded,
+		str(Game.state["units"][charger].get("run_mu")))
+	if Game.state["phase"] == "melee":
+		Game.apply_melee({"skip": true})
+	if Game.state["phase"] == "recover":
+		Game.apply_recovery([])
 
 	print("Casualty markers")
 	_to_plot()

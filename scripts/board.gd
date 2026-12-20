@@ -347,7 +347,7 @@ func order_summary(uid: int) -> Dictionary:
 
 func _on_state() -> void:
 	var st: Dictionary = Game.state
-	if playing and not (st["phase"] in ["move", "pursue"]):
+	if playing and not (st["phase"] in ["move", "pursue", "breakthrough"]):
 		playing = false
 	var kept: Array = sel_ids.filter(func(i: int) -> bool: return _units().has(i))
 	if kept.size() != sel_ids.size() or (sel_unit >= 0 and not _units().has(sel_unit)):
@@ -384,6 +384,14 @@ func _on_state() -> void:
 
 
 func _on_timeline(tl: Dictionary) -> void:
+	if bool(tl.get("append", false)) and playing:
+		# The movement has been held at a breakthrough and has now been run on
+		# further. The new frames are a superset of the ones already playing,
+		# so swapping them in keeps the animation going from where it is.
+		_tl["frames"] = tl.get("frames", {})
+		_tl["shots"] = tl.get("shots", [])
+		_tl["duration"] = tl.get("duration", _tl.get("duration", 0.0))
+		return
 	_tl = tl
 	_tl_t = 0.0
 	_tl_idx = {}
