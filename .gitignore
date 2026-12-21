@@ -7,6 +7,7 @@
 *.dll
 *.pck
 *.zip
+.repair/ 
 
 # Saved games and scenarios.
 *.bmsave

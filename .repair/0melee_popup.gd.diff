@@ -1,8 +1,0 @@
---- 
-
-+++ 
-
-@@ -277 +277 @@
-
--	var key_now := "%d:%d:%d" % [int(st["turn"]), int(st["round"]), int(st["eng_index"])]
-+	var key_now := str(e["ruling_id"])

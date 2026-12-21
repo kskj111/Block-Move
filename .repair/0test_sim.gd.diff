@@ -1,8 +1,0 @@
---- 
-
-+++ 
-
-@@ -357 +357 @@
-
--	check("defender's advantage adds to missile damage (8 + 3)", rep.size() == 1 and rep[0]["org"] == 11.0 and rep[0]["mor"] == 8.0, str(rep))
-+	check("defender's terrain advantage adds only to organization damage (8 + 3)", rep.size() == 1 and rep[0]["org"] == 11.0 and rep[0]["mor"] == 5.0, str(rep))

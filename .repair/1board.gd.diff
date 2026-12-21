@@ -1,9 +1,0 @@
---- 
-
-+++ 
-
-@@ -482 +482,2 @@
-
--	_tl_t = 0.0
-+	# A reconnecting player may have missed the original segment.
-+	_tl_t = float(tl.get("offset", 0.0))
