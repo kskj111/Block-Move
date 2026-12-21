@@ -56,11 +56,19 @@ var _tl := {}
 var _tl_t := 0.0
 var _tl_idx := {}
 var _last_focus := ""
+var _alter_menu: PopupMenu
+var _alter_uid := -1
+var _alter_pause := -1
 var _cam_before: Variant = null
 var _focus_tween: Tween
 
 
 func _ready() -> void:
+	_alter_menu = PopupMenu.new()
+	add_child(_alter_menu)
+	_alter_menu.id_pressed.connect(func(_id: int) -> void:
+		if Game.state["phase"] == "paused" and _alter_pause == Game.state["pause_id"]:
+			Game.pause_action("alter", _alter_uid))
 	_font = ThemeDB.fallback_font
 	cam = Camera2D.new()
 	add_child(cam)
@@ -98,13 +106,17 @@ func _get_world() -> Sim.World:
 	return _world
 
 
+func _budget(uid: int) -> float:
+	return Game.state.get("budgets", {}).get(uid, 1.0)
+
+
 func _walk(uid: int, steps: Array) -> Dictionary:
 	var wd := _get_world()
 	var key := hash(steps)
 	var c: Variant = _walks.get(uid)
 	if c != null and c["key"] == key:
 		return c["res"]
-	var res := Sim.walk(wd, _units()[uid], steps)
+	var res := Sim.walk(wd, _units()[uid], steps, _budget(uid))
 	_walks[uid] = {"key": key, "res": res}
 	return res
 
@@ -457,7 +469,9 @@ func _on_state() -> void:
 		if not (sel_zone in kept_zones):
 			sel_zone = kept_zones[0] if not kept_zones.is_empty() else -1
 		selection_changed.emit()
-	if st["phase"] != "plot":
+	if st["phase"] != "paused":
+		_alter_menu.hide()
+	if st["phase"] not in ["plot", "paused"]:
 		fire_pick = ""
 		if _drag in ["leg", "leg_wait", "shift_wait", "face", "area"]:
 			_cancel_drag()
@@ -628,11 +642,26 @@ func _start_pan(sp: Vector2) -> void:
 
 
 func _can_edit() -> bool:
-	return Game.is_gm() and not (Game.state["phase"] in ["move", "breakthrough", "pursue"])
+	return Game.is_gm() and not Game.state.get("movement_paused", false) and not (Game.state["phase"] in ["move", "breakthrough", "pursue"])
 
 
 func _left_press(sp: Vector2) -> void:
 	var wp := s2w(sp)
+	if Game.state["phase"] == "paused" and fire_pick == "":
+		var target := unit_at(wp)
+		if target >= 0 and not Game.can_control(target):
+			select(target)
+			if Game.is_gm() or Game.role == _units()[target]["team"]:
+				_alter_uid = target
+				_alter_pause = Game.state["pause_id"]
+				_alter_menu.clear()
+				_alter_menu.add_item("Alter orders")
+				var available: bool = (Game.is_gm() or Game.my_adjustments() > 0) and Game.state["budgets"].has(target) and (Game.is_gm() or not Game.state["editing"].has(target))
+				_alter_menu.set_item_disabled(0, not available)
+				_alter_menu.set_item_tooltip(0, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
+				_alter_menu.position = Vector2i(sp if _alter_menu.is_embedded() else get_viewport().get_screen_transform() * sp)
+				_alter_menu.popup()
+			return
 	if Game.is_gm() and Game.state["phase"] == "missile":
 		if not reviewing_shots:
 			_start_box(wp, Input.is_key_pressed(KEY_SHIFT))
@@ -1058,7 +1087,7 @@ func _legs(grp: Array, delta: Vector2, back: bool) -> Dictionary:
 
 func _all_complete(legs: Dictionary) -> bool:
 	for uid: int in legs:
-		if not Sim.walk(_get_world(), _units()[uid], legs[uid])["complete"]:
+		if not Sim.walk(_get_world(), _units()[uid], legs[uid], _budget(uid))["complete"]:
 			return false
 	return true
 
@@ -1072,7 +1101,7 @@ func _build_leg(wp: Vector2, back: bool) -> Dictionary:
 	if grp.size() == 1:
 		var uid: int = grp[0]
 		var steps: Array = legs[uid]
-		var res := Sim.walk(_get_world(), _units()[uid], steps)
+		var res := Sim.walk(_get_world(), _units()[uid], steps, _budget(uid))
 		if not res["complete"]:
 			steps[steps.size() - 1]["p"] = res["end_pos"]
 		return legs
@@ -1118,7 +1147,7 @@ func _build_face(wp: Vector2, snap: bool) -> Dictionary:
 			steps.append({"p": u["pos"], "back": false, "face": ang})
 		else:
 			steps[steps.size() - 1]["face"] = ang
-		var res := Sim.walk(_get_world(), u, steps)
+		var res := Sim.walk(_get_world(), u, steps, _budget(uid))
 		if not res["complete"]:
 			steps[steps.size() - 1]["face"] = res["end_rot"]
 		out[uid] = steps
@@ -1167,7 +1196,7 @@ func _base_poses(grp: Array) -> Dictionary:
 		if steps.is_empty():
 			base[uid] = {"p": u["pos"], "rot": float(u["rot"])}
 		else:
-			var res := Sim.walk(_get_world(), u, steps)
+			var res := Sim.walk(_get_world(), u, steps, _budget(uid))
 			base[uid] = {"p": res["end_pos"], "rot": res["end_rot"]}
 	return base
 
@@ -1227,7 +1256,7 @@ func _commit_group(plans: Dictionary) -> void:
 func _trim_steps(uid: int, steps: Array) -> Array:
 	# Drop a final checkpoint that neither moves nor turns the unit.
 	if not steps.is_empty():
-		var res := Sim.walk(_get_world(), _units()[uid], steps)
+		var res := Sim.walk(_get_world(), _units()[uid], steps, _budget(uid))
 		var gh: Array = res["ghosts"]
 		var last: Dictionary = steps[steps.size() - 1]
 		var prev_pos: Vector2 = _units()[uid]["pos"]
@@ -1338,11 +1367,11 @@ func _draw() -> void:
 	draw_rect(mrect, Color(0, 0, 0), false, 2.0 / z)
 
 	_draw_zones()
-	if st["phase"] == "plot":
+	if st["phase"] in ["plot", "paused"]:
 		_draw_all_orders()
 	_draw_units()
 	_draw_groups()
-	if st["phase"] == "plot":
+	if st["phase"] in ["plot", "paused"]:
 		_draw_ghost_tops()
 	_draw_overlays()
 
@@ -1508,6 +1537,8 @@ func _drawn_order_ids() -> Array:
 	# A weld or a formation plans legs for blocks that may not be selected.
 	for uid: int in _previews:
 		ids[uid] = true
+	if Game.state["phase"] == "paused":
+		return ids.keys().filter(func(id: int) -> bool: return Game.can_control(id))
 	var drawn: Array = ids.keys()
 	drawn.sort()
 	return drawn

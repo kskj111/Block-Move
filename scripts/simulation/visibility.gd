@@ -1,0 +1,92 @@
+extends RefCounted
+
+const Defs = preload("res://scripts/defs.gd")
+const Geometry = preload("res://scripts/simulation/geometry.gd")
+const Types = preload("res://scripts/simulation/sim_types.gd")
+const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
+const World = Types.World
+const Mover = Types.Mover
+
+
+# True when a block has been given a fire order and is able to fire, so it is
+# not keeping quiet inside hiding terrain.
+static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = false) -> bool:
+	if str(u.get("role", "melee")) != "missile":
+		return false
+	if routing or Defs.is_routing(u):
+		return false
+	if float(u.get("ammo", 0.0)) <= 0.0:
+		return false
+	var o: Dictionary = orders.get(int(u.get("id", -1)), {})
+	var fire: Dictionary = o.get("fire", {})
+	return str(fire.get("mode", "none")) != "none"
+
+
+static func _is_firing(m: Mover, orders: Dictionary) -> bool:
+	return _is_firing_dict(m.u, orders, m.rout)
+
+
+# How far a block can spot: the map's setting, adjusted by the terrain it
+# stands in, so a hilltop sees further and a wood sees less.
+static func spot_range(wd: World, u: Dictionary, base: float) -> float:
+	var out := base
+	for z: Dictionary in Terrain.zones_at(wd, u["pos"]):
+		out += float(z.get("vision", 0.0))
+	return maxf(out, 0.0)
+
+
+# Whether a block at "from" can see one at "to", over the range it can spot,
+# with any terrain that blocks sight getting in the way.
+static func can_see(wd: World, from: Dictionary, to: Dictionary, spot_mu: float, orders: Dictionary = {}) -> bool:
+	var a: Vector2 = from["pos"]
+	var b: Vector2 = to["pos"]
+	# Negative vision on the target's terrain reduces how far away it can be spotted.
+	var hide_mod := 0.0
+	for tz: Dictionary in Terrain.zones_at(wd, b):
+		hide_mod += minf(0.0, float(tz.get("vision", 0.0)))
+	if a.distance_to(b) / wd.ppm > maxf(spot_mu + hide_mod, 0.0):
+		return false
+	var ah := Terrain.height_at(wd, a)
+	var bh := Terrain.height_at(wd, b)
+	for e: Dictionary in wd.blocks:
+		var poly: PackedVector2Array = e["poly"]
+		if not (e["bb"] as Rect2).intersects(Rect2(a, b - a).abs().grow(1.0)):
+			continue
+		var level := Defs.zone_elevation(e["z"])
+		if ah > level or bh > level:
+			continue
+		var a_in := Geometry2D.is_point_in_polygon(a, poly)
+		var b_in := Geometry2D.is_point_in_polygon(b, poly)
+		for mode: String in Defs.los_modes(e["z"]):
+			if mode == "always":
+				if not a_in and not b_in and Geometry._crosses(poly, a, b):
+					return false
+			elif mode == "hiding":
+				if a_in:
+					continue
+				if b_in:
+					if not _is_firing_dict(to, orders):
+						return false
+				elif Geometry._crosses(poly, a, b):
+					return false
+	return true
+
+
+# True when an area stops this shot under the given way of blocking.
+static func _mode_blocks(mode: String, poly: PackedVector2Array, m: Mover, c: Mover, orders: Dictionary) -> bool:
+	if not Geometry._crosses(poly, m.pos, c.pos):
+		return false
+	var m_in := Geometry2D.is_point_in_polygon(m.pos, poly)
+	var c_in := Geometry2D.is_point_in_polygon(c.pos, poly)
+	match mode:
+		"always":
+			return true
+		"hiding":
+			# Nothing outside can see in or through, and a block inside shoots
+			# out freely - but it is seen from then on once it has fired.
+			if m_in:
+				return false
+			if c_in:
+				return not _is_firing(c, orders)
+			return true
+	return false

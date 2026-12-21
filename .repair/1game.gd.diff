@@ -1,0 +1,8 @@
+--- 
+
++++ 
+
+@@ -848,0 +849,2 @@
+
++	if state.get("phase") != "plot":
++		return "Finish or roll back the turn before saving a scenario."

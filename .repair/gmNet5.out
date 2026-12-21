@@ -1,0 +1,47 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+NET received revision=1 bytes=423
+NET bytes/s sent=381.0 received=2397.0
+NET bytes/s sent=28.0 received=34.0
+NET received revision=2 bytes=168
+NETCHECK ok    both peers connected
+Scenario bytes 38840360
+NETCHECK ok    upload has a visible status
+NET bytes/s sent=65874.0 received=578.0
+NET bytes/s sent=1392.0 received=400.0
+NET bytes/s sent=19498.0 received=148.0
+NET bytes/s sent=161264.0 received=638.0
+NET bytes/s sent=1517969.0 received=9142.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1634087.0 received=9842.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1634087.0 received=9834.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1634378.0 received=9834.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1634087.0 received=9842.0
+NET bytes/s sent=1568372.0 received=9442.0
+NET bytes/s sent=1557443.0 received=9442.0
+NET received revision=1 bytes=4927
+NETCHECK ok    server acknowledged each window
+NETCHECK ok    GM sees confirmation
+NETCHECK ok    large scenario loaded
+NETCHECK ok    camera fitted new dimensions
+NETCHECK ok    edits after import reach both clients
+NET received revision=2 bytes=786
+NET bytes/s sent=216.0 received=11893.0
+SCENARIO 0 failed

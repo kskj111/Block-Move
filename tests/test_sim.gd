@@ -3,8 +3,10 @@ extends SceneTree
 # Headless rules check:
 #   Godot_console.exe --headless --path E:\BlockMove -s res://tests/test_sim.gd
 
+const ScenarioData = preload("res://scripts/core/scenario_data.gd")
 const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
+const Contours = preload("res://scripts/simulation/contours.gd")
 const TerrainImport = preload("res://scripts/terrain_import.gd")
 const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
 
@@ -69,7 +71,254 @@ func rect_poly(r: Rect2) -> PackedVector2Array:
 	return PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)])
 
 
+func check_terrain_polygons() -> void:
+	print("Terrain polygons")
+	var left := rect_poly(Rect2(0, 0, 4, 4))
+	var right := rect_poly(Rect2(6, 0, 4, 4))
+	var bridge := rect_poly(Rect2(3, 0, 4, 4))
+	var short_ring := PackedVector2Array([Vector2.ZERO, Vector2.ONE])
+	check("one valid outline cannot merge", Sim.merge_polys([left, short_ring]).is_empty())
+	check("separate areas cannot merge", Sim.merge_polys([left, right]).is_empty())
+	var pieces := [left, right, short_ring, bridge]
+	var original := pieces.duplicate(true)
+	var joined := Sim.merge_polys(pieces)
+	check("a later bridge joins both areas", Defs.polys_same_ring(joined, rect_poly(Rect2(0, 0, 10, 4))))
+	check("merging preserves input rings and order", pieces == original)
+	var outer := rect_poly(Rect2(0, 0, 10, 10))
+	var inner := rect_poly(Rect2(2, 2, 2, 2))
+	check("an enclosed area keeps the outer boundary", Defs.polys_same_ring(Sim.merge_polys([inner, outer]), outer))
+	check("full erasure leaves no pieces", Contours.clip_polygon(inner, outer).is_empty())
+	var cut := Contours.clip_polygon(outer, inner)
+	check("interior cut leaves the outline intact", cut.size() == 1 and Defs.polys_same_ring(cut[0], outer))
+	var strip := rect_poly(Rect2(4, -1, 2, 12))
+	var split := Contours.clip_polygon(outer, strip)
+	check("split preserves piece order for zone IDs", split.size() == 2 and split == Geometry2D.clip_polygons(outer, strip))
+	check("degenerate rings are discarded", Contours.outer_contours([short_ring, left]) == [left])
+
+
+func check_shared_helpers() -> void:
+	print("Shared helpers")
+	check("scenario header accepts unversioned state", ScenarioData.has_valid_header({"magic":"BlockMove", "state":{}}))
+	for bad in [null, [], {}, {"magic":"BlockMove", "state":[]}, {"magic":"other", "state":{}}]:
+		check("invalid scenario header %s" % str(bad), not ScenarioData.has_valid_header(bad))
+	var source := Image.create(3, 2, false, Image.FORMAT_RGB8)
+	source.fill(Color.RED)
+	for ext in ["PNG", "unknown"]:
+		var decoded := Image.new()
+		check("PNG with extension " + ext, Defs.decode_image_bytes(decoded, source.save_png_to_buffer(), ext)
+			and decoded.get_size() == source.get_size() and decoded.get_data() == source.get_data())
+	check("JPEG alias", Defs.decode_image_bytes(Image.new(), source.save_jpg_to_buffer(), "JPEG"))
+	check("WebP decoding", Defs.decode_image_bytes(Image.new(), source.save_webp_to_buffer(), "webp"))
+	check("integer rounding", Defs.fmt_num(-2.004) == "-2" and Defs.fmt_num(0.004) == "0")
+	check("decimal precision", Defs.fmt_num(1.204) == "1.2" and Defs.fmt_num(1.206) == "1.21")
+	check("finite numeric fields", Defs.num_valid(0) and Defs.num_valid(-1.5))
+	for bad in [INF, -INF, NAN, true, "1", null]:
+		check("invalid numeric field %s" % str(bad), not Defs.num_valid(bad))
+	var p := Vector2(5, 4)
+	var rect := PackedVector2Array([Vector2(6, 2), Vector2(6, 6), Vector2(4, 6), Vector2(4, 2)])
+	check("line corner order", Sim.form_poly(p, 0, 4, 2, {}) == rect)
+	check("square uses larger dimension", Sim.form_poly(p, 0, 4, 2, {"formation":"square"})[0] == Vector2(7, 2))
+	var wedge := Sim.form_poly(p, PI / 2, 4, 2, {"formation":"wedge"})
+	check("rotated wedge", wedge.size() == 3 and wedge[0].is_equal_approx(Vector2(5, 6))
+		and wedge[1].is_equal_approx(Vector2(3.32, 2)))
+	check("touching boxes do not overlap", not Sim.obb_overlap(p, 0, 4, 2, p + Vector2(2, 0), 0, 4, 2))
+	check("edge included", Sim.seg_hits_box(Vector2(4, 1), Vector2(4, 7), p, 0, 4, 2))
+	var reversed := PackedVector2Array([rect[1], rect[0], rect[3], rect[2]])
+	check("ring rotation and reversal", Defs.polys_same_ring(rect, reversed))
+	check("legacy sight rules", Defs.los_modes({"blocks_los":true}) == ["always"]
+		and Defs.los_modes({"blocks_los":["outside", "deep", "always", "unknown"]}) == ["hiding", "always"])
+	var cav := {"branch":"cavalry", "heavy":true}
+	check("cavalry terrain columns", Sim.class_key(cav, "pen") == "pen_cav"
+		and Sim.class_key(cav, "dmg") == "dmg_cav" and Sim.class_key(cav, "stam") == "stam_heavy")
+	check("slope elevation", Defs.zone_elevation({"type":"slope", "height":3}) == 2.5)
+	check("terrain label", Defs.zone_label(Defs.new_zone(2, "height", rect)) == "Height (level 1)")
+	for i in Defs.TEAMS.size():
+		var team := Defs.TEAMS[i]
+		var u := Defs.new_unit(9, team, p)
+		check(team + " defaults", u["name"] == Defs.TEAM_NAMES[team] + " 9" and u["pos"] == p
+			and u["rot"] == (0.0 if i % 2 == 0 else PI) and u["move"] == 7.0 and u["speed"] == 3.0)
+		Defs.apply_unit_field(u, "branch", "cavalry")
+		check(team + " cavalry", u["move"] == 14.0 and u["speed"] == 6.0)
+		u["speed"] = 5.0
+		Defs.apply_unit_field(u, "branch", "infantry")
+		check(team + " custom speed preserved", u["move"] == 14.0 and u["speed"] == 5.0)
+
+
+func check_unit_fields() -> void:
+	var u := Defs.new_unit(1, "red", Vector2.ZERO)
+	var keys := []
+	var missing := []
+	for field: Dictionary in Defs.unit_fields():
+		for column in ["k", "k2"]:
+			if field.has(column):
+				keys.append(field[column])
+				if not u.has(field[column]):
+					missing.append(field[column])
+	check("editor keys exist on a new unit", missing.is_empty(), str(missing))
+	check("editor preserves paired fields", keys.slice(0, 10) == ["name", "team", "branch", "heavy", "shielded", "role", "formation", "w", "d", "initiative"])
+	check("editor preserves supply fields", keys.slice(-4) == ["supply", "supply_radius", "surplus", "surplus_max"])
+	check("damage levels retain ruling order", Defs.DMG_LEVELS == ["overwhelming", "winning", "neutral", "losing", "negligible"])
+	check("range bands retain report order", Defs.BANDS == ["short", "medium", "long"])
+
+
+func check_terrain_effects() -> void:
+	var st := fresh()
+	var poly := rect_poly(Rect2(100, 100, 80, 80))
+	var rough := Defs.new_zone(1, "rough", poly)
+	rough["pen_light"] = 200.0
+	var low := Defs.new_zone(2, "slope", poly)
+	var high := Defs.new_zone(3, "height", poly)
+	high["height"] = 3
+	st["zones"] = [rough, low, high]
+	var wd: Sim.World = Sim.make_world(st)
+	var pos := Vector2(130, 130)
+	var u := Defs.new_unit(1, "red", pos)
+	var info := Sim.terrain_info(wd, pos, u)
+	check("stacked terrain caps movement and uses highest climb", info == {"pen":0.9, "stam":0.5, "h":3.0, "climb":2.0})
+	check("advantage applies across zone boundary", Sim.defend_bonus(wd, pos, Vector2.ZERO) == 3.0 and Sim.defend_bonus(wd, pos, pos) == 0.0)
+	check("height reach uses highest overlapping level", Sim.height_reach(wd, u) == 6.0)
+	check("world keeps sight and defence lists separate", wd.blocks.size() == 1 and wd.adv.size() == 2)
+
+
+func check_supply_tie() -> void:
+	var st := fresh()
+	var wagon := add(st, "red", Vector2(100, 100), 0)
+	wagon["role"] = "wagon"
+	wagon["surplus"] = 1.0
+	wagon["supply_radius"] = 5.0
+	var first := add(st, "red", Vector2(200, 100), 0)
+	var second := add(st, "red", first["pos"], 0)
+	for u in [first, second]:
+		u["role"] = "missile"
+		u["ammo"] = 0.0
+		u["ammo_max"] = 4.0
+	st["units"].erase(first["id"])
+	st["units"][first["id"]] = first
+	var rows := Sim.run_supply(st)
+	check("last supply goes to lowest ID at radius boundary", rows == [{"w":wagon["id"], "u":first["id"], "ammo":4.0, "refilled":false, "left":0.0}])
+	check("supply shortage persists", second["ammo"] == 0.0 and Sim.run_supply(st).is_empty())
+
+
+func check_visibility() -> void:
+	var st := fresh()
+	var observer := add(st, "red", Vector2(100, 100), 0)
+	var target := add(st, "blue", Vector2(200, 100), PI)
+	target["role"] = "missile"
+	target["ammo"] = 1.0
+	var woods := Defs.new_zone(1, "rough", rect_poly(Rect2(180, 80, 40, 40)))
+	woods["vision"] = -1.0
+	st["zones"] = [woods]
+	var wd := Sim.make_world(st)
+	var orders := {target["id"]:{"fire":{"mode":"at_will"}}}
+	check("hidden target stays concealed without firing", not Sim.can_see(wd, observer, target, 6.0))
+	check("firing reveals target at reduced range", Sim.can_see(wd, observer, target, 6.0, orders)
+		and not Sim.can_see(wd, observer, target, 5.99, orders))
+	target["ammo"] = 0.0
+	check("empty quiver cannot reveal a hidden unit", not Sim.can_see(wd, observer, target, 6.0, orders))
+
+
+func check_scenario_upgrade() -> void:
+	const Manager = preload("res://scripts/server/scenario_manager.gd")
+	check("empty scenario rejected", Manager.decode(PackedByteArray()).has("error"))
+	var file := {"magic":"BlockMove", "version":2, "state":{}}
+	var buf := StreamPeerBuffer.new()
+	buf.put_var(file)
+	check("newer scenario rejected", Manager.decode(buf.data_array).get("error") == "That scenario file is from a newer version of BlockMove.")
+	file.erase("version")
+	buf = StreamPeerBuffer.new()
+	buf.put_var(file)
+	check("unversioned scenario accepted", Manager.decode(buf.data_array).has("scenario"))
+	var old := {"units":{7:{"team":"blue", "ammo":2.5}}, "phase":"move", "zones":[{"id":12, "poly":rect_poly(Rect2(0, 0, 3, 4)), "blocks_los":true}]}
+	var upgraded := Manager.upgrade(old)
+	check("legacy state retains unit data", upgraded["units"][7]["ammo"] == 2.5 and upgraded["units"][7]["team"] == "blue")
+	check("legacy state resumes in plot with unique ID", upgraded["phase"] == "plot" and upgraded["next_id"] == 13)
+	check("legacy sight flag upgraded", upgraded["zones"][0]["blocks_los"] == ["always"])
+
+
+func check_shooting_bands() -> void:
+	var u := Defs.new_unit(1, "red", Vector2.ZERO)
+	u["ms_short_on"] = false
+	check("disabled band does not fall through", Sim.band_for(u, 6.0) == -1 and Sim.band_for(u, 6.01) == 1)
+	check("maximum range inclusive", Sim.band_for(u, 18.0) == 2 and Sim.band_for(u, 18.01) == -1)
+	u["shielded"] = true
+	var target: Sim.Mover = Sim.make_mover(Sim.make_world(fresh()), u, [])
+	check("shield protects front only in line", Sim.armoured_against(Vector2.RIGHT, target) and not Sim.armoured_against(Vector2.LEFT, target))
+	target.u["formation"] = "square"
+	check("square shield protects rear", Sim.armoured_against(Vector2.LEFT, target))
+
+
+func check_melee_order() -> void:
+	var units := {1:{"initiative":-2.0}, 2:{"initiative":3.0}, 3:{"initiative":3.0}, 4:{"initiative":7.0}}
+	var fights := [{"a":3, "b":2}, {"a":3, "b":1}, {"a":2, "b":1}, {"a":1, "b":4}]
+	Sim.sort_engagements(fights, units)
+	check("initiative ties use both IDs without swapping attackers", fights == [{"a":1, "b":4}, {"a":2, "b":1}, {"a":3, "b":1}, {"a":3, "b":2}])
+	check("missing initiative defaults to zero", Sim.initiative_of(units, 5) == 0.0)
+
+
+func check_movement_preview() -> void:
+	var st := fresh()
+	var u := add(st, "red", Vector2(500, 500), 0)
+	var path := [step(Vector2(600, 500))]
+	var original := u.duplicate(true)
+	var wd: Sim.World = Sim.make_world(st)
+	var preview := Sim.walk(wd, u, path)
+	var limited := Sim.walk(wd, u, path, 0.0)
+	check("preview preserves unit dictionary", u == original)
+	check("empty movement budget stays put", limited["end_pos"] == u["pos"] and not limited["complete"])
+	order(st, u, path)
+	var result := Sim.run(st)
+	check("unopposed preview matches resolution", preview["complete"] and preview["end_pos"].is_equal_approx(result["final"][u["id"]]["pos"]))
+
+
+func check_turn_resolution() -> void:
+	var st := fresh()
+	var u := add(st, "red", Vector2(300, 300), 0)
+	order(st, u, [step(Vector2(430, 300))])
+	var expected := Sim.run(st.duplicate(true))
+	var ctx: Sim.MoveCtx = Sim.start_move(st)
+	var partial := Sim.step_move(ctx, false, Sim.DT * 3)
+	check("partial resolution stops after three ticks", partial.is_empty() and ctx.tick == 3)
+	var result := Sim.step_move(ctx)
+	check("resumed turn matches uninterrupted resolution", result == expected)
+
+
+func check_filtered_views() -> void:
+	const Views = preload("res://scripts/server/state_sync.gd")
+	var st := fresh()
+	st["map"]["spot_mu"] = 5.0
+	add(st, "red", Vector2(100, 100), 0)
+	add(st, "green", Vector2(300, 100), 0)
+	add(st, "blue", Vector2(380, 100), 0)
+	add(st, "blue", Vector2(900, 100), 0)
+	st["allies"] = [["red", "green"]]
+	st["phase"] = "paused"
+	st["budgets"] = {1:0.5, 2:0.7, 3:0.1, 4:0.2}
+	st["editing"] = {1:true, 2:true, 4:true}
+	st["orders"] = {1:{}, 2:{}, 3:{}, 4:{}}
+	st["log"] = ["public", "seen", "hidden"]
+	var meta := [{}, {"units":[1, 3]}, {"units":[3, 4]}]
+	var original := st.duplicate(true)
+	var view := Views.state_for(st, meta, "red")
+	check("allies spot nearby enemies only", view["units"].size() == 3 and view["units"].has(3) and not view["units"].has(4))
+	check("paused player receives only own orders and budgets", view["orders"] == {1:{}} and view["budgets"] == {1:0.5} and view["editing"] == {1:true})
+	check("log drops events involving concealed units", view["log"] == ["public", "seen"])
+	check("spectator receives no orders", Views.state_for(st, meta, "spectator")["orders"].is_empty())
+	check("GM view preserves authoritative state", Views.state_for(st, meta, "gm") == original and st == original)
+
+
 func _init() -> void:
+	check_filtered_views()
+	check_turn_resolution()
+	check_movement_preview()
+	check_melee_order()
+	check_shooting_bands()
+	check_scenario_upgrade()
+	check_visibility()
+	check_supply_tie()
+	check_terrain_effects()
+	check_unit_fields()
+	check_terrain_polygons()
+	check_shared_helpers()
 	print("Movement")
 	var st := fresh()
 	var a := add(st, "red", Vector2(500, 500), 0.0)

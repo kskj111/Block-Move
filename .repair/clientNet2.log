@@ -1,0 +1,19 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+NET received revision=1 bytes=438
+NETCHECK ok    sync peers joined
+NET received revision=2 bytes=348
+NET received revision=3 bytes=798
+NET received revision=4 bytes=821
+NET received revision=5 bytes=784
+NETCHECK ok    batched fields arrive together
+NET received revision=6 bytes=256
+NETCHECK ok    hidden enemy removed from baseline
+NET received revision=7 bytes=855
+NETCHECK ok    spotted enemy restored
+NET received revision=9 bytes=1219
+NETCHECK ok    revision gap recovers
+NET received revision=1 bytes=1231
+NETCHECK ok    automatic rejoin with current state
+NETCHECK ok    cached map reused
+SYNC 0 failed

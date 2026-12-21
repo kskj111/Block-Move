@@ -22,7 +22,11 @@ func run(p_main: Node, args: Dictionary) -> void:
 	main = p_main
 	tree = main.get_tree()
 	port = int(args.get("port", "24567"))
-	if args.get("netcheck") == "scenario":
+	if args.get("netcheck") == "sync":
+		_sync_check.call_deferred()
+	elif args.get("netcheck") == "pause":
+		_pause_check.call_deferred()
+	elif args.get("netcheck") == "scenario":
 		_scenario.call_deferred()
 	elif args.get("netcheck") == "gm":
 		_gm.call_deferred()
@@ -64,6 +68,7 @@ func _gm() -> void:
 		tree.quit(1)
 		return
 
+	Game.pause_action("automatic", 0, 0)
 	# The map goes up to the server, which sends it back to everyone.
 	var img := Image.create(640, 480, false, Image.FORMAT_RGB8)
 	img.fill(Color(0.3, 0.5, 0.3))
@@ -189,7 +194,14 @@ func _gm() -> void:
 		float(Game.state["units"][blue[0]]["org"]) < float(Game.state["units"][blue[0]]["org_max"]),
 		str(Game.state["units"][blue[0]]["org"]))
 	# Where the wedge got to only lands on the block once the movement is over.
-	var settled: bool = await _until(func() -> bool: return Game.state["phase"] != "move", 30.0)
+	var paused := await _until(func() -> bool: return Game.state["phase"] == "melee", 15.0)
+	check("gm: movement stops for melee after breakthrough", paused and Game.state.get("movement_paused", false))
+	if paused:
+		Game.select_melee(Game.pending_melees()[0]["ruling_id"])
+		await _until(func() -> bool: return not Game.selected_melee().is_empty(), 5.0)
+		Game.apply_melee({"skip": true})
+	var settled: bool = await _until(func() -> bool:
+		return not Game.state.get("movement_paused", false) and Game.state["phase"] != "move", 30.0)
 	check("gm: the wedge's run of continuous movement was recorded",
 		settled and float(Game.state["units"][red[0]].get("run_mu", 0.0)) > 0.0,
 		"%s %s" % [settled, Game.state["units"][red[0]].get("run_mu")])
@@ -226,7 +238,9 @@ func _gm() -> void:
 	Game.abort_to_plot()
 
 	await _until(func() -> bool: return Game.state["phase"] == "plot", 10.0)
-	# Two shooters exchange fire. Resolve the report in two network batches.
+	# Interrupt a third unit's movement for two simultaneous shots.
+	var marching: Vector2 = Game.state["units"][red[2]]["pos"]
+	Game.set_orders(red[2], {"steps": [{"p": marching + Vector2(2 * ppm, 0), "back": false, "face": null}], "fire": {"mode": "none"}})
 	for uid: int in [red[1], blue[1]]:
 		Game.gm_set_unit_field(uid, "role", "missile")
 		Game.gm_set_unit_field(uid, "ammo", 5.0)
@@ -238,6 +252,7 @@ func _gm() -> void:
 	var volley := await _until(func() -> bool: return Game.pending_shooters().size() == 2, 12.0)
 	check("gm: two shooters await review", volley, Game.state["phase"])
 	if volley:
+		check("gm: marching block waits for shooting", Game.state.get("movement_paused", false) and Game.state["units"][red[2]]["pos"] == marching)
 		Game.apply_missile([Game.state["missile_report"][0]])
 		var partial := await _until(func() -> bool: return Game.pending_shooters().size() == 1, 5.0)
 		check("gm: server keeps the second shooter pending", partial)
@@ -389,4 +404,126 @@ func _scenario() -> void:
 		check("edits after import reach both clients", edited)
 		await _wait(1.0)
 	print("SCENARIO %d failed" % fails)
+	tree.quit(1 if fails else 0)
+
+# Two clients on a clean server, one GM and one red player.
+func _pause_check() -> void:
+	var joined := await _until(func() -> bool: return Game.peer_list.size() == 2, 10.0)
+	check("pause peers connected", joined)
+	if not joined:
+		tree.quit(1)
+		return
+	if Game.is_gm():
+		Game.gm_set_auto_resolve(false)
+		Game.add_unit("red", Vector2(500, 500))
+		Game.add_unit("red", Vector2(500, 900))
+		Game.add_unit("blue", Vector2(500, 1300))
+	else:
+		check("player defaults to zero", Game.my_adjustments() == 0)
+	var ready := await _until(func() -> bool: return Game.state["units"].size() == 3, 8.0)
+	if not ready:
+		check("test units created", false)
+		tree.quit(1)
+		return
+	var a: int = _team_ids("red")[0]
+	var b: int = _team_ids("red")[1]
+	var enemy: int = _team_ids("blue")[0]
+	var dest := Vector2(1000, 500)
+	if Game.is_gm():
+		for peer: Dictionary in Game.peer_list:
+			if peer["role"] == "red":
+				Game.pause_action("limit", peer["id"], 1)
+		Game.gm_set_unit_field(a, "move", 12.0)
+		Game.gm_set_unit_field(a, "speed", 3.0)
+		Game.set_orders(a, {"steps": [{"p": dest, "face": null, "back": false}]})
+		Game.resolve_turn()
+	else:
+		await _until(func() -> bool: return Game.state["phase"] == "move", 8.0)
+		await _wait(0.8)
+		Game.pause_action("pause")
+	var paused := await _until(func() -> bool: return Game.state["phase"] == "paused", 8.0)
+	check("red pauses the server during playback", paused)
+	if not paused:
+		tree.quit(1)
+		return
+	var at: Vector2 = Game.state["units"][a]["pos"]
+	check("pause is mid-route", at.x > 500 and at.x < dest.x, str(at))
+	if Game.is_gm():
+		var changed := await _until(func() -> bool: return Game.get_orders(a)["steps"].size() == 1 and Game.get_orders(a)["steps"][0]["p"].y > 500, 10.0)
+		check("GM sees replacement orders", changed)
+		Game.pause_action("resume")
+	else:
+		Game.pause_action("resume")
+		Game.pause_action("alter", enemy)
+		await _wait(0.3)
+		check("only GM resumes and invalid alterations cost nothing", Game.state["phase"] == "paused" and Game.my_adjustments() == 1)
+		var board = main.board
+		board._left_press((at - board.cam.position) * board._zoom() + board.get_viewport_rect().size * 0.5)
+		check("left click offers Alter orders", board._alter_menu.get_item_text(0) == "Alter orders" and not board._alter_menu.is_item_disabled(0))
+		board._alter_menu.id_pressed.emit(0)
+		board._alter_menu.hide()
+		var unlocked := await _until(func() -> bool: return Game.can_control(a), 5)
+		check("paid alteration clears route", unlocked and Game.get_orders(a)["steps"].is_empty() and Game.my_adjustments() == 0)
+		Game._on_server_disconnected()
+		var restored := await _until(func() -> bool: return Game.role == "red" and Game.can_control(a), 5.0)
+		check("reconnect restores paused editing and spent allowance", restored and Game.my_adjustments() == 0)
+		Game.pause_action("alter", b)
+		await _wait(0.3)
+		check("cannot overspend", not Game.can_control(b))
+		Game.edit_orders({a: {"steps": [{"p": at + Vector2(35, 15), "face": null, "back": false}]}})
+	var done := await _until(func() -> bool: return Game.state["turn"] == 2, 12)
+	check("server follows revised route", done and Game.state["units"][a]["pos"].y > 500)
+	if not Game.is_gm():
+		check("per-turn allowance refilled", Game.my_adjustments() == 1)
+	await _wait(0.5)
+	print("PAUSE %d failed" % fails)
+	tree.quit(1 if fails else 0)
+
+# Run both peers with --netcheck=sync.
+func _sync_check() -> void:
+	var joined := await _until(func() -> bool: return Game.peer_list.size() == 2, 12)
+	check("sync peers joined", joined)
+	if not joined:
+		tree.quit(1)
+		return
+	if Game.is_gm():
+		var image := Image.create(1200, 800, false, Image.FORMAT_RGB8)
+		image.fill(Color.GREEN)
+		Game._upload("map", "png", image.save_png_to_buffer())
+		await _until(func() -> bool: return Game.map_texture != null, 6)
+		Game.add_unit("red", Vector2(100, 100))
+		Game.add_unit("blue", Vector2(1100, 700))
+		await _until(func() -> bool: return Game.state["units"].size() == 2, 6)
+		var red: int = _team_ids("red")[0]
+		Game.gm_set_unit_field(red, "name", "First")
+		Game.gm_set_unit_field(red, "speed", 4.5)
+		await _wait(0.8)
+		Game.gm_set_spot(1.0)
+		await _wait(0.8)
+		Game.gm_set_spot(0.0)
+		await _wait(1.0)
+		Game.gm_set_unit_field(red, "name", "Resynced")
+		await _wait(5.0)
+	else:
+		var both := await _until(func() -> bool: return Game.state["units"].size() == 2, 8)
+		if not both:
+			tree.quit(1)
+			return
+		var red: int = _team_ids("red")[0]
+		var blue: int = _team_ids("blue")[0]
+		var edited := await _until(func() -> bool: return Game.state["units"][red]["name"] == "First", 3)
+		check("batched fields arrive together", edited and Game.state["units"][red]["speed"] == 4.5)
+		var hidden := await _until(func() -> bool: return not Game.state["units"].has(blue), 3)
+		check("hidden enemy removed from baseline", hidden and not Game._baseline["units"].has(blue))
+		var shown := await _until(func() -> bool: return Game.state["units"].has(blue), 3)
+		check("spotted enemy restored", shown)
+		Game._revision += 100
+		var fixed := await _until(func() -> bool: return Game.state["units"][red]["name"] == "Resynced", 4)
+		check("revision gap recovers", fixed and not Game._resyncing)
+		var texture := Game.map_texture
+		Game._on_server_disconnected()
+		var rejoined := await _until(func() -> bool: return Game.role == "red" and Game.state["units"].size() == 2, 4)
+		check("automatic rejoin with current state", rejoined and Game.state["units"][red]["name"] == "Resynced")
+		check("cached map reused", texture != null and texture == Game.map_texture)
+	print("SYNC %d failed" % fails)
 	tree.quit(1 if fails else 0)

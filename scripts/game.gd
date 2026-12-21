@@ -8,9 +8,22 @@ extends Node
 # When a game is played on one PC ("solo") the server runs inside this process
 # instead, and this is the Game Master's own view of the one shared state.
 
+const ScenarioData = preload("res://scripts/core/scenario_data.gd")
 const Defs = preload("res://scripts/defs.gd")
 const TerrainImport = preload("res://scripts/terrain_import.gd")
 const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
+
+const Sync = preload("res://scripts/net_sync.gd")
+var _baseline := {}
+var _ticket := ""
+var _map_key := ""
+var _retry := 0
+var _generation := 0
+var _revision := 0
+var _resyncing := false
+var _field_edits := []
+var _order_times := {}
+var _net_stats := false
 
 const CHUNK := 48000
 const MAX_DOWNLOAD := 64 * 1024 * 1024
@@ -54,11 +67,29 @@ var _pending_order_edits := {}
 
 
 func _ready() -> void:
+	_net_stats = Defs.parse_args().has("net-stats")
+	if _net_stats:
+		var stats := Timer.new()
+		stats.ignore_time_scale = true
+		add_child(stats)
+		stats.timeout.connect(_report_network)
+		stats.start(1.0)
 	if Defs.server_mode():
 		return
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _report_network() -> void:
+	var peer := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if peer == null or peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return
+	var host := peer.host
+	var sent := host.pop_statistic(ENetConnection.HOST_TOTAL_SENT_DATA)
+	var received := host.pop_statistic(ENetConnection.HOST_TOTAL_RECEIVED_DATA)
+	if sent + received > 0:
+		print("NET bytes/s sent=", sent, " received=", received)
 
 
 func _exit_tree() -> void:
@@ -69,11 +100,13 @@ func _exit_tree() -> void:
 
 # Dials a server and, once the link is up, asks to join it. Returns an error
 # to show, or "" when the attempt is under way.
-func connect_to(addr: String, p_port: int, pname: String, want: String, password: String) -> String:
+func connect_to(addr: String, p_port: int, pname: String, want: String, password: String, retry := false) -> String:
 	if role != "":
 		return "Already in a game."
 	if _joining:
 		return "Already connecting to %s." % _join_addr
+	if not retry:
+		_cancel_retry()
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_client(addr, p_port)
 	if err != OK:
@@ -102,6 +135,7 @@ func connect_to(addr: String, p_port: int, pname: String, want: String, password
 func start_solo(pname: String) -> String:
 	if role != "":
 		return "Already in a game."
+	_cancel_retry()
 	var err := Server.start_local(pname)
 	if err != "":
 		return err
@@ -117,7 +151,25 @@ func start_solo(pname: String) -> String:
 	return ""
 
 
-func leave() -> void:
+func _cancel_retry() -> void:
+	_generation += 1
+	_retry = 0
+	_ticket = ""
+	_gm_password = ""
+	_map_key = ""
+	map_bytes = PackedByteArray()
+	map_ext = ""
+	map_texture = null
+
+
+func leave(retrying := false) -> void:
+	if not retrying:
+		_cancel_retry()
+	_baseline = {}
+	_revision = 0
+	_resyncing = false
+	_order_times.clear()
+	_field_edits.clear()
 	_stop_joining()
 	if _solo:
 		_solo = false
@@ -128,9 +180,6 @@ func leave() -> void:
 	role = ""
 	peer_list = []
 	server_addr = ""
-	map_texture = null
-	map_bytes = PackedByteArray()
-	map_ext = ""
 	_rx = {}
 	_uploading = {}
 	_tl_rx = PackedByteArray()
@@ -153,10 +202,27 @@ func _stop_joining() -> void:
 
 
 func _on_connected() -> void:
-	Server.rpc_id(1, "c_hello", my_name, _want_role, _gm_password)
+	Server.rpc_id(1, "c_hello", my_name, _want_role, _gm_password, _ticket, _map_key)
+
+
+func _try_reconnect() -> void:
+	var addr := server_addr
+	var generation := _generation
+	leave(true)
+	_retry += 1
+	session_ended.emit("Connection lost. Reconnecting to %s (attempt %d of 3)..." % [_join_addr, _retry])
+	await get_tree().create_timer(float(_retry), true, false, true).timeout
+	if generation != _generation:
+		return
+	if connect_to(addr, port, my_name, _want_role, _gm_password, true) != "":
+		server_addr = addr
+		_on_connection_failed()
 
 
 func _on_connection_failed() -> void:
+	if _retry > 0 and _retry < 3:
+		_try_reconnect()
+		return
 	_stop_joining()
 	leave()
 	session_ended.emit("Could not reach the server at %s. Check the address and that the server is running." % _join_addr)
@@ -166,12 +232,18 @@ func _on_server_disconnected() -> void:
 	# A refusal also closes the link; its own message has already been shown.
 	if role == "" and not _joining:
 		return
+	if _ticket != "" and _retry < 3:
+		_try_reconnect()
+		return
 	leave()
 	session_ended.emit("The server closed the game.")
 
 
 func _on_join_timeout() -> void:
 	if not _joining:
+		return
+	if _retry > 0 and _retry < 3:
+		_try_reconnect()
 		return
 	leave()
 	session_ended.emit("No answer from %s after 12 seconds. Check the address, that the server is running, and that its port is open." % _join_addr)
@@ -183,7 +255,9 @@ func _on_join_timeout() -> void:
 # game played on one PC.
 
 @rpc("authority", "call_remote", "reliable")
-func s_hello_ok(r: String) -> void:
+func s_hello_ok(r: String, ticket: String) -> void:
+	_retry = 0
+	_ticket = ticket
 	_srv_hello_ok(r)
 
 
@@ -194,20 +268,30 @@ func s_refused(reason: String) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func s_state(st: Dictionary) -> void:
-	_srv_state(st)
+func s_state(base: int, revision: int, packet: PackedByteArray) -> void:
+	if base != 0 and _resyncing:
+		return
+	var payload := Sync.decode(packet)
+	if payload.is_empty() or (base != 0 and base != _revision):
+		if not _resyncing:
+			_resyncing = true
+			Server.rpc_id(1, "c_resync")
+		return
+	_resyncing = false
+	_revision = revision
+	_baseline = payload if base == 0 else Sync.patched(_baseline, payload)
+	_srv_state(_baseline.duplicate(false))
+	if _net_stats:
+		print("NET received revision=", revision, " bytes=", packet.size())
 
 
 @rpc("authority", "call_remote", "reliable")
-func s_order_batch(serial: int, accepted: Dictionary) -> void:
-	if not _pending_order_edits.has(serial):
-		return
-	_pending_order_edits.erase(serial)
-	if state["phase"] == "plot":
-		for uid: int in accepted:
-			if state["units"].has(uid):
-				state["orders"][uid] = accepted[uid]
-	touch()
+func s_order_batch(serial: int) -> void:
+	if _order_times.has(serial):
+		print("NET order ack_ms=", Time.get_ticks_msec() - _order_times[serial])
+		_order_times.erase(serial)
+	if _pending_order_edits.erase(serial):
+		touch()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -216,8 +300,10 @@ func s_peers(list: Array) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func s_timeline(tl: Dictionary) -> void:
-	_srv_timeline(tl)
+func s_timeline(packet: PackedByteArray) -> void:
+	var tl := Sync.decode(packet)
+	if not tl.is_empty():
+		_srv_timeline(tl)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -237,10 +323,15 @@ func s_tl_chunk(bytes: PackedByteArray) -> void:
 func s_tl_end() -> void:
 	if _tl_rx.is_empty():
 		return
-	var tl: Variant = bytes_to_var(_tl_rx)
+	var tl := Sync.decode(_tl_rx)
 	_tl_rx = PackedByteArray()
-	if tl is Dictionary:
+	if not tl.is_empty():
 		_srv_timeline(tl)
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_cached_map() -> void:
+	map_changed.emit()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -297,7 +388,7 @@ func _srv_hello_ok(r: String) -> void:
 
 
 func _srv_state(st: Dictionary) -> void:
-	if st["phase"] != "plot" or st["turn"] != state["turn"]:
+	if st["phase"] not in ["plot", "paused"] or st["phase"] != state["phase"] or st["turn"] != state["turn"] or st.get("pause_id") != state.get("pause_id"):
 		_pending_order_edits.clear()
 	state = st
 	rev += 1
@@ -314,6 +405,7 @@ func _srv_timeline(tl: Dictionary) -> void:
 
 
 func _srv_map(ext: String, bytes: PackedByteArray) -> void:
+	_map_key = "" if _solo else Sync.map_key(bytes)
 	map_ext = ext
 	map_bytes = bytes
 	_decode_map()
@@ -340,7 +432,7 @@ func set_orders(uid: int, o: Dictionary) -> void:
 	if _solo:
 		Server.set_orders(1, uid, o)
 	elif role != "":
-		Server.rpc_id(1, "c_set_orders", uid, o)
+		_command("c_set_orders", uid, o)
 
 
 # Only the changed fields travel. Pending ones are overlaid on the last
@@ -353,8 +445,11 @@ func edit_orders(edits: Dictionary) -> void:
 	elif role != "":
 		_order_serial += 1
 		_pending_order_edits[_order_serial] = edits.duplicate(true)
-		var err := Server.rpc_id(1, "c_edit_orders", edits, _order_serial)
+		if _net_stats:
+			_order_times[_order_serial] = Time.get_ticks_msec()
+		var err := _command("c_edit_orders", edits, _order_serial)
 		if err != OK:
+			_order_times.erase(_order_serial)
 			_pending_order_edits.erase(_order_serial)
 			notice.emit("Could not send the order changes.")
 		else:
@@ -368,44 +463,69 @@ func set_formation(uid: int, f: String) -> void:
 	if _solo:
 		Server.set_formation(1, uid, f)
 	elif role != "":
-		Server.rpc_id(1, "c_set_formation", uid, f)
+		_command("c_set_formation", uid, f)
 
 
 func toggle_group(ids: Array) -> void:
 	if _solo:
 		Server.toggle_group(1, ids)
 	elif role != "":
-		Server.rpc_id(1, "c_toggle_group", ids)
+		_command("c_toggle_group", ids)
 
 
 func toggle_weld(ids: Array) -> void:
 	if _solo:
 		Server.toggle_weld(1, ids)
 	elif role != "":
-		Server.rpc_id(1, "c_toggle_weld", ids)
+		_command("c_toggle_weld", ids)
 
 
 func set_lock(team: String, on: bool) -> void:
 	if _solo:
 		Server.set_lock(1, team, on)
 	elif role != "":
-		Server.rpc_id(1, "c_set_lock", team, on)
+		_command("c_set_lock", team, on)
 
 
 # ------------------------------------------------------------ GM editing
 
+# A command issued in the same frame must observe the edits before it.
+func _command(method: StringName, ...args: Array) -> Error:
+	_flush_fields()
+	return Server.callv("rpc_id", [1, method] + args)
+
+
+func _queue_field(edit: Array) -> void:
+	if _field_edits.is_empty():
+		_flush_fields.call_deferred()
+	_field_edits.append(edit)
+
+
+func _flush_fields() -> void:
+	if _field_edits.is_empty():
+		return
+	var edits := _field_edits
+	_field_edits = []
+	Server.rpc_id(1, "c_gm_fields", edits)
+
+
 func gm_set_unit_field(uid: int, key: String, value: Variant) -> void:
+	if state.get("movement_paused", false):
+		return
 	if role != "gm" or not state["units"].has(uid):
 		return
 	if _solo:
 		Server.set_unit_field(1, uid, key, value)
 		return
+	# Detach optimistic edits from the authoritative revision cache.
+	state["units"] = state["units"].duplicate(false)
+	state["units"][uid] = state["units"][uid].duplicate(true)
 	# Apply at once so the form does not flicker; the server's copy follows.
 	var u: Dictionary = state["units"][uid]
 	if u.has(key) and key != "id":
 		Defs.apply_unit_field(u, key, value)
 		touch()
-	Server.rpc_id(1, "c_gm_unit_field", uid, key, value)
+	_queue_field(["unit", uid, key, value])
 
 
 func gm_set_zone_field(zid: int, key: String, value: Variant) -> void:
@@ -414,11 +534,16 @@ func gm_set_zone_field(zid: int, key: String, value: Variant) -> void:
 	if _solo:
 		Server.set_zone_field(1, zid, key, value)
 		return
+	state["zones"] = state["zones"].duplicate(false)
 	var z := find_zone(zid)
+	if not z.is_empty():
+		var index: int = state["zones"].find(z)
+		z = z.duplicate(false)
+		state["zones"][index] = z
 	if not z.is_empty() and z.has(key) and key != "id" and key != "poly":
 		z[key] = value
 		touch()
-	Server.rpc_id(1, "c_gm_zone_field", zid, key, value)
+	_queue_field(["zone", zid, key, value])
 
 
 func gm_set_map_width(v: float) -> void:
@@ -427,9 +552,10 @@ func gm_set_map_width(v: float) -> void:
 	if _solo:
 		Server.set_map_width(1, v)
 		return
+	state["map"] = state["map"].duplicate(false)
 	state["map"]["width_mu"] = maxf(v, 1.0)
 	touch()
-	Server.rpc_id(1, "c_gm_map_width", v)
+	_command("c_gm_map_width", v)
 
 
 func gm_set_spot(v: float) -> void:
@@ -438,9 +564,10 @@ func gm_set_spot(v: float) -> void:
 	if _solo:
 		Server.set_spot(1, v)
 		return
+	state["map"] = state["map"].duplicate(false)
 	state["map"]["spot_mu"] = maxf(v, 0.0)
 	touch()
-	Server.rpc_id(1, "c_gm_spot", v)
+	_command("c_gm_spot", v)
 
 
 func gm_set_auto_resolve(on: bool) -> void:
@@ -451,7 +578,7 @@ func gm_set_auto_resolve(on: bool) -> void:
 		return
 	state["auto_resolve"] = on
 	touch()
-	Server.rpc_id(1, "c_gm_auto_resolve", on)
+	_command("c_gm_auto_resolve", on)
 
 
 # The Game Master allies two sides, or breaks them apart again. Applied here
@@ -462,7 +589,8 @@ func gm_set_ally(a: String, b: String, on: bool) -> void:
 	if _solo:
 		Server.set_ally(1, a, b, on)
 		return
-	var allies: Array = state.get("allies", [])
+	state["allies"] = state.get("allies", []).duplicate(false)
+	var allies: Array = state["allies"]
 	var had := -1
 	for i in allies.size():
 		var pair: Array = allies[i]
@@ -473,7 +601,7 @@ func gm_set_ally(a: String, b: String, on: bool) -> void:
 	elif not on and had >= 0:
 		allies.remove_at(had)
 	touch()
-	Server.rpc_id(1, "c_gm_set_ally", a, b, on)
+	_command("c_gm_set_ally", a, b, on)
 
 
 # Places blocks the Game Master has dragged about.
@@ -483,7 +611,7 @@ func gm_place_units(poses: Array) -> void:
 	if _solo:
 		Server.place_units(1, poses)
 	else:
-		Server.rpc_id(1, "c_gm_place_units", poses)
+		_command("c_gm_place_units", poses)
 
 
 func add_unit(team: String, pos: Vector2) -> int:
@@ -491,7 +619,7 @@ func add_unit(team: String, pos: Vector2) -> int:
 		return -1
 	if _solo:
 		return Server.add_unit(1, team, pos)
-	Server.rpc_id(1, "c_gm_add_unit", team, pos)
+	_command("c_gm_add_unit", team, pos)
 	return -1
 
 
@@ -500,7 +628,7 @@ func duplicate_unit(uid: int) -> int:
 		return -1
 	if _solo:
 		return Server.duplicate_unit(1, uid)
-	Server.rpc_id(1, "c_gm_duplicate_unit", uid)
+	_command("c_gm_duplicate_unit", uid)
 	return -1
 
 
@@ -510,7 +638,7 @@ func delete_unit(uid: int) -> void:
 	if _solo:
 		Server.delete_unit(1, uid)
 	else:
-		Server.rpc_id(1, "c_gm_delete_unit", uid)
+		_command("c_gm_delete_unit", uid)
 
 
 func add_zone(type: String, poly: PackedVector2Array) -> int:
@@ -518,7 +646,7 @@ func add_zone(type: String, poly: PackedVector2Array) -> int:
 		return -1
 	if _solo:
 		return Server.add_zone(1, type, poly)
-	Server.rpc_id(1, "c_gm_add_zone", type, poly)
+	_command("c_gm_add_zone", type, poly)
 	return -1
 
 
@@ -528,7 +656,7 @@ func delete_zone(zid: int) -> void:
 	if _solo:
 		Server.delete_zone(1, zid)
 	else:
-		Server.rpc_id(1, "c_gm_delete_zone", zid)
+		_command("c_gm_delete_zone", zid)
 
 
 func delete_zones(ids: Array) -> void:
@@ -537,7 +665,7 @@ func delete_zones(ids: Array) -> void:
 	if _solo:
 		Server.delete_zones(1, ids)
 	else:
-		Server.rpc_id(1, "c_gm_delete_zones", ids)
+		_command("c_gm_delete_zones", ids)
 
 
 # Combines several selected areas into the main one (the first in the list).
@@ -547,7 +675,7 @@ func merge_zones(ids: Array) -> void:
 	if _solo:
 		Server.merge_zones(1, ids)
 	else:
-		Server.rpc_id(1, "c_gm_merge_zones", ids)
+		_command("c_gm_merge_zones", ids)
 
 
 func erase_zones(shape: PackedVector2Array) -> void:
@@ -556,7 +684,7 @@ func erase_zones(shape: PackedVector2Array) -> void:
 	if _solo:
 		Server.erase_zones(1, shape)
 	else:
-		Server.rpc_id(1, "c_gm_erase_zones", shape)
+		_command("c_gm_erase_zones", shape)
 
 
 func load_demo() -> void:
@@ -565,7 +693,7 @@ func load_demo() -> void:
 	if _solo:
 		Server.load_demo(1)
 	else:
-		Server.rpc_id(1, "c_gm_demo")
+		_command("c_gm_demo")
 
 
 # ------------------------------------------------------------ turn engine
@@ -576,7 +704,7 @@ func resolve_turn() -> void:
 	if _solo:
 		Server.resolve_turn(1)
 	else:
-		Server.rpc_id(1, "c_gm_resolve")
+		_command("c_gm_resolve")
 
 
 func abort_to_plot() -> void:
@@ -585,7 +713,7 @@ func abort_to_plot() -> void:
 	if _solo:
 		Server.abort_to_plot(1)
 	else:
-		Server.rpc_id(1, "c_gm_abort")
+		_command("c_gm_abort")
 
 
 func pending_shooters() -> Array:
@@ -602,7 +730,7 @@ func apply_missile(rows: Array) -> void:
 	if _solo:
 		Server.apply_missile(1, rows, state.get("volley_id", -1))
 	else:
-		Server.rpc_id(1, "c_gm_missile", rows, state.get("volley_id", -1))
+		_command("c_gm_missile", rows, state.get("volley_id", -1))
 
 
 func pending_melees() -> Array:
@@ -631,7 +759,7 @@ func select_melee(id: int) -> void:
 	if _solo:
 		Server.select_melee(1, id)
 	else:
-		Server.rpc_id(1, "c_select_melee", id)
+		_command("c_select_melee", id)
 
 
 func apply_melee(d: Dictionary) -> void:
@@ -643,7 +771,7 @@ func apply_melee(d: Dictionary) -> void:
 	if _solo:
 		Server.apply_melee(1, d)
 	else:
-		Server.rpc_id(1, "c_gm_melee", d)
+		_command("c_gm_melee", d)
 
 
 func apply_recovery(rows: Array) -> void:
@@ -652,7 +780,7 @@ func apply_recovery(rows: Array) -> void:
 	if _solo:
 		Server.apply_recovery(1, rows)
 	else:
-		Server.rpc_id(1, "c_gm_recovery", rows)
+		_command("c_gm_recovery", rows)
 
 
 # The Game Master's ruling on a wedge breaking through, made mid-movement.
@@ -664,7 +792,7 @@ func apply_breakthrough(d: Dictionary) -> void:
 	if _solo:
 		Server.apply_breakthrough(1, d)
 	else:
-		Server.rpc_id(1, "c_gm_breakthrough", d)
+		_command("c_gm_breakthrough", d)
 
 
 # Marks local state as changed without telling the server, for live drags.
@@ -684,7 +812,7 @@ func commit() -> void:
 func get_orders(uid: int) -> Dictionary:
 	var current: Dictionary = state["orders"].get(uid, {"steps": [], "fire": {"mode": "none"}})
 	var copied := false
-	if state["phase"] == "plot" and state["units"].has(uid):
+	if state["phase"] in ["plot", "paused"] and state["units"].has(uid):
 		for edits: Dictionary in _pending_order_edits.values():
 			if edits.has(uid):
 				if not copied:
@@ -694,7 +822,29 @@ func get_orders(uid: int) -> Dictionary:
 	return current
 
 
+func my_id() -> int:
+	return 1 if _solo else multiplayer.get_unique_id()
+
+
+func my_adjustments() -> int:
+	for p: Dictionary in peer_list:
+		if p.get("id") == my_id():
+			return p.get("left", 0)
+	return 0
+
+
+func pause_action(action: String, id := 0, value := 0) -> void:
+	if action in ["alter", "resume"]:
+		value = state.get("pause_id", -1)
+	if _solo:
+		Server.pause_action(1, action, id, value)
+	elif role != "":
+		_command("c_pause_action", action, id, value)
+
+
 func can_control(uid: int) -> bool:
+	if state["phase"] == "paused":
+		return state["units"].has(uid) and state["editing"].get(uid) == my_id()
 	if state["phase"] != "plot" or not state["units"].has(uid):
 		return false
 	if Defs.is_routing(state["units"][uid]):
@@ -758,7 +908,7 @@ func _upload(kind: String, ext: String, bytes: PackedByteArray, embedded := Pack
 	if bytes.size() > MAX_DOWNLOAD:
 		return "That file exceeds the multiplayer limit of 64 MiB."
 	_uploading = {"kind": kind, "ext": ext, "bytes": bytes, "embedded": embedded, "offset": 0}
-	if Server.rpc_id(1, "c_gm_file_begin", kind, ext, bytes.size()) != OK or not _send_window():
+	if _command("c_gm_file_begin", kind, ext, bytes.size()) != OK or not _send_window():
 		_uploading = {}
 		return "Could not send the file to the server."
 	transfer_changed.emit()
@@ -779,7 +929,7 @@ func _send_window() -> bool:
 	var limit := mini(bytes.size(), off + Defs.FILE_WINDOW)
 	while off < limit:
 		var end := mini(off + CHUNK, limit)
-		if Server.rpc_id(1, "c_gm_file_chunk", bytes.slice(off, end)) != OK:
+		if _command("c_gm_file_chunk", bytes.slice(off, end)) != OK:
 			return false
 		off = end
 	_uploading["offset"] = off
@@ -938,12 +1088,12 @@ func _send_zones(zones: Array, counts: Dictionary) -> void:
 		Server.marker_zones(1, zones, counts, true)
 		return
 	if zones.is_empty():
-		Server.rpc_id(1, "c_gm_marker_zones", [], counts, true)
+		_command("c_gm_marker_zones", [], counts, true)
 		return
 	var off := 0
 	while off < zones.size():
 		var n := mini(ZONE_CHUNK, zones.size() - off)
-		Server.rpc_id(1, "c_gm_marker_zones", zones.slice(off, off + n), counts, off + n >= zones.size())
+		_command("c_gm_marker_zones", zones.slice(off, off + n), counts, off + n >= zones.size())
 		off += n
 
 
@@ -993,7 +1143,7 @@ func load_scenario(path: String) -> String:
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = bytes
 	var d: Variant = buf.get_var()
-	if not (d is Dictionary) or d.get("magic") != "BlockMove" or not (d.get("state") is Dictionary):
+	if not ScenarioData.has_valid_header(d):
 		return "That is not a BlockMove scenario file."
 	if int(d.get("version", 1)) > 1:
 		return "That scenario file is from a newer version of BlockMove."

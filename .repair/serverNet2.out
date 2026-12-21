@@ -1,0 +1,35 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+BlockMove dedicated server listening on port 24602.
+A Game Master password is set.
+Stop the server with Ctrl+C.
+GM joined as Game Master.
+NET state peer=1661178097 base=0 rev=1 raw=932 bytes=423 filter_us=16 sync_us=109
+Alice joined as Red.
+NET state peer=1661178097 base=1 rev=2 raw=164 bytes=168 filter_us=18 sync_us=102
+NET state peer=2104769959 base=0 rev=1 raw=960 bytes=438 filter_us=19 sync_us=95
+Map loaded: 1200 x 800 pixels.
+NET state peer=1661178097 base=2 rev=3 raw=344 bytes=348 filter_us=14 sync_us=104
+NET state peer=2104769959 base=1 rev=2 raw=344 bytes=348 filter_us=20 sync_us=98
+NET state peer=1661178097 base=3 rev=4 raw=2396 bytes=798 filter_us=9 sync_us=161
+NET state peer=2104769959 base=2 rev=3 raw=2396 bytes=798 filter_us=16 sync_us=124
+NET state peer=1661178097 base=4 rev=5 raw=2400 bytes=821 filter_us=9 sync_us=135
+NET state peer=2104769959 base=3 rev=4 raw=2400 bytes=821 filter_us=14 sync_us=132
+NET state peer=1661178097 base=5 rev=6 raw=2372 bytes=784 filter_us=9 sync_us=163
+NET state peer=2104769959 base=4 rev=5 raw=2372 bytes=784 filter_us=14 sync_us=137
+NET state peer=1661178097 base=6 rev=7 raw=216 bytes=220 filter_us=11 sync_us=88
+NET state peer=2104769959 base=5 rev=6 raw=252 bytes=256 filter_us=99 sync_us=98
+NET state peer=1661178097 base=7 rev=8 raw=216 bytes=220 filter_us=12 sync_us=89
+NET state peer=2104769959 base=6 rev=7 raw=2512 bytes=855 filter_us=23 sync_us=221
+NET state peer=1661178097 base=8 rev=9 raw=2372 bytes=788 filter_us=11 sync_us=153
+NET state peer=2104769959 base=7 rev=8 raw=2372 bytes=788 filter_us=13 sync_us=129
+NET state peer=2104769959 base=0 rev=9 raw=5544 bytes=1219 filter_us=18 sync_us=195
+Alice left.
+NET state peer=1661178097 base=9 rev=10 raw=228 bytes=232 filter_us=10 sync_us=77
+Alice joined as Red.
+NET state peer=1661178097 base=10 rev=11 raw=256 bytes=260 filter_us=11 sync_us=81
+NET state peer=381613100 base=0 rev=1 raw=5592 bytes=1231 filter_us=16 sync_us=177
+NET cached map peer=381613100 saved=4598
+Alice left.
+NET state peer=1661178097 base=11 rev=12 raw=276 bytes=280 filter_us=11 sync_us=92
+GM left.

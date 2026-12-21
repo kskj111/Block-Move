@@ -11,8 +11,21 @@ extends Node
 # game; a networked server keeps its state to itself and sends each client the
 # part of it they may see.
 
+const StateSync = preload("res://scripts/server/state_sync.gd")
+const ScenarioManager = preload("res://scripts/server/scenario_manager.gd")
+const Contours = preload("res://scripts/simulation/contours.gd")
 const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
+
+const Sync = preload("res://scripts/net_sync.gd")
+var _current_playback := {}
+var _map_key := ""
+var _tickets := {}
+var _departed := {}
+var _views := {}
+var _revisions := {}
+var _batching := false
+var _net_stats := false
 
 const CHUNK := 48000
 const LOG_MAX := 80
@@ -51,6 +64,11 @@ var _sent_t := 0.0
 var _move_from := {}
 # Active pause/resume simulation context during ordered movement.
 var _move_ctx: Sim.MoveCtx = null
+var _segment := {}
+var _remaining_budget := {}
+var _continuation := ""
+var _allowances := {}
+var _pause_serial := 0
 # Units damaged during mid-movement breakthroughs so they cannot recover later that turn.
 var _break_touched := {}
 # Parallel Fog-of-War visibility tags for state["log"] entries (empty = public).
@@ -82,6 +100,7 @@ func _ready() -> void:
 
 # Opens the server and returns an error to show, or "" when it is up.
 func start(args: Dictionary) -> String:
+	_net_stats = args.has("net-stats")
 	stop()
 	port = int(args.get("port", str(Defs.PORT)))
 	if port <= 0 or port > 65535:
@@ -135,6 +154,12 @@ func start_local(pname: String) -> String:
 
 
 func _reset_runtime() -> void:
+	_current_playback = {}
+	_views.clear()
+	_revisions.clear()
+	_remaining_budget.clear()
+	_segment = {}
+	_continuation = ""
 	_before_resolve = {}
 	_move_timer.stop()
 	_reviewed_shots.clear()
@@ -154,6 +179,10 @@ func _reset_runtime() -> void:
 
 
 func stop() -> void:
+	_tickets.clear()
+	_departed.clear()
+	_map_key = ""
+	_allowances.clear()
 	if not running:
 		return
 	if not local and multiplayer.multiplayer_peer != null:
@@ -180,14 +209,41 @@ func _on_peer_disconnected(id: int) -> void:
 	if _rx.get("sender") == id:
 		_rx = {}
 	_map_transfers.erase(id)
+	_views.erase(id)
+	_revisions.erase(id)
+	if _tickets.has(id):
+		var token: String = _tickets[id]
+		_tickets.erase(id)
+		_departed[token] = {"role": peers[id]["role"], "old_id": id, "account": _account(id)}
+		get_tree().create_timer(60.0, true, false, true).timeout.connect(func() -> void: _departed.erase(token))
+	_allowances.erase(id)
 	peers.erase(id)
 	_update_peer_list()
 	commit()
 
 
+func _account(id: int) -> Dictionary:
+	var key := id
+	if not _allowances.has(key):
+		_allowances[key] = {"limit": 0, "used": 0}
+	return _allowances[key]
+
+
+func _refill() -> void:
+	for entry: Dictionary in _departed.values():
+		entry["account"]["used"] = 0
+	for account: Dictionary in _allowances.values():
+		account["used"] = 0
+	_update_peer_list()
+
+
 func _update_peer_list() -> void:
 	peer_list = []
 	for id: int in peers:
+		var account := _account(id)
+		peers[id]["id"] = id
+		peers[id]["limit"] = account["limit"]
+		peers[id]["left"] = maxi(0, account["limit"] - account["used"])
 		peer_list.append(peers[id])
 	if local:
 		Game._srv_peers(peer_list)
@@ -221,7 +277,7 @@ func _is_gm(from_id: int) -> bool:
 # ------------------------------------------------------------------- RPCs
 
 @rpc("any_peer", "call_remote", "reliable")
-func c_hello(pname: String, want: String, password: String) -> void:
+func c_hello(pname: String, want: String, password: String, ticket: String, cached: String) -> void:
 	if not running or local:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -241,12 +297,31 @@ func c_hello(pname: String, want: String, password: String) -> void:
 	if pname == "":
 		pname = "Player %d" % id
 	peers[id] = {"name": pname, "role": want}
-	Game.rpc_id(id, "s_hello_ok", want)
+	# Standard role/password checks above still apply. Never publish tickets in peer_list.
+	if _departed.has(ticket) and _departed[ticket]["role"] == want:
+		var saved: Dictionary = _departed[ticket]
+		_departed.erase(ticket)
+		_allowances[id] = saved["account"]
+		if state["phase"] == "paused":
+			for uid in state["editing"]:
+				if state["editing"][uid] == saved["old_id"]:
+					state["editing"][uid] = id
+	_tickets[id] = Crypto.new().generate_random_bytes(32).hex_encode()
+	Game.rpc_id(id, "s_hello_ok", want, _tickets[id])
 	print("%s joined as %s." % [pname, Defs.role_name(want)])
 	_log("%s joined as %s." % [pname, Defs.role_name(want)])
 	_update_peer_list()
 	commit()
-	_send_map(id)
+	if cached != "" and cached == _map_key:
+		Game.rpc_id(id, "s_cached_map")
+		if _net_stats:
+			print("NET cached map peer=", id, " saved=", map_bytes.size())
+	else:
+		_send_map(id)
+	if state["phase"] in ["move", "breakthrough", "pursue"] and not _current_playback.is_empty():
+		var playback := _current_playback.duplicate(false)
+		playback["offset"] = _resume_offset(playback["duration"], _move_timer.time_left)
+		_send_playback(id, playback)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -280,13 +355,20 @@ func c_set_lock(team: String, on: bool) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func c_gm_unit_field(uid: int, key: String, value: Variant) -> void:
-	set_unit_field(multiplayer.get_remote_sender_id(), uid, key, value)
-
-
-@rpc("any_peer", "call_remote", "reliable")
-func c_gm_zone_field(zid: int, key: String, value: Variant) -> void:
-	set_zone_field(multiplayer.get_remote_sender_id(), zid, key, value)
+func c_gm_fields(edits: Array) -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	if not _is_gm(sender):
+		return
+	_batching = true
+	for edit in edits:
+		if not edit is Array or edit.size() != 4 or not edit[1] is int or not edit[2] is String:
+			continue
+		if edit[0] == "unit":
+			set_unit_field(sender, edit[1], edit[2], edit[3])
+		elif edit[0] == "zone":
+			set_zone_field(sender, edit[1], edit[2], edit[3])
+	_batching = false
+	commit()
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -413,11 +495,13 @@ func c_gm_file_chunk(bytes: PackedByteArray) -> void:
 
 # Sends a state update to every client, each filtered to what they may see.
 func commit() -> void:
+	if _batching:
+		return
 	if local:
 		Game._srv_state(state)
 		return
 	for id: int in peers:
-		Game.rpc_id(id, "s_state", _state_for(peers[id]["role"]))
+		_send_view(id)
 
 
 # Solo: the client sees the state it shares with this server. Networked: a
@@ -427,7 +511,37 @@ func _echo(from_id: int) -> void:
 	if local:
 		Game._srv_state(state)
 	elif peers.has(from_id):
-		Game.rpc_id(from_id, "s_state", _state_for(peers[from_id]["role"]))
+		_send_view(from_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func c_resync() -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if peers.has(id):
+		_views.erase(id)
+		_send_view(id)
+
+
+func _send_view(id: int) -> void:
+	if _batching:
+		return
+	var start := Time.get_ticks_usec()
+	var view := _state_for(peers[id]["role"])
+	var filtered := Time.get_ticks_usec()
+	var base: int = _revisions.get(id, 0) if _views.has(id) else 0
+	var revision: int = _revisions.get(id, 0) + 1
+	var payload := view if base == 0 else Sync.changes(_views[id], view)
+	var raw := var_to_bytes(payload)
+	var packet := Sync.encode(raw)
+	if Game.rpc_id(id, "s_state", base, revision, packet) != OK:
+		_views.erase(id)
+		return
+	# _state_for shares nested data with the live game. Freeze only new data.
+	_views[id] = view.duplicate(true) if base == 0 else Sync.patched(_views[id], payload.duplicate(true))
+	_revisions[id] = revision
+	if _net_stats:
+		print("NET state peer=", id, " base=", base, " rev=", revision, " raw=", raw.size(),
+			" bytes=", packet.size(), " filter_us=", filtered - start, " sync_us=", Time.get_ticks_usec() - filtered)
 
 
 # Marks the state changed without sending anything: for live drags, which only
@@ -437,100 +551,12 @@ func touch() -> void:
 		Game._srv_state(state)
 
 
-# The blocks a side can see: its own and its allies', and any enemy block one
-# of its own or its allies can spot. With the map's spotting distance at 0 the
-# fog is off and all are shown.
 func _visible_units(team: String) -> Dictionary:
-	var base := float(state["map"].get("spot_mu", 0.0))
-	if base <= 0.0:
-		return state["units"]
-	var wd := Sim.make_world(state)
-	var mine: Array = []
-	var out := {}
-	for uid: int in state["units"]:
-		# Allied blocks are shown and spot together.
-		if Defs.allied(wd.allies, state["units"][uid]["team"], team):
-			out[uid] = state["units"][uid]
-			mine.append(uid)
-	if mine.is_empty():
-		return out
-	var ranges := {}
-	for m: int in mine:
-		ranges[m] = Sim.spot_range(wd, state["units"][m], base)
-	for uid: int in state["units"]:
-		if out.has(uid):
-			continue
-		for m: int in mine:
-			if Sim.can_see(wd, state["units"][m], state["units"][uid], float(ranges[m]), state["orders"]):
-				out[uid] = state["units"][uid]
-				break
-	return out
+	return StateSync.visible_units(state, team)
 
 
 func _state_for(r: String) -> Dictionary:
-	var s := state.duplicate(false)
-	# A player sees their own side's orders; a spectator none at all. The Game
-	# Master sees every order, because they plot for any side.
-	if r in Defs.TEAMS:
-		var visible := {}
-		for uid: int in state["orders"]:
-			if state["units"].has(uid) and state["units"][uid]["team"] == r:
-				visible[uid] = state["orders"][uid]
-		s["orders"] = visible
-	elif r != "gm":
-		s["orders"] = {}
-	# A player only sees their own side's formations, welds, and fog-filtered view.
-	if r in Defs.TEAMS:
-		var mine: Array = []
-		for g: Array in state["groups"]:
-			if not g.is_empty() and state["units"].has(g[0]) and state["units"][g[0]]["team"] == r:
-				mine.append(g)
-		s["groups"] = mine
-		var welds: Array = []
-		for w: Array in state["welds"]:
-			if not w.is_empty() and state["units"].has(w[0]) and state["units"][w[0]]["team"] == r:
-				welds.append(w)
-		s["welds"] = welds
-		var vis := _visible_units(r)
-		s["units"] = vis
-		if float(state["map"].get("spot_mu", 0.0)) > 0.0:
-			var engs: Array = state["engagements"]
-			var shown: Array = engs.filter(func(e: Dictionary) -> bool:
-				return vis.has(e.get("a")) and vis.has(e.get("b")))
-			s["engagements"] = shown
-			var cur := int(state["eng_index"])
-			s["eng_index"] = engs.slice(0, cur).filter(func(e: Dictionary) -> bool:
-				return vis.has(e["a"]) and vis.has(e["b"])).size()
-			s["missile_report"] = state["missile_report"].filter(func(row: Dictionary) -> bool:
-				return vis.has(row.get("s")) and vis.has(row.get("t")))
-			s["recovery"] = state["recovery"].filter(func(row: Dictionary) -> bool:
-				return vis.has(row.get("id")))
-			s["overruns"] = state["overruns"].filter(func(o: Dictionary) -> bool:
-				return vis.has(o.get("a")) and vis.has(o.get("b")))
-			var ask: Dictionary = state.get("ask", {})
-			if not ask.is_empty() and (not vis.has(ask.get("a")) or not vis.has(ask.get("b"))):
-				s["ask"] = {}
-			for key: String in ["touched", "routers", "forced", "fighters", "fled", "stopped"]:
-				var fd := {}
-				for uid: int in state[key]:
-					if vis.has(uid):
-						fd[uid] = state[key][uid]
-				s[key] = fd
-			var flog: Array = []
-			var lg: Array = state["log"]
-			for i in lg.size():
-				var meta: Dictionary = _log_meta[i] if i < _log_meta.size() else {}
-				if meta.is_empty():
-					flog.append(lg[i])
-					continue
-				if meta.has("team") and String(meta["team"]) == r:
-					flog.append(lg[i])
-					continue
-				var mu: Array = meta.get("units", [])
-				if not mu.is_empty() and mu.all(func(uid: int) -> bool: return vis.has(uid)):
-					flog.append(lg[i])
-			s["log"] = flog
-	return s
+	return StateSync.state_for(state, _log_meta, r)
 
 
 func _log(text: String, uids: Array = [], team: String = "") -> void:
@@ -584,6 +610,7 @@ func _send_map_window(peer_id: int) -> void:
 
 
 func _broadcast_map(uploader := 0) -> void:
+	_map_key = "" if local else Sync.map_key(map_bytes)
 	_map_transfers.clear()
 	if local:
 		Game._srv_map(map_ext, map_bytes)
@@ -617,17 +644,14 @@ func load_map_bytes(bytes: PackedByteArray, ext: String, uploader := 0) -> Strin
 # --------------------------------------------------------------- scenarios
 
 func load_scenario_bytes(bytes: PackedByteArray, uploader := 0) -> String:
-	if bytes.is_empty():
-		return "That scenario file is empty."
-	var buf := StreamPeerBuffer.new()
-	buf.data_array = bytes
-	var d: Variant = buf.get_var()
-	if not (d is Dictionary) or d.get("magic") != "BlockMove" or not (d.get("state") is Dictionary):
-		return "That is not a BlockMove scenario file."
-	if int(d.get("version", 1)) > 1:
-		return "That scenario file is from a newer version of BlockMove."
+	var result := ScenarioManager.decode(bytes)
+	if result.has("error"):
+		return result["error"]
+	var d: Dictionary = result["scenario"]
 	_reset_runtime()
 	state = _upgrade(d["state"])
+	state["movement_paused"] = false
+	_refill()
 	_prune_groups()
 	_prune_welds()
 	map_bytes = d.get("map_bytes", PackedByteArray())
@@ -646,74 +670,8 @@ func _load_scenario_file(path: String) -> String:
 	return load_scenario_bytes(bytes)
 
 
-# Fills in anything a file from an older version is missing.
 func _upgrade(st: Dictionary) -> Dictionary:
-	var base := Defs.new_state()
-	for k: String in base:
-		if not st.has(k):
-			st[k] = base[k]
-	for k: String in base["map"]:
-		if not st["map"].has(k):
-			st["map"][k] = base["map"][k]
-	var max_id := 0
-	for uid: int in st["units"].keys():
-		max_id = maxi(max_id, uid)
-		var u: Dictionary = st["units"][uid]
-		var uteam := str(u.get("team", "red"))
-		if not (uteam in Defs.TEAMS):
-			uteam = "red"
-			u["team"] = uteam
-		var tmpl := Defs.new_unit(uid, uteam, Vector2.ZERO)
-		for k: String in tmpl:
-			if not u.has(k):
-				u[k] = tmpl[k]
-	var kept_zones: Array = []
-	for z: Dictionary in st["zones"]:
-		var ztype := str(z.get("type", "rough"))
-		if not (ztype in Defs.ZONE_TYPES):
-			ztype = "rough"
-			z["type"] = ztype
-		if not (z.get("poly") is PackedVector2Array) or z["poly"].size() < 3:
-			continue
-		max_id = maxi(max_id, int(z.get("id", 0)))
-		var tmpl := Defs.new_zone(0, ztype, PackedVector2Array())
-		for k: String in tmpl:
-			if not z.has(k):
-				z[k] = tmpl[k]
-		if not (z["blocks_los"] is Array):
-			z["blocks_los"] = Defs.los_modes(z)
-		kept_zones.append(z)
-	st["zones"] = kept_zones
-	var clean_allies: Array = []
-	if st["allies"] is Array:
-		for pair in st["allies"]:
-			if pair is Array and pair.size() == 2 and (pair[0] in Defs.TEAMS) and (pair[1] in Defs.TEAMS) and pair[0] != pair[1]:
-				clean_allies.append([pair[0], pair[1]])
-	st["allies"] = clean_allies
-	for uid: int in st["orders"].keys():
-		if not st["units"].has(uid):
-			st["orders"].erase(uid)
-			continue
-		var fo: Dictionary = st["orders"][uid].get("fire", {})
-		if fo.get("mode") == "target" and not st["units"].has(fo.get("target")):
-			st["orders"][uid]["fire"] = {"mode": "none"}
-	st["next_id"] = maxi(int(st.get("next_id", 1)), max_id + 1)
-	if st["phase"] != "plot":
-		st["phase"] = "plot"
-		st["engagements"] = []
-		st["missile_report"] = []
-		st["recovery"] = []
-		st["touched"] = {}
-		st["routers"] = {}
-		st["forced"] = {}
-		st["fighters"] = {}
-		st["round"] = 1
-		st["overruns"] = []
-		st["fought"] = {}
-		st["fled"] = {}
-		st["stopped"] = {}
-	st["locked"] = Defs.fresh_locks()
-	return st
+	return ScenarioManager.upgrade(st)
 
 
 # ----------------------------------------------------------------- orders
@@ -753,7 +711,135 @@ func _clean_orders(o: Dictionary) -> Dictionary:
 	return {"steps": steps, "fire": fire}
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func c_pause_action(action: String, id: int, value: int) -> void:
+	pause_action(multiplayer.get_remote_sender_id(), action, id, value)
+
+
+func pause_action(sender: int, action: String, id := 0, value := 0) -> void:
+	if not peers.has(sender):
+		return
+	match action:
+		"limit":
+			if _is_gm(sender) and peers.has(id) and peers[id]["role"] in Defs.TEAMS:
+				_account(id)["limit"] = clampi(value, 0, 9999)
+				_update_peer_list()
+		"automatic":
+			if _is_gm(sender):
+				state["pause_after"] = value != 0
+				commit()
+		"pause":
+			if state["phase"] in ["missile", "melee"] and _move_ctx != null:
+				_hold("shots" if state["phase"] == "missile" else "fight")
+				commit()
+				return
+			if state["phase"] not in ["move", "pursue", "breakthrough"] or _move_ctx == null or _segment.is_empty():
+				return
+			var elapsed := _resume_offset(_sent_t, _move_timer.time_left)
+			if elapsed >= _sent_t and state["phase"] == "breakthrough":
+				_hold("breakthrough")
+				commit()
+				return
+			_move_timer.stop()
+			_tl_gen += 1
+			Sim.rewind_to(_move_ctx, _segment, maxf(_segment["t"], elapsed))
+			_sent_t = _move_ctx.t
+			_held_for_gm = false
+			state["ask"] = {}
+			_hold("move")
+			commit()
+		"alter":
+			if state["phase"] != "paused" or value != _pause_serial or not state["budgets"].has(id):
+				return
+			var role: String = peers[sender]["role"]
+			if state["editing"].has(id) and (role != "gm" or state["editing"][id] == sender):
+				return
+			if role != "gm" and role != state["units"][id]["team"]:
+				return
+			var account := _account(sender)
+			if role != "gm":
+				if account["used"] >= account["limit"]:
+					return
+				account["used"] += 1
+			state["editing"][id] = sender
+			state["orders"][id] = {"steps": [], "fire": {"mode": "none"}}
+			_update_peer_list()
+			commit()
+		"resume":
+			if _is_gm(sender) and state["phase"] == "paused" and value == _pause_serial:
+				_resume_game()
+
+
+func _hold(next: String) -> void:
+	_continuation = next
+	_pause_serial += 1
+	_segment = {}
+	_move_timer.stop()
+	state["phase"] = "paused"
+	state["movement_paused"] = true
+	state["pause_id"] = _pause_serial
+	state["editing"] = {}
+	state["budgets"] = {}
+	if _move_ctx != null:
+		for m: Sim.Mover in _move_ctx.movers:
+			if state["units"].has(m.id) and not m.rout and not Defs.is_routing(m.u):
+				state["budgets"][m.id] = m.budget
+
+
+func _resume_game() -> void:
+	for uid: int in state["editing"]:
+		if not _move_ctx.by_id.has(uid):
+			continue
+		var m: Sim.Mover = _move_ctx.by_id[uid]
+		if Defs.is_routing(m.u):
+			continue
+		# Keep spent budget, stamina, distance, paid breakthroughs and fired flag.
+		m.steps = [] if Sim.is_square(m.u) else get_orders(uid)["steps"]
+		m.si = 0
+		m.stage = 0
+		m.skip_turn = false
+		m.stopped_by = null
+		m.blocked = false
+		m.halted = false
+		m.done = m.steps.is_empty() or m.budget <= 0.0
+	var next := _continuation
+	_continuation = ""
+	state["editing"] = {}
+	state["budgets"] = {}
+	state["movement_paused"] = false
+	match next:
+		"move":
+			_continue_movement()
+			return
+		"melee":
+			_begin_melee()
+		"after":
+			_after_melee()
+		"turn":
+			_next_turn()
+		"breakthrough":
+			state["phase"] = "breakthrough"
+		"fight", "shots":
+			state["phase"] = "melee" if next == "fight" else "missile"
+			state["movement_paused"] = _move_ctx != null
+	commit()
+
+
+func _continue_movement() -> void:
+	if _move_ctx.wd.asks:
+		_run_move_stage()
+	else:
+		_segment = Sim.checkpoint(_move_ctx)
+		_pending = Sim.step_pursuit(_move_ctx, state)
+		state["phase"] = "pursue"
+		_play_timeline({"frames": _pending["frames"], "shots": [], "duration": _pending["duration"], "append": _sent_t > 0.0})
+		_sent_t = _pending["duration"]
+		commit()
+
+
 func _can_edit_order(from_id: int, uid: int) -> bool:
+	if state["phase"] == "paused":
+		return peers.has(from_id) and state["editing"].get(uid) == from_id and state["units"].has(uid)
 	if not peers.has(from_id) or state["phase"] != "plot" or not state["units"].has(uid):
 		return false
 	var u: Dictionary = state["units"][uid]
@@ -764,13 +850,15 @@ func _can_edit_order(from_id: int, uid: int) -> bool:
 func set_orders(from_id: int, uid: int, o: Dictionary) -> void:
 	if _can_edit_order(from_id, uid):
 		state["orders"][uid] = _clean_orders(o)
-		_echo(from_id)
+		if state["phase"] == "paused":
+			commit()
+		else:
+			_echo(from_id)
 
 
 func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 	if not peers.has(from_id):
 		return
-	var accepted := {}
 	for uid in edits:
 		if not (uid is int) or not _can_edit_order(from_id, uid) or not (edits[uid] is Dictionary):
 			continue
@@ -782,16 +870,15 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 			merged["fire"] = change["fire"]
 		var clean := _clean_orders(merged)
 		state["orders"][uid] = clean
-		accepted[uid] = clean
 	if local:
 		_echo(from_id)
 		return
-	# Fog visibility may change with a fire order. Keep the filtered view in
-	# sync in that mode, but still send only one snapshot for the whole batch.
-	var role: String = peers[from_id]["role"]
-	if role in Defs.TEAMS and float(state["map"].get("spot_mu", 0.0)) > 0.0:
+	# Keep the revision baseline in sync even when orders revert before a commit.
+	if state["phase"] == "paused":
+		commit()
+	else:
 		_echo(from_id)
-	Game.rpc_id(from_id, "s_order_batch", serial, accepted)
+	Game.rpc_id(from_id, "s_order_batch", serial)
 
 
 # ---------------------------------------------------------------- groups
@@ -1053,6 +1140,7 @@ func resolve_turn(from_id: int) -> void:
 		return
 	if state["phase"] != "plot":
 		return
+	_remaining_budget.clear()
 	_before_resolve = {"state": state.duplicate(true), "log_meta": _log_meta.duplicate(true),
 		"map_bytes": map_bytes, "map_ext": map_ext}
 	# Blocks already routing as the turn starts run in the movement phase;
@@ -1064,6 +1152,8 @@ func resolve_turn(from_id: int) -> void:
 	state["fled"] = fled
 	state["stopped"] = {}
 	state["round"] = 1
+	state["forced"] = {}
+	state["touched"] = {}
 	state["fought"] = {}
 	state["overruns"] = []
 	_carry = {}
@@ -1100,7 +1190,9 @@ func _write_reached() -> void:
 func _run_move_stage() -> void:
 	if _move_ctx == null:
 		_move_ctx = Sim.start_move(state)
-	_pending = Sim.step_move(_move_ctx)
+		_move_ctx.idle_rulings = state.get("pause_after", true)
+	_segment = Sim.checkpoint(_move_ctx)
+	_pending = Sim.step_move(_move_ctx, true)
 	_write_reached()
 	var ask := _next_attempt()
 	var append := _sent_t > 0.0
@@ -1153,6 +1245,29 @@ func _next_attempt() -> Dictionary:
 	out["a_density"] = float(ua.get("density", 0.0))
 	out["b_density"] = float(ub.get("density", 0.0))
 	return out
+
+
+func _sync_movers(affected: Array) -> void:
+	var units: Dictionary = state["units"]
+	for uid: int in affected:
+		if not units.has(uid):
+			if _move_ctx.by_id.has(uid):
+				var dead_m: Sim.Mover = _move_ctx.by_id[uid]
+				_move_ctx.movers.erase(dead_m)
+				_move_ctx.by_id.erase(uid)
+				_drop_mover_from_clusters(uid)
+			continue
+		if _move_ctx.by_id.has(uid):
+			var sm: Sim.Mover = _move_ctx.by_id[uid]
+			var fp := Sim.span(units[uid])
+			sm.w = fp.x * _move_ctx.wd.ppm
+			sm.d = fp.y * _move_ctx.wd.ppm
+			sm.rad = 0.5 * sqrt(sm.w * sm.w + sm.d * sm.d) + 1.0
+			if Defs.is_routing(units[uid]):
+				state["stopped"][uid] = true
+				sm.done = true
+				sm.halted = true
+				_drop_mover_from_clusters(uid)
 
 
 func _drop_mover_from_clusters(uid: int) -> void:
@@ -1212,25 +1327,7 @@ func apply_breakthrough(from_id: int, d: Dictionary) -> void:
 	# Sync survivors (size shrinkage, routing halt) and remove annihilated movers
 	# at timestamp t so history prior to the impact is never rewritten.
 	if _move_ctx != null:
-		for uid: int in [a, b]:
-			if not units.has(uid):
-				if _move_ctx.by_id.has(uid):
-					var dead_m: Sim.Mover = _move_ctx.by_id[uid]
-					_move_ctx.movers.erase(dead_m)
-					_move_ctx.by_id.erase(uid)
-					_drop_mover_from_clusters(uid)
-				continue
-			if _move_ctx.by_id.has(uid):
-				var sm: Sim.Mover = _move_ctx.by_id[uid]
-				var fp := Sim.span(units[uid])
-				sm.w = fp.x * _move_ctx.wd.ppm
-				sm.d = fp.y * _move_ctx.wd.ppm
-				sm.rad = 0.5 * sqrt(sm.w * sm.w + sm.d * sm.d) + 1.0
-				if Defs.is_routing(units[uid]):
-					state["stopped"][uid] = true
-					sm.done = true
-					sm.halted = true
-					_drop_mover_from_clusters(uid)
+		_sync_movers([a, b])
 		if units.has(a) and _move_ctx.by_id.has(a):
 			var ma: Sim.Mover = _move_ctx.by_id[a]
 			if through and not Defs.is_routing(units[a]) and not ma.paid.has(key):
@@ -1253,8 +1350,13 @@ func apply_breakthrough(from_id: int, d: Dictionary) -> void:
 			if units.has(uid) and Defs.is_routing(units[uid]):
 				state["stopped"][uid] = true
 	state["ask"] = {}
-	commit()
-	_run_move_stage()
+	if state.get("pause_after", true):
+		_held_for_gm = false
+		_hold("move")
+		commit()
+	else:
+		commit()
+		_run_move_stage()
 
 
 # Filters movement playback for Fog of War so unseen enemy paths and shots are
@@ -1302,20 +1404,28 @@ func _play_timeline(tl: Dictionary) -> void:
 	if local:
 		Game._srv_timeline(tl)
 	else:
+		_current_playback = tl
 		for id: int in peers:
-			var ftl := _timeline_for(tl, peers[id]["role"])
-			var raw := var_to_bytes(ftl)
-			if raw.size() <= CHUNK:
-				Game.rpc_id(id, "s_timeline", ftl)
-			else:
-				Game.rpc_id(id, "s_tl_begin")
-				var off := 0
-				while off < raw.size():
-					var n := mini(CHUNK, raw.size() - off)
-					Game.rpc_id(id, "s_tl_chunk", raw.slice(off, off + n))
-					off += n
-				Game.rpc_id(id, "s_tl_end")
+			_send_playback(id, tl)
 	_move_timer.start(maxf(0.0, float(tl.get("duration", 0.0)) - offset) + MOVE_GRACE)
+
+
+func _send_playback(id: int, tl: Dictionary) -> void:
+	var ftl := _timeline_for(tl, peers[id]["role"])
+	var plain := var_to_bytes(ftl)
+	var raw := Sync.encode(plain)
+	if _net_stats:
+		print("NET timeline peer=", id, " raw=", plain.size(), " bytes=", raw.size())
+	if raw.size() <= CHUNK:
+		Game.rpc_id(id, "s_timeline", raw)
+	else:
+		Game.rpc_id(id, "s_tl_begin")
+		var off := 0
+		while off < raw.size():
+			var n := mini(CHUNK, raw.size() - off)
+			Game.rpc_id(id, "s_tl_chunk", raw.slice(off, off + n))
+			off += n
+		Game.rpc_id(id, "s_tl_end")
 
 
 func _on_move_timeout() -> void:
@@ -1328,7 +1438,29 @@ func _on_move_timeout() -> void:
 # The movement a phase has played out. Runs the next step of the turn: the
 # missile report, the melee, or the pursuit after a melee.
 func movement_finished() -> void:
+	_current_playback = {}
 	if not (state["phase"] in ["move", "pursue"]):
+		return
+	if _pending.has("contacts"):
+		_write_reached()
+		state["movement_paused"] = true
+		state["touched"].merge(_break_touched)
+		state["overruns"] = _move_ctx.found.values()
+		_begin_melee(_pending["contacts"])
+		commit()
+		return
+	if _pending.get("fire_pause", false):
+		# Playback has caught up. Preserve the movement context until confirmation.
+		state["phase"] = "missile"
+		state["movement_paused"] = true
+		state["volley_id"] = _next_ruling_id()
+		state["missile_report"] = _pending["missile"]
+		_reviewed_shots.clear()
+		for shot: Dictionary in state["missile_report"]:
+			_break_touched[shot["s"]] = true
+			_break_touched[shot["t"]] = true
+		state["touched"].merge(_break_touched)
+		commit()
 		return
 	var pursuit: bool = state["phase"] == "pursue"
 	var units: Dictionary = state["units"]
@@ -1353,6 +1485,9 @@ func movement_finished() -> void:
 			else:
 				u["run_mu"] = 0.0
 	state["overruns"] = _pending.get("overruns", [])
+	if _move_ctx != null:
+		for m: Sim.Mover in _move_ctx.movers:
+			_remaining_budget[m.id] = m.budget
 	_move_ctx = null
 	if pursuit:
 		_carry = _pending.get("leftover", {})
@@ -1364,7 +1499,8 @@ func movement_finished() -> void:
 	for uid: int in state["orders"]:
 		state["orders"][uid]["steps"] = []
 	var report: Array = []
-	var touched: Dictionary = _break_touched.duplicate()
+	var touched: Dictionary = state["touched"].duplicate()
+	touched.merge(_break_touched)
 	for row: Dictionary in _pending.get("missile", []):
 		if units.has(row["s"]) and units.has(row["t"]):
 			report.append(row)
@@ -1476,6 +1612,9 @@ func apply_missile(from_id: int, rows: Array, volley_id: int) -> void:
 	state["missile_report"] = remaining
 	if remaining.is_empty():
 		_finish_volley()
+		return
+	if state.get("pause_after", true):
+		_hold("shots")
 	commit()
 
 
@@ -1518,7 +1657,20 @@ func _finish_volley() -> void:
 		if float(u["ammo"]) <= 0.0:
 			_log("  %s has fired its last shot." % u["name"], [sid])
 	state["missile_report"] = []
-	_begin_melee()
+	if _move_ctx != null and _pending.get("fire_pause", false):
+		state["movement_paused"] = false
+		_sync_movers(damage.keys())
+		if state.get("pause_after", true):
+			_hold("move")
+			commit()
+		else:
+			_run_move_stage()
+		return
+	if state.get("pause_after", true):
+		_hold("melee")
+	else:
+		_begin_melee()
+	commit()
 
 
 static func _pair_key(a: int, b: int) -> String:
@@ -1527,26 +1679,29 @@ static func _pair_key(a: int, b: int) -> String:
 
 # Works out who is fighting. After the pursuit step this runs a second time,
 # for new contacts and breakthroughs only; pairs that already fought stay out.
-func _begin_melee() -> void:
+func _begin_melee(contacts := {}) -> void:
 	var units: Dictionary = state["units"]
-	var second: bool = int(state["round"]) > 1
 	var wd := Sim.make_world(state)
 	var engs: Array = Sim.find_engagements(state)
 	var seen := {}
 	for e: Dictionary in engs:
-		seen[_pair_key(e["a"], e["b"])] = true
+		seen[_pair_key(e["a"], e["b"])] = e
 	# Blocks that went through an enemy rather than stopping against it - cavalry
 	# riding down a routed block, a wedge punching clean through one - fight it
 	# even though they are no longer touching by the time the movement ends.
 	for o: Dictionary in state["overruns"]:
 		var key := _pair_key(o["a"], o["b"])
+		if seen.has(key) and contacts.has(key):
+			seen[key]["overrun"] = true
+			seen[key]["by"] = o["by"]
 		if seen.has(key) or not units.has(o["a"]) or not units.has(o["b"]):
 			continue
-		seen[key] = true
-		engs.append(Sim.pass_through_engagement(wd, units, o))
+		seen[key] = Sim.pass_through_engagement(wd, units, o)
+		engs.append(seen[key])
 	var fought: Dictionary = state["fought"]
-	if second:
-		engs = engs.filter(func(e: Dictionary) -> bool: return not fought.has(_pair_key(e["a"], e["b"])))
+	engs = engs.filter(func(e: Dictionary) -> bool:
+		var key := _pair_key(e["a"], e["b"])
+		return not fought.has(key) and (contacts.is_empty() or contacts.has(key)))
 	# Number pending fights by initiative. The GM chooses the resolution order.
 	Sim.sort_engagements(engs, units)
 	for e: Dictionary in engs:
@@ -1560,8 +1715,6 @@ func _begin_melee() -> void:
 		if Defs.is_routing(units[uid]):
 			routers[uid] = true
 	state["routers"] = routers
-	if not second:
-		state["forced"] = {}
 	if engs.is_empty():
 		_after_melee()
 	else:
@@ -1571,6 +1724,20 @@ func _begin_melee() -> void:
 # After the fighting comes the pursuit step, and another one after each melee
 # that follows it, so a charge can keep rolling while anything gives way.
 func _after_melee() -> void:
+	if _move_ctx != null and _pending.has("contacts"):
+		var affected := {}
+		for fight: Dictionary in state["engagements"]:
+			affected[fight["a"]] = true
+			affected[fight["b"]] = true
+		_sync_movers(affected.keys())
+		state["movement_paused"] = false
+		state["engagements"] = []
+		state["eng_index"] = 0
+		if state.get("pause_after", true):
+			_hold("move")
+		else:
+			_continue_movement()
+		return
 	if _begin_pursuit():
 		return
 	_begin_recovery()
@@ -1582,9 +1749,19 @@ func _begin_pursuit() -> bool:
 	# A charge cannot roll on for ever; this is a guard, not a rule of play.
 	if int(state["round"]) >= 8:
 		return false
-	var res := Sim.run_pursuit(state, _carry, state["fled"])
+	var ctx := Sim.start_pursuit(state, _carry, state["fled"])
+	# A stationary participant in pursuit still has only what was left after
+	# ordered movement, even if it had no outstanding route.
+	for mover: Sim.Mover in ctx.movers:
+		if not mover.rout and _remaining_budget.has(mover.id):
+			mover.budget = minf(mover.budget, _remaining_budget[mover.id])
+	var checkpoint := Sim.checkpoint(ctx)
+	var res := Sim.step_pursuit(ctx, state)
 	if not res["moved"]:
 		return false
+	_move_ctx = ctx
+	_segment = checkpoint
+	_sent_t = res["duration"]
 	_pending = res
 	state["phase"] = "pursue"
 	state["engagements"] = []
@@ -1646,7 +1823,10 @@ func apply_recovery(from_id: int, rows: Array) -> void:
 		if was_routing and not Defs.is_routing(u):
 			_log("  %s rallies." % u["name"], [int(row["id"])])
 	state["recovery"] = []
-	_next_turn()
+	if state.get("pause_after", true):
+		_hold("turn")
+	else:
+		_next_turn()
 	commit()
 
 
@@ -1756,10 +1936,17 @@ func _seek_melee(idx: int) -> void:
 	if _pending_index(state.get("selected_melee", -1)) < 0:
 		state["selected_melee"] = -1
 	if idx >= engs.size():
-		_after_melee()
+		if state.get("pause_after", true) and _move_ctx == null:
+			_hold("after")
+		else:
+			_after_melee()
+	elif state.get("pause_after", true):
+		_hold("fight")
 
 
 func _next_turn() -> void:
+	_segment = {}
+	_refill()
 	_before_resolve = {}
 	state["turn"] = int(state["turn"]) + 1
 	state["phase"] = "plot"
@@ -1825,6 +2012,8 @@ func _next_turn() -> void:
 func abort_to_plot(from_id: int) -> void:
 	if not _is_gm(from_id) or state["phase"] == "plot":
 		return
+	_segment = {}
+	_continuation = ""
 	_move_timer.stop()
 	_reviewed_shots.clear()
 	_pending = {}
@@ -1851,6 +2040,7 @@ func abort_to_plot(from_id: int) -> void:
 				units[uid] = saved_units[uid]
 		restored["units"] = units
 		state.assign(restored)
+		_refill()
 		_log_meta = _before_resolve["log_meta"]
 		map_changed = map_bytes != _before_resolve["map_bytes"] or map_ext != _before_resolve["map_ext"]
 		map_bytes = _before_resolve["map_bytes"]
@@ -1891,6 +2081,8 @@ static func _coerce(old: Variant, v: Variant) -> Variant:
 
 
 func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void:
+	if state.get("movement_paused", false):
+		return
 	if not _is_gm(from_id) or not state["units"].has(uid):
 		return
 	var u: Dictionary = state["units"][uid]
@@ -2040,6 +2232,8 @@ func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
 
 # Places blocks the Game Master has dragged about, in one go.
 func place_units(from_id: int, poses: Array) -> void:
+	if state.get("movement_paused", false):
+		return
 	if not _is_gm(from_id) or state["phase"] in ["move", "breakthrough", "pursue"]:
 		return
 	var mp: Dictionary = state["map"]
@@ -2057,6 +2251,8 @@ func place_units(from_id: int, poses: Array) -> void:
 
 
 func add_unit(from_id: int, team: String, pos: Vector2) -> int:
+	if state.get("movement_paused", false):
+		return -1
 	if not _is_gm(from_id) or not (team in Defs.TEAMS):
 		return -1
 	var id: int = state["next_id"]
@@ -2068,6 +2264,8 @@ func add_unit(from_id: int, team: String, pos: Vector2) -> int:
 
 
 func duplicate_unit(from_id: int, uid: int) -> int:
+	if state.get("movement_paused", false):
+		return -1
 	if not _is_gm(from_id) or not state["units"].has(uid):
 		return -1
 	var id: int = state["next_id"]
@@ -2088,6 +2286,8 @@ func duplicate_unit(from_id: int, uid: int) -> int:
 
 
 func delete_unit(from_id: int, uid: int) -> void:
+	if state.get("movement_paused", false):
+		return
 	if not _is_gm(from_id) or not state["units"].has(uid):
 		return
 	if state["phase"] in ["move", "breakthrough", "pursue"]:
@@ -2097,6 +2297,7 @@ func delete_unit(from_id: int, uid: int) -> void:
 		_seek_melee(int(state["eng_index"]))
 	elif state["phase"] == "missile" and state["missile_report"].is_empty():
 		_finish_volley()
+		return
 	elif state["phase"] == "recover" and state["recovery"].is_empty():
 		_next_turn()
 	commit()
@@ -2132,12 +2333,7 @@ func erase_zones(from_id: int, shape: PackedVector2Array) -> void:
 	var out: Array = []
 	var changed := 0
 	for z: Dictionary in state["zones"]:
-		var parts: Array = Geometry2D.clip_polygons(z["poly"], shape)
-		var keep: Array = []
-		for pi in parts.size():
-			var p: PackedVector2Array = parts[pi]
-			if p.size() >= 3 and Defs.is_outer_contour(parts, pi):
-				keep.append(p)
+		var keep := Contours.clip_polygon(z["poly"], shape)
 		if keep.is_empty():
 			changed += 1
 			continue

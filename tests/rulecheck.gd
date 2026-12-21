@@ -52,6 +52,7 @@ func _unit(team: String, pos: Vector2, rot: float) -> int:
 
 
 func _go() -> void:
+	Game.pause_action("automatic", 0, 0)
 	Game.gm_set_auto_resolve(false)
 	var units: Dictionary = Game.state["units"]
 
@@ -85,10 +86,12 @@ func _go() -> void:
 	var r3_start: Vector2 = units[r3]["pos"]
 	Game.resolve_turn()
 	var in_melee: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
-	check("movement ends in melee", in_melee, Game.state["phase"])
-	check("routing block ran from the enemy", units[r3]["pos"].distance_to(r3_start) > 100.0, str(units[r3]["pos"]))
+	check("movement pauses for existing melee", in_melee, Game.state["phase"])
+	check("other movers wait for the GM", units[r3]["pos"] == r3_start)
 	check("the two blocks in contact are the only fight", Game.state["engagements"].size() == 1, str(Game.state["engagements"]))
 	_resolve_first({"skip": true})
+	await _until(func() -> bool: return Game.state["phase"] == "recover", 15.0)
+	check("routing block ran from the enemy", units[r3]["pos"].distance_to(r3_start) > 100.0, str(units[r3]["pos"]))
 	check("phase moves on to recovery", Game.state["phase"] == "recover", Game.state["phase"])
 	var ids: Array = []
 	for row: Dictionary in Game.state["recovery"]:
@@ -212,6 +215,7 @@ func _go() -> void:
 	check("the sheet shows routing before any fight counts", Game.state["routers"].has(trapped) and not Game.state["forced"].has(trapped), str(Game.state["routers"]))
 	check("first time forced to fight is a tally of 0", int(units[trapped]["rout_fights"]) == 0)
 	_resolve_first({"skip": true})
+	await _until(func() -> bool: return Game.state["phase"] in ["recover", "plot"], 15.0)
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 	check("the next turn counts it", int(units[trapped]["rout_fights"]) == 1, str(units[trapped]["rout_fights"]))

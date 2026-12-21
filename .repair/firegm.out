@@ -1,0 +1,39 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+NETCHECK ok    gm: joined as Game Master
+NETCHECK ok    gm: map sent to the server
+NETCHECK ok    gm: map came back and shows
+NETCHECK ok    gm: demo units arrived
+NETCHECK ok    gm: scenario saved on this PC
+NETCHECK ok    gm: saving again replaces the existing scenario
+NETCHECK ok    gm: a block was deleted
+NETCHECK ok    gm: scenario sent to the server
+NETCHECK ok    gm: the loaded scenario came back with every block
+NETCHECK ok    gm: the player joined
+NETCHECK ok    gm: a dragged block was placed by the server
+NETCHECK ok    gm: two touching blue blocks welded
+NETCHECK ok    gm: the areas arrived
+NETCHECK ok    gm: two touching areas were combined by the server
+NETCHECK ok    gm: the areas were removed again
+NETCHECK ok    gm: two sides were allied
+NETCHECK ok    gm: and unallied again
+NETCHECK ok    gm: an order for blue was accepted
+NETCHECK ok    gm: blue locked in
+NETCHECK ok    gm: the turn advanced
+NETCHECK ok    gm: the blue block moved as ordered
+NETCHECK ok    gm: the wedge was placed to drive at a block
+NETCHECK ok    gm: the wedge and the dense block are ready
+NETCHECK ok    gm: the movement stopped and asked for a ruling
+NETCHECK ok    gm: the question arrived over the network
+NETCHECK ok    gm: each ruling was taken and the movement carried on
+NETCHECK ok    gm: the block took the damage the ruling set
+NETCHECK ok    gm: the wedge's run of continuous movement was recorded
+NETCHECK ok    gm: the wedge ended up past the block it broke through
+NETCHECK ok    gm: fights wait for a selection
+NETCHECK ok    gm: server opened the requested fight
+NETCHECK ok    gm: other fights remain pending
+NETCHECK ok    gm: two shooters await review
+NETCHECK ok    gm: marching block waits for shooting
+NETCHECK ok    gm: server keeps the second shooter pending
+NETCHECK ok    gm: confirming the last shooter advances the turn
+NETCHECK GM 0 failed

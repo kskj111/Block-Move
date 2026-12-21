@@ -16,9 +16,33 @@ A game has one **dedicated server** and any number of clients. Everyone — the 
 
 Press *Start a local game as Game Master* instead and a server runs inside the window, for a game on one PC: the GM can plot for any side and nothing is opened to the network.
 
+## Pausing and adjusting orders
+
+Anyone can press **Pause** during movement or pursuit. The server stops the board at its playback position. Only the GM can **Resume**. By default the game also waits after each combat or recovery decision. The GM can turn off **Pause after each resolution** on the Play tab.
+
+In Play, the GM selects a connected player under **Number of Adjustments**, enters a limit, and presses **Set per turn**. Players start at zero on joining. Each turn refills their allowance. The GM has unlimited adjustments on all sides.
+
+During a pause with movement available, left-click your unit and choose **Alter orders**. This spends one adjustment immediately and cancels its future route and fire order. Plot the replacement normally. Edits to that unit are free until the GM resumes. Spent movement, stamina and shots stay spent. Routing units cannot receive orders. After movement ends there is no route to change.
+
 ## Loading a multiplayer playtest
 
 Run the same build on the dedicated server and every client. Join as Game Master and use **Map > Load scenario** to choose a local `.bmsave` file (up to 64 MiB). The banner shows how much the server has received. Wait for **Scenario loaded** on the Map tab. Players receive the embedded map automatically and see their own download progress. Let everyone finish downloading before starting the turn.
+
+## Multiplayer updates and reconnects
+
+Update the dedicated server and all clients together. This version changes the network protocol. Existing scenario files use the same format.
+
+The server filters the battlefield for each peer before sending a snapshot or a revision update. Unit edits send changed fields, unchanged terrain stays cached, and movement playback uses lossless compression. Edits to unit and terrain fields made in the same frame are sent together, in order.
+
+After an unexpected disconnect the client tries three times to rejoin. The server retains the player's pause allowance and active editing assignment for up to 60 seconds. Normal role and GM password checks still apply. A successful reconnect gets a fresh battlefield snapshot and reuses the map in memory if the image matches. Deliberately leaving clears the local cache and cancels retries. Check any unconfirmed orders after rejoining. Interrupted uploads must be restarted.
+
+### Network diagnostics
+
+Add `--net-stats` after the Godot argument separator `--` on the server and clients to log ENet traffic per second. Server logs include per-peer revision, filtering and sync times in microseconds, payload sizes and timeline compression. Client logs include order acknowledgement times in milliseconds. Payload sizes exclude RPC headers and transport overhead.
+
+Run `godot --headless --path . -s res://tests/netbench.gd` for a reproducible 200-unit benchmark and round-trip checks. A one-unit move took 454,496 bytes as a full serialized state and 148 bytes as a revision payload. The synthetic 120-sample timeline took 387,280 bytes before compression and 28,552 bytes after. These are sample payloads, not an estimate of internet latency.
+
+For the two-client network tests below, use `--netcheck=sync` on both clients for field batching, spotting, revision recovery and reconnects. Use `--netcheck=pause` on both for the mid-turn reconnect test. Start each test on a fresh server.
 
 ## Running a server
 
@@ -45,8 +69,8 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 2. **Lock in**: when every side in play is locked the turn resolves (or the GM presses *Resolve turn*).
 3. **Movement**: every block moves at once. Enemy blocks that touch stop dead, deadlocked. Blocks with no morale ignore their orders and rout.
 4. **Missile fire**: the turn pauses and counts the units that need to shoot. Choose **Resolve all shooting**, or click a gold shooter, Shift-click to add or remove shooters, or drag a box around them. Selected shooters turn cyan. **Resolve selected** opens every shot for those units, including all targets of split fire. Adjust damage and choose **Confirm shooting**, or **Back** to change the selection. Repeat until no shooters remain. All damage lands together and each shooter spends 1 ammo, regardless of target count.
-5. **Melee**: each fight comes up in turn with both blocks outlined in white. The GM picks a result for each side.
-6. **Pursuit**: broken blocks flee, and blocks held up by something now gone finish their moves. New contact is fought in a second melee.
+5. **Melee**: movement pauses as soon as a fight starts. Select a red marker to resolve that fight. All simultaneous contacts must be decided before movement resumes. With automatic pauses enabled, press Resume after each decision. A pair fights only once per turn. Shooting at the same instant is resolved first. A moving wedge gets its breakthrough ruling before its melee.
+6. **Pursuit**: broken blocks flee, and blocks held up by something now gone finish their moves. New contacts pause pursuit for the same melee decisions.
 7. **Recovery**: blocks that took no part in the turn's fighting get a chance to recover. The GM reviews and applies it.
 8. A new turn begins: blocks within a supply block's radius refill their ammo, and a supply block refills its own surplus beside a wagon.
 
@@ -102,7 +126,7 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 
 Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral, 0.5/0 losing and 0/0 negligible. Missile damage starts at 2/1 short, 2/0 medium and 1/0 long range, and the "vs armour" profile at 1/0.5, 1/0 and 0.5/0. These only apply to newly created blocks.
 
-**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. The damage used is from the closest band the target was in while it was a valid target. Each band has three damage profiles: the normal one, "vs armour" (heavy blocks from any side, shielded blocks hit from the front) and "vs cavalry" (mounted blocks). Against a mounted block the "vs cavalry" numbers for that band are added to whichever of the other two is used, and can be negative. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
+**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. Movement pauses at the first legal shot. Each shooter fires once per turn, using its range band and all eligible targets at that instant. Resolve all shooters at that pause before continuing movement. Destroyed blocks disappear and newly routed blocks stop their planned moves. Each band has three damage profiles: the normal one, "vs armour" (heavy blocks from any side, shielded blocks hit from the front) and "vs cavalry" (mounted blocks). Against a mounted block the "vs cavalry" numbers for that band are added to whichever of the other two is used, and can be negative. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
 
 **Ammunition and supply.** Every missile block carries **ammo**: it spends 1 point on any turn in which it fires, however many targets it shot at, and at 0 it cannot shoot at all — its fire order stands, so it starts again by itself the moment it is resupplied. The missile review shows each shooter's ammo. A **supply wagon** (its own Role on the Units tab) and any block ticked as *carrying supplies* have a **supply radius** and a **surplus**. At the start of every turn, a block within a supply radius of one of them refills its ammo to full, and a supply block beside a wagon refills its own surplus; every block refilled costs that supplier 1 surplus, whatever it received, and a supplier whose surplus is gone gives nothing more. A selected supply block shows its radius as a green ring on the map, and every refill is written into the log.
 
@@ -170,6 +194,33 @@ chmod +x BlockMove BlockMoveServer
 ```
 
 The server builds carry the `dedicated_server` feature, so they always start headless and go straight into serving.
+
+## Code organisation
+
+Existing callers can keep using `Defs` and `Sim`. Edit the implementations in the following files and run `tests/test_sim.gd` to exercise the original entry points.
+
+| File | Responsibility |
+| --- | --- |
+| `scripts/core/image_decoder.gd` | Map image decoding and extension fallback |
+| `scripts/core/numbers.gd` | Display precision and finite number checks |
+| `scripts/core/scenario_data.gd` | Scenario header checks shared by the client and server |
+| `scripts/core/terrain_data.gd` | Zone defaults, labels, legacy sight modes, elevation and terrain columns |
+| `scripts/core/unit_data.gd` | Team definitions, unit defaults, branch edits and editor fields |
+| `scripts/simulation/geometry.gd` | Formation outlines, footprints, intersections and overlap tests |
+| `scripts/simulation/contours.gd` | Polygon comparison, hole detection, merging and clipping |
+| `scripts/simulation/sim_types.gd` | Runtime mover, world, movement context and cluster types |
+| `scripts/simulation/terrain_effects.gd` | World construction, terrain queries, elevation, defence and impassable areas |
+| `scripts/simulation/supply.gd` | Wagon and carrier distribution |
+| `scripts/simulation/visibility.gd` | Spotting, concealment and sight blockers |
+| `scripts/simulation/shooting.gd` | Range, armour, shot sampling and missile reports |
+| `scripts/simulation/melee.gd` | Contact faces, engagement construction and initiative order |
+| `scripts/simulation/movement.gd` | Route previews, step calculations, collision, routing, clusters and settling |
+| `scripts/simulation/turn_resolution.gd` | Movement and pursuit simulation, checkpoints, interruptions and results |
+| `scripts/server/scenario_manager.gd` | Server scenario decoding and upgrades for older saves |
+| `scripts/server/state_sync.gd` | Role-specific views, including fog of war and paused orders |
+| `scripts/net_sync.gd` | Revision deltas, encoding and decoding |
+
+The client and server check scenario versions separately. `server.gd` owns permissions, phase changes, GM rulings, RPCs and each peer's revision history. It filters views before computing deltas. Units and zones retain their dictionary formats for saves and multiplayer.
 
 ## Tests
 

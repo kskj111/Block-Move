@@ -1,0 +1,19 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+BlockMove dedicated server listening on port 24592.
+A Game Master password is set.
+Stop the server with Ctrl+C.
+GM joined as Game Master.
+Map loaded: 640 x 480 pixels.
+Scenario loaded.
+Alice joined as Red.
+Turn 1 resolved.
+Turn 2 begins.
+Alice left.
+Turn 2 resolved.
+Refused a connection: Wrong Game Master password.
+Refused a connection: There is already a Game Master.
+Turn 2 resolved.
+Turn 2 resolved.
+Turn 2 resolved.
+GM left.

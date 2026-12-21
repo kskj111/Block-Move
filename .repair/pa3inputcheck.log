@@ -1,0 +1,98 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+INPUT window (1600.0, 900.0)
+INPUT ok    click selects the block
+INPUT ok    drag plots one checkpoint
+INPUT ok    long drag is clipped to the 7 MU allowance
+INPUT ok    Backspace removes the checkpoint
+INPUT ok    short drag lands where released
+INPUT ok    right-drag sets the facing at the checkpoint
+INPUT ok    drag from the ghost adds a second leg
+INPUT ok    Delete clears the move
+INPUT ok    Shift-drag plots a backward move
+INPUT ok    plain click selects without plotting
+INPUT ok    T then click targets an enemy block
+INPUT ok    the shooter stays selected
+INPUT ok    O then drag sets an overwatch area
+INPUT ok    H holds fire
+INPUT ok    V fires at will
+INPUT ok    clicking empty ground deselects
+INPUT ok    wheel zooms in around the pointer
+INPUT -- groups
+INPUT ok    a box drag selects every block inside it
+INPUT ok    dragging a selected block keeps the group
+INPUT ok    every block in the group got a move
+INPUT ok    the group moves by one shared offset (formation kept)
+INPUT ok    the shared move stops where the slowest block runs out (about 140 px)
+INPUT ok    Backspace undoes the step for the whole group
+INPUT ok    a short group move is not clipped
+INPUT ok    right-drag turns the whole group the same way
+INPUT ok    T targets one enemy with every missile block selected
+INPUT ok    the group stays selected afterwards
+INPUT ok    O gives them all the same overwatch area
+INPUT ok    H holds fire for all of them
+INPUT ok    Delete clears every selected block's move
+INPUT ok    Ctrl-click removes a block from the selection
+INPUT ok    Ctrl-click adds it back
+INPUT ok    Shift-click removes one unit without plotting
+INPUT ok    Shift-click restores the selection
+INPUT ok    a plain click on a grouped block narrows the selection to it
+INPUT ok    Select all picks the whole side
+INPUT ok    Esc clears the whole selection
+INPUT -- cancelled unit drag
+INPUT ok    moving the unit preview does not move the authoritative block
+INPUT ok    Escape discards a unit edit
+INPUT ok    GM setup accepts Shift-click
+INPUT ok    dragging either member moves the whole selection
+INPUT ok    moving the setup group keeps both selected
+INPUT ok    dragging the other member preserves spacing
+INPUT ok    click without dragging narrows the setup selection
+INPUT ok    GM setup supports box selection
+INPUT -- formations
+INPUT ok    Ctrl+G groups the selected blocks
+INPUT ok    touching one member picks up the whole formation
+INPUT ok    dragging one member plots a move for all of them
+INPUT ok    right-dragging a formation plans a leg for every block
+INPUT ok    the block you turn stays where it is
+INPUT ok    and turns towards the drag
+INPUT ok    the rest swing round it, keeping the formation
+INPUT ok    and turn with it
+INPUT ok    Ctrl+G again breaks the group up
+INPUT ok    and then one block is ordered alone again
+INPUT -- welds
+INPUT ok    Ctrl+L welds touching blocks
+INPUT ok    the weld holds both blocks
+INPUT ok    right-dragging a welded block plans a leg for the whole cluster
+INPUT ok    the cluster turns towards the drag
+INPUT ok    every block swings about the cluster's own centre
+INPUT ok    dragging one welded block moves the whole cluster
+INPUT ok    Ctrl+L on one block of a weld lets it out
+INPUT ok    blocks that are not touching cannot be welded
+INPUT -- weld in the Units tab
+INPUT ok    welded again for the Units tab
+INPUT ok    dragging a welded block in the Units tab moves the cluster whole
+INPUT ok    right-dragging in the Units tab turns the cluster whole
+INPUT ok    and the cluster keeps its shape
+INPUT ok    Ctrl+L unwelds in the Units tab too
+INPUT ok    GM drags a block to move it
+INPUT ok    GM right-drags to turn it
+INPUT ok    rectangle tool creates a height area
+INPUT ok    erase box pares a corner off the area
+INPUT ok    freehand tool creates a rough area
+INPUT ok    freehand area contains its middle
+INPUT ok    select tool picks the area under the pointer
+INPUT ok    Ctrl-click adds an area to the selection
+INPUT ok    Ctrl-click again takes it back out
+INPUT ok    a box drag picks the areas inside it
+INPUT ok    a touching area is added
+INPUT ok    both touching areas are picked up
+INPUT ok    Ctrl+M combines them into the main area
+INPUT ok    the combined area holds the ground of both
+INPUT ok    the selection follows through the combine
+INPUT ok    Delete removes the selected area
+INPUT -- tunnel addresses
+INPUT ok    a tunnel address is split into address and port
+INPUT ok    a bare address is left alone, with no port
+INPUT ok    a pasted web address is cleaned up
+INPUT ok    address:port with no scheme works too
+INPUT 0 failed

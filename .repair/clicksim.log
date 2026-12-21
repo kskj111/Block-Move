@@ -1,0 +1,288 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+Movement
+  ok    forward move reaches checkpoint
+  ok    move is capped at 12 MU (240 px)
+  ok    capped move takes 4 seconds at 3 MU/s
+  ok    90 degree turn costs 2 MU (10 MU left = 200 px)
+  ok    unit now faces up
+  ok    backward move capped at 4 MU (80 px), no turn
+  ok    checkpoint chain: move, turn, move
+  ok    walk preview clips to reach
+Terrain
+  ok    50% movement penalty halves distance
+  ok    stamina cost 2 per MU over 6 MU = 12
+  ok    impassable terrain stops the block at its edge
+  ok    climbing onto height costs stamina once
+Collision and melee
+  ok    head-on units deadlock
+  ok    deadlocked units touch without overlapping
+  ok    they meet in the middle
+  ok    front to front is a mutual fight
+  ok    front into side is a one-sided flank attack
+  ok    front into back is a one-sided rear attack
+  ok    side by side units do not fight
+  ok    friendly column follows without deadlock
+  ok    an ally may overlap a little at the edges
+  ok    but never through a friend squarely in the way
+  ok    a unit backing away fast enough is not pinned
+  ok    uneven elevation is reported
+  ok    rough terrain is reported for the unit in it
+  ok    penalties: uphill + rough for red, none for blue
+Missiles
+  ok    target 15 MU away is hit at medium range
+  ok    target that closes in takes short-range damage
+  ok    a block in the way screens the target
+  ok    height lets the shooter fire over the screen
+  ok    front-arc unit cannot shoot sideways
+  ok    all-round unit can
+  ok    overwatch splits damage between targets in the area
+  ok    unit that cannot shoot while moving still fires once it has moved
+  ok    unit that can shoot while moving fires
+  ok    target beyond long range is not hit
+  ok    moving block shoots at what has come into range after its move
+  ok    same for a block that can shoot while moving
+Slopes and defender's advantage
+  ok    a slope sits half a level below its height
+  ok    fighting up a slope carries its damage penalty
+  ok    a block on low ground screens the target
+  ok    a shooter on a slope fires over a screen
+  ok    defender's advantage goes to the block inside the area only
+  ok    no advantage when both stand inside the area
+  ok    defender's terrain advantage adds only to organization damage (8 + 3)
+  ok    a wagon tops up ammo and surplus for one point
+  ok    a newly supplied carrier distributes immediately in either creation order
+  ok    a wagon tops up ammo and surplus for one point
+  ok    a newly supplied carrier distributes immediately in either creation order
+Ammunition, fire at will and supply
+  ok    a missile block with ammo fires
+  ok    a block out of ammo does not, whatever its orders
+  ok    one point of ammo is enough for a shot
+  ok    fire at will shoots every enemy in range
+  ok    and splits the damage evenly between them
+  ok    but not one behind the front arc
+  ok    an all-round block shoots at the one behind as well
+  ok    a wagon refills a missile block in range to full
+  ok    and spends 1 surplus for it
+  ok    a block already full is left alone
+  ok    a wagon with no surplus gives nothing
+  ok    a block out of the radius is not supplied
+  ok    a block ticked as carrying supplies can resupply too
+  ok    a supply block's own surplus refills beside a wagon
+  ok    a supply block does not refill another's surplus: only a wagon does
+  ok    a supply radius of 0 reaches nobody
+Missile damage against cavalry
+  ok    a cavalry target takes the medium-range cavalry damage
+  ok    and the report carries the modifier
+  ok    at short range it takes the short-range cavalry damage
+  ok    an infantry target does not
+Unit terrain modifiers
+  ok    rough terrain penalises the block in it
+  ok    a block's own rough bonus cancels part of it
+  ok    and a penalty of its own adds to it
+  ok    a block's own bonus applies in a height area it stands in
+Routing
+  ok    a block with no morale turns and runs from the enemy
+  ok    it runs along a straight line
+  ok    a routing block ignores its orders
+  ok    it runs directly away, wherever the enemy is
+  ok    a routing block stops at the map edge
+  ok    a block cannot rout through a friend
+  ok    nor through one it is packed against, having turned into it
+  ok    nor when the enemy at its front leaves it no room to turn
+  ok    a blocked routing block shoves the friend in its way
+  ok    but not far enough to get through this turn
+  ok    a friend that only clips the run is nudged aside
+  ok    and a few turns later it gets away
+  ok    a friend beside the run is left alone
+  ok    and shoves an enemy in its way just the same
+  ok    friends at its sides do not hold it in the line
+  ok    a routing block does not shoot
+  ok    the rout preview matches
+Turning in a block
+  ok    a line of blocks packed side by side turns together
+  ok    so does a packed column, which would overlap if turned in place
+  ok    and the blocks are eased apart so none overlap afterwards
+  ok    blocks the GM placed overlapping are left where they are
+Breakthrough and pursuit
+  ok    cavalry rides through a routed block and fights it
+  ok    and is not held up by it
+  ok    cavalry does not shove a routed block through the friend behind it
+  ok    and still rides on to meet that friend
+  ok    infantry is stopped by a routed block as usual
+  ok    a block held up by an enemy keeps the rest of its orders
+  ok    once the enemy has broken it presses on in the pursuit step
+  ok    and the broken block runs
+  ok    a block that already ran this turn does not run again
+Touching
+  ok    blocks 100 px apart do not touch
+  ok    so they are not one mass
+  ok    blocks within the link gap touch
+  ok    and form one mass
+  ok    a touching chain is one mass
+  ok    a block away from the chain breaks the mass
+Welded clusters on the move
+  ok    a welded cluster holds its shape all the way, at the speed of the leading block
+  ok    and both blocks arrive
+  ok    a welded cluster stops as one when a block of it is held up
+  ok    and the block that was stopped is the one that met the enemy
+  ok    a block of a weld that is routing runs on its own
+Terrain from a marker image
+  ok    a gold road counts as impassable
+  ok    white counts as a height
+  ok    grey and black count as nothing
+  ok    the marker image is traced into zones
+  ok    green becomes rough and blue becomes slope
+  ok    red becomes horrible
+  ok    white becomes a height
+  ok    and the unpainted background is left alone
+  ok    the zones come back in map coordinates
+Terrain from a painted map
+  ok    the painted map reads
+  ok    a wood reads as rough
+  ok    a lone painted tree reads as rough too
+  ok    a ploughed field reads as rough
+  ok    a house reads as rough, walls and all
+  ok    a boulder reads as impassable
+  ok    a river reads as impassable
+  ok    and the white paper is left open
+Missile range from high ground
+  ok    a target just beyond long range is out of reach
+  ok    standing two levels up adds 4 MU of reach
+  ok    and the sheet says where the reach came from
+  ok    before any ground is involved, 15 MU is medium range
+  ok    shooting one level up costs 2 MU of reach, so 15 MU is long range
+  ok    and the sheet says where the reach went
+  ok    one level up, 14 MU is exactly on the medium edge
+  ok    two levels up it falls to long range
+  ok    16 MU is medium range on the flat
+  ok    a slope half a level up costs 1 MU, enough to drop it to long range
+  ok    a target at 25 MU is beyond reach from low ground
+  ok    but standing on a height shooting down gets the reach, with no penalty
+Terrain that blocks line of sight
+  ok    impassable terrain blocks sight from both sides by default
+  ok    and with that switched off the shot goes through
+  ok    marking it as blocking stops the shot
+  ok    but not from high ground
+  ok    a block inside can shoot out of an area that blocks from outside
+  ok    but nothing outside can shoot in
+  ok    and with it switched off the shot is allowed
+Areas that block the outside
+  ok    a block inside shoots out through it
+  ok    and two blocks outside it are cut off from each other
+  ok    and once it is out of the way they see each other
+Areas a block can hide in while it keeps quiet
+  ok    a block keeping quiet inside is hidden
+  ok    but once it shoots back it can be seen
+  ok    and keeping quiet again it disappears
+Reading the ways an area blocks sight
+  ok    an area can carry more than one way of blocking
+  ok    an old single answer is read, with the retired ones folded in
+  ok    an old tick box is read
+  ok    and nothing means nothing
+Fog of war
+  ok    a block is seen inside the spotting range
+  ok    and not beyond it
+  ok    an area that blocks sight hides what is behind it
+  ok    but a block inside it sees past it
+  ok    high ground stretches the range a block can spot over
+  ok    and a wood shortens it
+  ok    and it never goes below nothing
+Formations
+  ok    a block in line is stopped against the enemy
+  ok    a wedge ruled through is not held at the block's back edge, but drives on
+  ok    given room, a wedge ruled through comes out the far side of the block
+  ok    a square holds its ground and does not move
+  ok    a square is struck on every side as a front
+  ok    a square is armoured from every side
+  ok    while a line block is only armoured from the front
+  ok    a square takes up a square of ground
+  ok    a wedge takes up a long, narrow footprint
+  ok    and a line block keeps its own size
+  ok    a square is fought as the square it is drawn as
+  ok    a wedge is drawn as a triangle, its point to the front
+  ok    made longer than the block and a little narrower at the back
+  ok    and its point follows the block's facing
+  ok    a square is drawn as a square
+  ok    and a line block keeps its rectangle
+Where a wedge fights
+  ok    a wedge that punched in through the front strikes the front, not the rear
+  ok    so the fight is mutual, front to front
+  ok    a wedge that has driven clean through still strikes the front
+  ok    a wedge stopped short inside a deep block strikes the front, not the rear
+  ok    and the deep block strikes back, so there is no free rear attack
+  ok    a wedge swallowed whole by a deep block still strikes its front
+  ok    and is still fought, front to front
+  ok    a wedge that drove in through a flank strikes the flank
+  ok    one-sided, with no reply
+  ok    a wedge that took a block from behind still strikes the rear
+  ok    and that stays a one-sided rear attack
+  ok    a wedge that pierces a rear leaves a pass-through fight behind
+  ok    and it really did leave the block behind
+Allies
+  ok    a side is its own ally
+  ok    and any unticked pair are enemies
+  ok    a ticked pair are allies, either way round
+  ok    allied blocks do not come to blows
+  ok    and fight the moment the alliance is off
+  ok    a missile block will not shoot an ally
+  ok    and shoots as soon as the alliance is off
+  ok    an ally in the way is not a deadlock
+  ok    without the alliance the two halt against each other
+  ok    a routing block does not run from an ally
+  ok    with no alliance it runs from both
+  ok    a supply wagon will not feed an enemy
+  ok    but feeds an ally like one of its own
+Initiative
+  ok    the quickest block's fight is settled first
+  ok    a fight settles at the quicker block in it
+  ok    and a fight between two slow blocks settles at nothing
+  ok    a quick opponent drags its fight to the front
+  ok    fights that settle at the same initiative keep their old order
+Breakthroughs
+  ok    a fresh block weighs its density plus its condition
+  ok    a heavy block doubles its density against a light one
+  ok    and a light block does not double against a heavy one
+  ok    so a light wedge breaking a heavy block loses 3 MU
+  ok    a wedge driving into a block is put to the Game Master
+  ok    and its run of continuous movement is reported
+  ok    pursuing wedges stop at an unruled enemy without requesting a ruling
+  ok    ruled against, the wedge stops against the block
+  ok    and nothing is left to rule on
+  ok    ruled through a denser block, it pays for it in movement
+  ok    and it is bogged down inside the block rather than sailing through
+  ok    a wedge driving in is let through, and put to the Game Master
+  ok    but a wedge that has broken is stopped by the block, not let through it
+Armour
+  ok    an ordinary target takes the normal profile (medium 8 / 5)
+  ok    a shielded target facing the shooter takes the armour profile (medium 4 / 2)
+  ok    a shielded target shot in the back takes the normal profile
+  ok    a shielded target shot in the flank takes the normal profile
+  ok    the front covers 45 degrees either side
+  ok    and no more
+  ok    a heavy target takes the armour profile from behind
+  ok    and from the side
+  ok    armour damage is per range band and editable
+Defaults
+  ok    blocks are 3 x 2 MU
+  ok    organization, morale and stamina start at 3
+  ok    infantry moves 7 MU at speed 3
+  ok    cavalry moves 14 MU at speed 6
+  ok    missile ranges are 6 / 12 / 18
+  ok    missile damage defaults are 2/1, 2/0, 1/0
+  ok    armour damage defaults are half that
+  ok    blocks are not shielded by default
+  ok    missile blocks start with 5 ammo
+  ok    a fresh block has a 6 MU supply radius and 6 surplus, and does not carry supplies
+Terrain defaults
+  ok    rough terrain hides what is inside until it fires by default
+  ok    and slows blocks of every kind, with a point back when defending
+  ok    impassable terrain blocks sight from both sides by default
+  ok    a height costs 2 stamina to climb and gives 2 when defending by default
+  ok    a slope charges half a stamina per MU moved by default
+  ok    horrible ground costs a point of damage from inside it, and another defending, by default
+  ok    melee damage defaults are 3/1, 2/0, 1/0, 0.5/0, 0/0
+
+253 checks, 0 failed
+ERROR: Failed to read the root certificate store.
+   at: get_system_ca_certificates (platform/windows/os_windows.cpp:2582)

@@ -45,6 +45,13 @@ var lbl_players: Label
 var btn_lock: Button
 var lock_btns := {}
 var btn_resolve: Button
+var pause_button: Button
+var adjustments_label: Label
+var pause_after: CheckBox
+var adjustment_player: OptionButton
+var allowance: SpinBox
+var _peer_key := ""
+var _shown_pause := -1
 var btn_save_scenario: Button
 var lbl_server: Label
 var banner: Label
@@ -251,6 +258,8 @@ func _build_hud() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hb.add_child(spacer)
 	lbl_players = Label.new()
+	lbl_players.clip_text = true
+	lbl_players.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_players.add_theme_color_override("font_color", Color(0.72, 0.72, 0.72))
 	hb.add_child(lbl_players)
 	lbl_server = Label.new()
@@ -268,6 +277,9 @@ func _build_hud() -> void:
 	btn_resolve = _button("Resolve turn", func() -> void: Game.resolve_turn())
 	btn_resolve.visible = gm
 	hb.add_child(btn_resolve)
+	pause_button = _button("Pause", func() -> void:
+		Game.pause_action("resume" if Game.state["phase"] == "paused" else "pause"))
+	hb.add_child(pause_button)
 
 	banner = Label.new()
 	banner.anchor_right = 1.0
@@ -382,6 +394,27 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(col)
 	vb = col
+	adjustments_label = Label.new()
+	vb.add_child(adjustments_label)
+	if gm:
+		_peer_key = ""
+		pause_after = CheckBox.new()
+		pause_after.text = "Pause after each resolution"
+		pause_after.toggled.connect(func(on: bool) -> void: Game.pause_action("automatic", 0, int(on)))
+		vb.add_child(pause_after)
+		adjustment_player = OptionButton.new()
+		adjustment_player.fit_to_longest_item = false
+		adjustment_player.item_selected.connect(_choose_player)
+		vb.add_child(adjustment_player)
+		var controls := HBoxContainer.new()
+		vb.add_child(controls)
+		allowance = SpinBox.new()
+		allowance.max_value = 9999
+		controls.add_child(allowance)
+		controls.add_child(_button("Set per turn", func() -> void:
+			allowance.apply()
+			if adjustment_player.selected >= 0:
+				Game.pause_action("limit", adjustment_player.get_selected_id(), int(allowance.value))))
 	info = RichTextLabel.new()
 	info.bbcode_enabled = true
 	info.fit_content = true
@@ -809,6 +842,43 @@ func _group_text() -> String:
 	return t
 
 
+func _choose_player(index: int) -> void:
+	if index >= 0:
+		allowance.value = adjustment_player.get_item_metadata(index)
+
+
+func _refresh_pause() -> void:
+	var phase: String = Game.state["phase"]
+	var paused := phase == "paused"
+	pause_button.visible = Game.is_gm() if paused else (phase in ["move", "pursue", "breakthrough"] or Game.state.get("movement_paused", false))
+	pause_button.text = "Resume" if paused else "Pause"
+	if paused and Game.is_gm() and _shown_pause != Game.state["pause_id"]:
+		_shown_pause = Game.state["pause_id"]
+		tabs.current_tab = 0
+	adjustments_label.text = "Number of Adjustments: unlimited" if Game.is_gm() else "Number of Adjustments: %d left" % Game.my_adjustments()
+	if not Game.is_gm():
+		return
+	pause_after.set_pressed_no_signal(Game.state.get("pause_after", true))
+	var key := str(Game.peer_list)
+	if key == _peer_key:
+		return
+	_peer_key = key
+	var previous := adjustment_player.get_selected_id()
+	adjustment_player.clear()
+	for p: Dictionary in Game.peer_list:
+		if not p.has("id") or p["role"] not in Defs.TEAMS:
+			continue
+		var label := "%s (%s)  %d/%d left" % [p["name"], p["role"], p["left"], p["limit"]]
+		adjustment_player.add_item(label, p["id"])
+		adjustment_player.set_item_metadata(adjustment_player.item_count - 1, p["limit"])
+		if previous == p["id"]:
+			adjustment_player.select(adjustment_player.item_count - 1)
+	adjustment_player.disabled = adjustment_player.item_count == 0
+	allowance.get_parent().visible = not adjustment_player.disabled
+	adjustment_player.text = "No players connected" if adjustment_player.disabled else adjustment_player.get_item_text(adjustment_player.selected)
+	_choose_player(adjustment_player.selected)
+
+
 func _refresh_transfer() -> void:
 	if is_instance_valid(hud) and is_instance_valid(banner):
 		banner.text = _banner_text()
@@ -824,6 +894,10 @@ func _banner_text() -> String:
 		return h
 	var locked: Dictionary = st["locked"]
 	match st["phase"]:
+		"paused":
+			if st["budgets"].is_empty():
+				return "Paused  |  Movement complete  |  Waiting for GM"
+			return "Paused  |  Click a unit to alter orders  |  Unlimited adjustments" if Game.is_gm() else "Paused  |  Click a unit to alter orders  |  %d left" % Game.my_adjustments()
 		"plot":
 			if Game.is_gm():
 				var played := {}
@@ -859,11 +933,13 @@ func _banner_text() -> String:
 				return "The Game Master is resolving missile fire."
 			var n := Game.pending_shooters().size()
 			var count_text := "1 unit needs to shoot" if n == 1 else "%d units need to shoot" % n
+			if st.get("movement_paused", false):
+				return "Movement paused   |   " + count_text + "   |   Review all or select shooters"
 			return count_text + "   |   Click, Shift-click or drag over gold units."
 		"melee":
 			var count := Game.pending_melees().size()
 			if Game.is_gm():
-				return "%d pending. Click a red fight." % count
+				return ("Movement paused  |  " if st.get("movement_paused", false) else "") + "%d pending. Click a red fight." % count
 			return "The Game Master is resolving melee."
 		"recover":
 			return "Review recovery." if Game.is_gm() else "The Game Master is resolving recovery."
@@ -901,15 +977,20 @@ func _refresh() -> void:
 	for p: Dictionary in Game.peer_list:
 		names.append("%s (%s)" % [p["name"], "GM" if p["role"] == "gm" else Defs.TEAM_NAMES.get(p["role"], "watching")])
 	lbl_players.text = ", ".join(names)
+	lbl_players.tooltip_text = lbl_players.text
 
 	if Game.role in Defs.TEAMS:
 		btn_lock.text = "Unlock orders" if locked[Game.role] else "Lock in orders"
+		btn_lock.visible = plotting
 		btn_lock.disabled = not plotting
 	for t: String in Defs.TEAMS:
 		var lb: Button = lock_btns[t]
 		lb.text = "Unlock %s" % Defs.TEAM_NAMES[t] if locked[t] else "Lock %s" % Defs.TEAM_NAMES[t]
+		lb.visible = gm and plotting
 		lb.disabled = not plotting
 	btn_resolve.disabled = not plotting
+	btn_resolve.visible = gm and plotting
+	_refresh_pause()
 	if gm and is_instance_valid(btn_save_scenario):
 		btn_save_scenario.disabled = not plotting
 		btn_save_scenario.tooltip_text = "" if plotting else "Finish or roll back the turn before saving."
@@ -953,10 +1034,11 @@ func _refresh() -> void:
 			cb_auto_resolve.set_pressed_no_signal(want_auto)
 
 	if gm:
-		unit_scroll.visible = has_unit
+		var paused := bool(st.get("movement_paused", false))
+		unit_scroll.visible = has_unit and not paused
 		unit_preview.visible = has_unit
-		btn_dup.disabled = not has_unit
-		btn_del.disabled = not has_unit or st["phase"] in ["move", "breakthrough", "pursue"]
+		btn_dup.disabled = not has_unit or paused
+		btn_del.disabled = not has_unit or paused or st["phase"] in ["move", "breakthrough", "pursue"]
 		if has_unit:
 			unit_form.set_data(st["units"][uid])
 			unit_preview.set_unit(st["units"][uid])

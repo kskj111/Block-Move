@@ -1,0 +1,194 @@
+extends RefCounted
+
+const Defs = preload("res://scripts/defs.gd")
+const Geometry = preload("res://scripts/simulation/geometry.gd")
+const Types = preload("res://scripts/simulation/sim_types.gd")
+const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
+const Visibility = preload("res://scripts/simulation/visibility.gd")
+const World = Types.World
+const Mover = Types.Mover
+const MoveCtx = Types.MoveCtx
+
+
+# A sampled shot is internal to movement, not a new save or wire format.
+class ShotHit:
+	var band: int
+	var advantage: float
+	var armoured: bool
+	var uphill: float
+	var reach: float
+
+	func _init(b: int, adj: float, armour: bool, up: float, extra_reach: float) -> void:
+		band = b
+		advantage = adj
+		armoured = armour
+		uphill = up
+		reach = extra_reach
+
+
+static func band_for(u: Dictionary, dist_mu: float) -> int:
+	for i in 3:
+		var b: String = Defs.BANDS[i]
+		if dist_mu <= float(u["ms_%s_range" % b]):
+			return i if u["ms_%s_on" % b] else -1
+	return -1
+
+
+# Heavy blocks are armoured from every side; shielded blocks only from the front,
+# except a square, which is shielded on every side.
+static func armoured_against(from: Vector2, target: Mover) -> bool:
+	if target.u["heavy"]:
+		return true
+	if target.u.get("shielded", false):
+		if Geometry.is_square(target.u):
+			return true
+		var dir := (from - target.pos).normalized()
+		return dir.dot(Geometry.fwd(target.rot)) >= 0.7071
+	return false
+
+
+# Org and morale damage (x, y) of one shot at the given range band.
+static func shot_damage(u: Dictionary, band: int, armoured: bool) -> Vector2:
+	var b: String = Defs.BANDS[band]
+	var prefix := "ma_" if armoured else "ms_"
+	return Vector2(float(u[prefix + b + "_org"]), float(u[prefix + b + "_mor"]))
+
+
+# Returns the range band (0 short, 1 medium, 2 long) or -1 when m has no shot at c.
+static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dictionary = {}) -> int:
+	var reach := Terrain.height_reach_at(m.height)
+	var band := band_for(m.u, maxf(m.pos.distance_to(c.pos) / wd.ppm - reach + Terrain.height_penalty(m, c), 0.0))
+	if band < 0:
+		return -1
+	if m.u["front_only"]:
+		var dir := (c.pos - m.pos).normalized()
+		if dir.dot(Geometry.fwd(m.rot)) < 0.7071:
+			return -1
+	for o: Mover in movers:
+		if o == m or o == c:
+			continue
+		# Height lets the shooter fire over a screen, or exposes the target above it.
+		if m.height > o.height or c.height > o.height:
+			continue
+		var blocked := Geometry._seg_hits_poly(m.pos, c.pos, Geometry.wedge_poly(o.pos, o.rot, o.w, o.d)) if Geometry.is_wedge(o.u) \
+			else Geometry.seg_hits_box(m.pos, c.pos, o.pos, o.rot, o.w, o.d)
+		if blocked:
+			return -1
+	# Terrain marked as blocking does the same, again unless either end of the
+	# shot stands above it. An area can block in more than one way, and stops
+	# the shot if any of them applies.
+	for e: Dictionary in wd.blocks:
+		var poly: PackedVector2Array = e["poly"]
+		if not (e["bb"] as Rect2).intersects(Rect2(m.pos, c.pos - m.pos).abs().grow(1.0)):
+			continue
+		var level := Defs.zone_elevation(e["z"])
+		if m.height > level or c.height > level:
+			continue
+		for mode: String in Defs.los_modes(e["z"]):
+			if Visibility._mode_blocks(mode, poly, m, c, orders):
+				return -1
+	return band
+
+
+static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool) -> void:
+	for m: Mover in movers:
+		if m.fired or m.u["role"] != "missile" or m.rout or Defs.is_routing(m.u):
+			continue
+		# A block that has run out of ammo stays quiet, whatever its orders.
+		if float(m.u.get("ammo", 0.0)) <= 0.0:
+			continue
+		var o: Dictionary = orders.get(m.id, {})
+		var fire: Dictionary = o.get("fire", {})
+		var mode: String = fire.get("mode", "none")
+		if mode == "none":
+			continue
+		# A block that cannot shoot on the move fires only once it has stopped.
+		if not m.u["shoot_moving"] and not m.done:
+			continue
+		var cands: Array = []
+		if mode == "target":
+			var tm: Mover = by_id.get(int(fire.get("target", -1)))
+			if tm != null and not Types.friends(wd, tm, m):
+				cands.append(tm)
+		elif mode == "area":
+			var r: Rect2 = fire.get("rect", Rect2())
+			for c: Mover in movers:
+				if not Types.friends(wd, c, m) and r.has_point(c.pos):
+					cands.append(c)
+		elif mode == "at_will":
+			# Fire at will: everything in range and in sight, wherever it is.
+			for c: Mover in movers:
+				if not Types.friends(wd, c, m):
+					cands.append(c)
+		for c: Mover in cands:
+			var band := can_shoot(wd, m, c, movers, orders)
+			if band < 0:
+				continue
+			if not hits.has(m.id):
+				hits[m.id] = {}
+			# Keep the closest band (and the armour check made at that moment),
+			# plus the best defender's advantage seen.
+			var h: Dictionary = hits[m.id]
+			var bonus := Terrain.defend_bonus(wd, m.pos, c.pos)
+			var armoured := armoured_against(m.pos, c)
+			var up := Terrain.height_penalty(m, c)
+			var reach := Terrain.height_reach_at(m.height)
+			if h.has(c.id):
+				var cur: ShotHit = h[c.id]
+				var better := band < cur.band
+				if band == cur.band:
+					var now := shot_damage(m.u, band, armoured)
+					var was := shot_damage(m.u, cur.band, cur.armoured)
+					better = now.x + now.y > was.x + was.y
+				if better:
+					cur.band = band
+					cur.armoured = armoured
+					cur.uphill = up
+					cur.reach = reach
+				cur.advantage = maxf(cur.advantage, bonus)
+			else:
+				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
+			if rec:
+				shots.append([t, m.id, c.id])
+
+
+static func _build_missile_report(ctx: MoveCtx) -> Array:
+	var report: Array = []
+	var sids: Array = ctx.hits.keys()
+	sids.sort()
+	for sid: int in sids:
+		if not ctx.by_id.has(sid):
+			continue
+		var sm: Mover = ctx.by_id[sid]
+		var h: Dictionary = ctx.hits[sid]
+		var fire: Dictionary = ctx.orders.get(sid, {}).get("fire", {"mode": "none"})
+		var split := h.size() if fire.get("mode", "none") in ["area", "at_will"] else 1
+		var tids: Array = h.keys()
+		tids.sort()
+		for tid: int in tids:
+			if not ctx.by_id.has(tid):
+				continue
+			var hit: ShotHit = h[tid]
+			var b: String = Defs.BANDS[hit.band]
+			var adv := hit.advantage
+			var armoured := hit.armoured
+			var up := hit.uphill
+			var dmg := shot_damage(sm.u, hit.band, armoured)
+			var cav := Vector2.ZERO
+			if ctx.by_id[tid].u["branch"] == "cavalry":
+				cav = Vector2(float(sm.u.get("mc_%s_org" % b, 0.0)), float(sm.u.get("mc_%s_mor" % b, 0.0)))
+			# Terrain advantage applies to organization damage only, not morale.
+			report.append({
+				"s": sid,
+				"t": tid,
+				"band": b,
+				"org": maxf(0.0, dmg.x + adv + cav.x) / split,
+				"mor": maxf(0.0, dmg.y + cav.y) / split,
+				"split": split,
+				"adv": adv,
+				"cav": cav,
+				"reach": hit.reach,
+				"up": up,
+				"armoured": armoured,
+			})
+	return report

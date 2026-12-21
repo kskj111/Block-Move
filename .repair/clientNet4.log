@@ -1,0 +1,55 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+NET received revision=1 bytes=1863
+NET received revision=2 bytes=812
+NETCHECK ok    client: joined as red, with map and blocks
+NETCHECK ok    client: enemy orders are hidden
+NETCHECK ok    client: can control red but not blue
+NETCHECK ok    client: route and fire previews compose before the echo
+NET received revision=3 bytes=320
+NET received revision=4 bytes=412
+NET bytes/s sent=737.0 received=11363.0
+NET order ack_ms=62
+NET received revision=5 bytes=264
+NET order ack_ms=84
+NET received revision=6 bytes=302
+NET received revision=7 bytes=361
+NETCHECK ok    client: both routes and the newer fire order confirmed by the server
+NET received revision=8 bytes=461
+NET received revision=9 bytes=420
+NET received revision=10 bytes=496
+NET received revision=11 bytes=500
+NET received revision=12 bytes=356
+NETCHECK ok    client: a forged order for blue was refused
+NETCHECK ok    client: a forged GM command was refused
+NET bytes/s sent=363.0 received=3478.0
+NETCHECK ok    client: a forged breakthrough ruling was refused
+NET received revision=13 bytes=349
+NETCHECK ok    client: own group came back from the server
+NETCHECK ok    client: a forged group for blue was refused
+NET received revision=14 bytes=364
+NET bytes/s sent=134.0 received=798.0
+NETCHECK ok    client: loose blocks refused a weld
+NET received revision=15 bytes=419
+NETCHECK ok    client: lock confirmed by the server
+NET received revision=16 bytes=1595
+NET bytes/s sent=91.0 received=3797.0
+NET received revision=17 bytes=1306
+NET bytes/s sent=56.0 received=1717.0
+NET received revision=18 bytes=1226
+NET bytes/s sent=46.0 received=1629.0
+NET received revision=19 bytes=1235
+NET received revision=20 bytes=1237
+NET bytes/s sent=76.0 received=3261.0
+NET received revision=21 bytes=1237
+NET bytes/s sent=46.0 received=1642.0
+NET received revision=22 bytes=1246
+NET bytes/s sent=56.0 received=1658.0
+NET received revision=23 bytes=1247
+NET received revision=24 bytes=1314
+NET received revision=25 bytes=802
+NETCHECK ok    client: the turn advanced
+NETCHECK ok    client: movement playback arrived, and the block moved
+NETCHECK ok    client: a wrong GM password is refused
+NETCHECK ok    client: a second Game Master is refused
+NETCHECK CLIENT 0 failed

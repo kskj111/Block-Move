@@ -1,0 +1,17 @@
+--- 
+
++++ 
+
+@@ -47,0 +48 @@
+
++var btn_save_scenario: Button
+@@ -550 +551,2 @@
+
+-	vb.add_child(_button("Save scenario...", func() -> void: _open_dialog("save")))
++	btn_save_scenario = _button("Save scenario...", func() -> void: _open_dialog("save"))
++	vb.add_child(btn_save_scenario)
+@@ -866,0 +869,3 @@
+
++	if gm and is_instance_valid(btn_save_scenario):
++		btn_save_scenario.disabled = not plotting
++		btn_save_scenario.tooltip_text = "" if plotting else "Finish or roll back the turn before saving."

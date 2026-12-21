@@ -1,0 +1,52 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+NET received revision=1 bytes=438
+NETCHECK ok    both peers connected
+NET bytes/s sent=327.0 received=1981.0
+NET bytes/s sent=44.0 received=44.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=28.0 received=26.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=26.0 received=28.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=28.0 received=26.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=36.0 received=36.0
+NET bytes/s sent=26.0 received=28.0
+NET bytes/s sent=46.0 received=302.0
+NET received revision=1 bytes=4927
+NET received revision=2 bytes=152
+NET bytes/s sent=39864.0 received=6612069.0
+NET received revision=3 bytes=144
+NET bytes/s sent=53171.0 received=8823818.0
+NET bytes/s sent=54700.0 received=9081075.0
+NET bytes/s sent=57076.0 received=9476238.0
+NETCHECK ok    large scenario loaded
+NETCHECK ok    camera fitted new dimensions
+NETCHECK ok    edits after import reach both clients
+NET bytes/s sent=28312.0 received=4698348.0
+SCENARIO 0 failed

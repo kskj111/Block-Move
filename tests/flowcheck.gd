@@ -71,6 +71,7 @@ func _wipe() -> void:
 
 
 func _go() -> void:
+	Game.pause_action("automatic", 0, 0)
 	Game.gm_set_auto_resolve(false)
 	var units: Dictionary = Game.state["units"]
 
@@ -84,13 +85,14 @@ func _go() -> void:
 	var in_melee: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("the two blocks meet", in_melee, Game.state["phase"])
 	var stopped: Vector2 = units[a]["pos"]
-	check("the mover is held up short of its checkpoint", stopped.x < 560.0 and stopped.x > 520.0, str(stopped))
+	check("the mover is held up short of its checkpoint", stopped.x < 560.0 and stopped.x >= 520.0, str(stopped))
 	_resolve_first({"a_org": 20.0, "a_mor": 20.0, "a_lvl": "overwhelming",
 		"b_org": 0.0, "b_mor": 0.0, "b_lvl": "negligible"})
 	check("the broken block routs", Defs.is_routing(units[b]) if units.has(b) else false)
 	check("the first turn of fighting costs no stamina yet",
 		float(units[a]["stamina"]) == 100.0 and int(units[a]["fight_turns"]) == 1,
 		str([float(units[a]["stamina"]), int(units[a]["fight_turns"])]))
+	await _until(func() -> bool: return Game.state["phase"] != "move", 12.0)
 	check("the turn goes on to the pursuit step", Game.state["phase"] == "pursue", Game.state["phase"])
 	var moved_on: bool = await _until(func() -> bool: return Game.state["phase"] != "pursue", 25.0)
 	check("the pursuit plays out", moved_on, Game.state["phase"])
@@ -121,6 +123,9 @@ func _go() -> void:
 		if e.get("overrun", false):
 			found = true
 	check("and fights it on the resolution sheet", found, str(Game.state["engagements"]))
+	check("cavalry stops for the overrun ruling", units[a]["pos"].x < 700.0 and Game.state.get("movement_paused", false))
+	_resolve_first({"skip": true})
+	await _until(func() -> bool: return Game.state["phase"] != "move", 20.0)
 	check("the rider got past it", units[a]["pos"].x > 700.0, str(units[a]["pos"]))
 	if Game.state["phase"] == "melee":
 		_resolve_first({"skip": true})
@@ -504,6 +509,10 @@ func _go() -> void:
 		rollback_ready and Game.state["phase"] == "plot" and units[rollback_mover]["pos"] == rollback_start
 		and units[rollback_mover]["org"] == 100.0 and Game.get_orders(rollback_mover)["steps"].size() == 1)
 
+	await _check_moving_fire()
+	await _check_two_pauses()
+	await _check_contact_pauses()
+	await _check_pursuit_pause()
 	_check_volleys()
 	check("late ruling credits the entire previous segment", is_equal_approx(Server._resume_offset(6.0, 0.0), 6.0))
 	check("early ruling keeps the unplayed part", is_equal_approx(Server._resume_offset(6.0, 4.0 + Server.MOVE_GRACE), 2.0))
@@ -548,6 +557,9 @@ func _go() -> void:
 		str(rear_fight.get("kind", "")) == "rear" and int(rear_fight.get("a", 0)) == piercer
 			and not bool(rear_fight.get("mutual", true)),
 		str(rear_fight))
+	check("rear attack waits for a ruling before crossing", Game.state["units"][piercer]["pos"].x < 700.0)
+	_resolve_first({"skip": true})
+	await _until(func() -> bool: return Game.state["phase"] != "move", 20.0)
 	check("it really did come out the far side",
 		float(Game.state["units"][piercer]["pos"].x) > 740.0, str(Game.state["units"][piercer]["pos"]))
 	if Game.state["phase"] == "melee":
@@ -652,6 +664,9 @@ func _go() -> void:
 		str(Game.state["units"][charger]["org"]))
 	# The movement only lands on the block once the phase is over, so wait for
 	# that before reading where it got to.
+	var contact := await _until(func() -> bool: return Game.state["phase"] == "melee", 15.0)
+	check("wedge pauses for melee after breakthrough", contact and Game.state.get("movement_paused", false))
+	_resolve_first({"skip": true})
 	var run_recorded: bool = await _until(func() -> bool: return float(Game.state["units"][charger].get("run_mu", 0.0)) > 0.0, 30.0)
 	check("and its run of continuous movement is recorded", run_recorded,
 		str(Game.state["units"][charger].get("run_mu")))
@@ -786,6 +801,7 @@ func _go() -> void:
 	check("the state is the server's own, shared with the client", is_same(Game.state, Server.state), "")
 	check("the server says it is running", Server.running and Server.local, str([Server.running, Server.local]))
 
+	await _check_adjustments()
 	print("FLOW %d failed" % fails)
 	tree.quit(1 if fails > 0 else 0)
 
@@ -855,3 +871,185 @@ func _resolve_first(d: Dictionary) -> void:
 	if not pending.is_empty():
 		Game.select_melee(pending[0]["ruling_id"])
 		Game.apply_melee(d)
+
+func _check_moving_fire() -> void:
+	for outcome in ["survive", "destroy", "rout"]:
+		var lethal: bool = outcome == "destroy"
+		_to_plot()
+		_wipe()
+		var units: Dictionary = Game.state["units"]
+		var ppm := Sim.make_world(Game.state).ppm
+		var origin := Vector2(300, 600)
+		var shooter := _unit("red", origin, 0)
+		var target := _unit("blue", origin + Vector2.RIGHT * 22 * ppm, PI)
+		units[shooter]["role"] = "missile"
+		units[shooter]["ms_long_range"] = 18.0
+		units[target]["magnitude"] = 1 if lethal else 3
+		var goal := origin + Vector2.RIGHT * 12 * ppm
+		_order(target, goal)
+		Game.set_orders(shooter, {"steps": [], "fire": {"mode": "target", "target": target}})
+		Game.resolve_turn()
+		var paused := await _until(func() -> bool: return Game.state["phase"] == "missile", 12)
+		check("movement pauses at first range entry", paused and absf(units[target]["pos"].distance_to(origin) / ppm - 18.0) < 0.2, str(units[target]["pos"]))
+		if not paused:
+			continue
+		var rows: Array = Game.state["missile_report"].duplicate(true)
+		rows[0]["org"] = 100 if lethal else 1
+		rows[0]["mor"] = 100 if outcome == "rout" else 0
+		var stopped_at: Vector2 = units[target]["pos"]
+		Game.apply_missile(rows)
+		if outcome == "rout":
+			check("routing cancels remaining movement", Server._move_ctx.by_id[target].halted and units[target]["pos"] == stopped_at)
+			Game.abort_to_plot()
+			continue
+		if lethal:
+			check("destroyed mover removed before resuming", not units.has(target) and not Server._move_ctx.by_id.has(target))
+		var finished := await _until(func() -> bool: return Game.state["phase"] == "plot", 15)
+		check("movement continues without a second shot", finished and units[shooter]["ammo"] == 4.0, Game.state["phase"])
+		if not lethal:
+			check("survivor completes original route with damage", units[target]["pos"].distance_to(goal) < 1.0 and units[target]["org"] == 99.0)
+
+func _check_two_pauses() -> void:
+	_to_plot()
+	_wipe()
+	var units: Dictionary = Game.state["units"]
+	var ppm := Sim.make_world(Game.state).ppm
+	var shooters := []
+	var targets := []
+	for i in 2:
+		var origin := Vector2(300, 300 + i * 500)
+		var sid := _unit("red", origin, 0)
+		var tid := _unit("blue", origin + Vector2.RIGHT * (20 + i * 4) * ppm, PI)
+		shooters.append(sid)
+		targets.append(tid)
+		units[sid]["role"] = "missile"
+		units[sid]["ms_long_range"] = 18.0
+		Game.set_orders(sid, {"steps": [], "fire": {"mode": "target", "target": tid}})
+		_order(tid, origin + Vector2.RIGHT * 14 * ppm)
+	var start: Vector2 = units[targets[0]]["pos"]
+	Game.resolve_turn()
+	for i in 2:
+		var paused := await _until(func() -> bool: return Game.state["phase"] == "missile", 12)
+		check("only the current shooter is offered", paused and Game.pending_shooters() == [shooters[i]])
+		if not paused:
+			return
+		if i == 0:
+			var rows: Array = Game.state["missile_report"].duplicate(true)
+			rows[0]["mor"] = 0
+			rows[0]["org"] = 1
+			Game.apply_missile(rows)
+	Game.abort_to_plot()
+	var restored: Dictionary = Game.state["units"]
+	check("rollback undoes earlier volley and movement", restored[shooters[0]]["ammo"] == 5.0 and restored[targets[0]]["org"] == 100.0 and restored[targets[0]]["pos"] == start)
+
+func _check_contact_pauses() -> void:
+	_to_plot()
+	_wipe()
+	var units: Dictionary = Game.state["units"]
+	var movers := []
+	var opponents := []
+	for i in 3:
+		var origin := Vector2(300, 300 + i * 350)
+		var mover := _unit("red", origin, 0)
+		movers.append(mover)
+		opponents.append(_unit("blue", origin + Vector2(150 if i < 2 else 250, 0), PI))
+		_order(mover, origin + Vector2(235, 0))
+	Game.resolve_turn()
+	var first := await _until(func() -> bool: return Game.state["phase"] == "melee", 12)
+	check("two simultaneous contacts pause before a later fight", first and Game.pending_melees().size() == 2)
+	if not first or Game.pending_melees().size() != 2:
+		return
+	var waiting: Vector2 = units[movers[2]]["pos"]
+	var fight: Dictionary = Game.pending_melees()[1]
+	var victim: int = fight["b"]
+	Game.select_melee(fight["ruling_id"])
+	Game.apply_melee({"skip": true, "b_kill": true})
+	check("one ruling leaves the board paused", Game.pending_melees().size() == 1 and not units.has(victim) and units[movers[2]]["pos"] == waiting)
+	_resolve_first({"skip": true})
+	var later := await _until(func() -> bool: return Game.state["phase"] == "melee", 12)
+	var pending := Game.pending_melees()
+	check("only the later fight pauses the resumed move", later and pending.size() == 1 and opponents[2] in [pending[0]["a"], pending[0]["b"]] and units[movers[2]]["pos"].x > waiting.x)
+	Game.abort_to_plot()
+	check("rollback restores the casualty and all starting positions", Game.state["units"].has(victim) and Game.state["units"][movers[2]]["pos"] == Vector2(300, 1000))
+
+func _check_pursuit_pause() -> void:
+	_to_plot()
+	_wipe()
+	var a := _unit("red", Vector2(300, 500), 0)
+	var b := _unit("blue", Vector2(460, 500), PI)
+	var c := _unit("red", Vector2(300, 900), 0)
+	Server._carry = {}
+	for uid: int in [a, c]:
+		var destination: Vector2 = Game.state["units"][uid]["pos"] + Vector2(200, 0)
+		Server._carry[uid] = {"steps": [{"p": destination, "back": false, "face": null}], "budget": 1.0}
+	var started := Server._begin_pursuit()
+	Server.commit()
+	var paused := await _until(func() -> bool: return Game.state["phase"] == "melee", 12)
+	var pos: Vector2 = Game.state["units"][c]["pos"]
+	check("new pursuit contact freezes other pursuers", started and paused and pos.x > 300 and pos.x < 500)
+	if not paused:
+		return
+	var e: Dictionary = Game.pending_melees()[0]
+	var kill := "a_kill" if e["a"] == b else "b_kill"
+	_resolve_first({"skip": true, kill: true})
+	var done := await _until(func() -> bool: return Game.state["phase"] == "plot", 15)
+	check("pursuit resumes without the destroyed opponent", done and not Game.state["units"].has(b) and absf(Game.state["units"][c]["pos"].x - 500) < 1)
+
+func _check_adjustments() -> void:
+	_to_plot()
+	_wipe()
+	Game.pause_action("automatic", 0, 1)
+	var start := Vector2(400, 500)
+	var a := _unit("red", start, 0)
+	var b := _unit("blue", Vector2(400, 1000), 0)
+	var ppm := Sim.make_world(Game.state).ppm
+	_order(a, start + Vector2(11 * ppm, 0))
+	Game.resolve_turn()
+	await tree.create_timer(1.0).timeout
+	Game.pause_action("pause")
+	check("GM pauses an active move", Game.state["phase"] == "paused")
+	if Game.state["phase"] != "paused":
+		return
+	var u: Dictionary = Game.state["units"][a]
+	var spent: float = (u["pos"].x - start.x) / ppm
+	check("pause restores the live point and remaining budget", spent > 1 and spent < 6 and absf(Game.state["budgets"][a] * 12 + spent - 12) < 0.1, str(spent))
+	Game.pause_action("alter", a)
+	Game.pause_action("alter", b)
+	check("GM edits both teams for free", Game.can_control(a) and Game.can_control(b) and Game.get_orders(a)["steps"].is_empty())
+	_order(a, start + Vector2(20 * ppm, 0))
+	Game.pause_action("resume")
+	await tree.create_timer(0.6).timeout
+	Game.pause_action("pause")
+	check("a second pause preserves previous spending", Game.state["phase"] == "paused" and Game.state["budgets"][a] * 12 < 12 - spent)
+	if Game.state["phase"] == "paused":
+		var frames: PackedFloat32Array = Server._move_ctx.by_id[a].frames
+		check("interrupted preview has no future frames", frames[frames.size() - 4] <= Server._move_ctx.t + 0.001)
+		Game.pause_action("alter", a)
+		_order(a, start + Vector2(20 * ppm, 0))
+		Game.pause_action("resume")
+	var ended := await _until(func() -> bool: return Game.state["phase"] == "plot", 15)
+	check("new route cannot restore spent movement", ended and absf((u["pos"].x - start.x) / ppm - 12) < 0.1, str(u["pos"]))
+	_to_plot()
+	_wipe()
+	a = _unit("red", start, 0)
+	b = _unit("blue", start + Vector2(150, 0), PI)
+	_order(a, start + Vector2(200, 0))
+	Game.resolve_turn()
+	await _until(func() -> bool: return Game.state["phase"] == "melee", 12)
+	_resolve_first({"skip": true})
+	check("ruling waits for GM resume", Game.state["phase"] == "paused")
+	Game.abort_to_plot()
+	_wipe()
+	a = _unit("red", start, 0)
+	b = _unit("blue", start + Vector2(220, 0), PI)
+	Game.state["units"][a]["role"] = "missile"
+	Game.set_orders(a, {"steps": [], "fire": {"mode": "target", "target": b}})
+	Game.resolve_turn()
+	await _until(func() -> bool: return Game.state["phase"] == "missile", 10)
+	Game.apply_missile(Game.state["missile_report"])
+	check("stationary volley pauses with movement still available", Game.state["phase"] == "paused" and Game.state["budgets"].has(b))
+	Game.pause_action("alter", b)
+	_order(b, start + Vector2(170, 0))
+	Game.pause_action("resume")
+	var complete := await _until(func() -> bool: return Game.state["phase"] == "plot", 10)
+	check("replacement after shooting moves without firing twice", complete and Game.state["units"][b]["pos"].x < start.x + 180 and Game.state["units"][a]["ammo"] == 4.0)

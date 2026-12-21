@@ -1,0 +1,108 @@
+extends RefCounted
+
+# Filter the authoritative state before computing a peer's revision delta.
+# The returned view shares nested data with state until the server snapshots it.
+const Defs = preload("res://scripts/defs.gd")
+const Sim = preload("res://scripts/sim.gd")
+
+
+# The blocks a side can see: its own and its allies', and any enemy block one
+# of its own or its allies can spot. With the map's spotting distance at 0 the
+# fog is off and all are shown.
+static func visible_units(state: Dictionary, team: String) -> Dictionary:
+	var base := float(state["map"].get("spot_mu", 0.0))
+	if base <= 0.0:
+		return state["units"]
+	var wd := Sim.make_world(state)
+	var mine: Array = []
+	var out := {}
+	for uid: int in state["units"]:
+		# Allied blocks are shown and spot together.
+		if Defs.allied(wd.allies, state["units"][uid]["team"], team):
+			out[uid] = state["units"][uid]
+			mine.append(uid)
+	if mine.is_empty():
+		return out
+	var ranges := {}
+	for m: int in mine:
+		ranges[m] = Sim.spot_range(wd, state["units"][m], base)
+	for uid: int in state["units"]:
+		if out.has(uid):
+			continue
+		for m: int in mine:
+			if Sim.can_see(wd, state["units"][m], state["units"][uid], float(ranges[m]), state["orders"]):
+				out[uid] = state["units"][uid]
+				break
+	return out
+
+
+static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictionary:
+	var s := state.duplicate(false)
+	# A player sees their own side's orders; a spectator none at all. The Game
+	# Master sees every order, because they plot for any side.
+	if r in Defs.TEAMS:
+		var visible := {}
+		for uid: int in state["orders"]:
+			if state["units"].has(uid) and state["units"][uid]["team"] == r:
+				visible[uid] = state["orders"][uid]
+		s["orders"] = visible
+	elif r != "gm":
+		s["orders"] = {}
+	# A player only sees their own side's formations, welds, and fog-filtered view.
+	if r in Defs.TEAMS:
+		var mine: Array = []
+		for g: Array in state["groups"]:
+			if not g.is_empty() and state["units"].has(g[0]) and state["units"][g[0]]["team"] == r:
+				mine.append(g)
+		s["groups"] = mine
+		var welds: Array = []
+		for w: Array in state["welds"]:
+			if not w.is_empty() and state["units"].has(w[0]) and state["units"][w[0]]["team"] == r:
+				welds.append(w)
+		s["welds"] = welds
+		var vis := visible_units(state, r)
+		s["units"] = vis
+		if state["phase"] == "paused":
+			for field in ["budgets", "editing"]:
+				s[field] = {}
+				for uid: int in state[field]:
+					if vis.has(uid) and vis[uid]["team"] == r:
+						s[field][uid] = state[field][uid]
+		if float(state["map"].get("spot_mu", 0.0)) > 0.0:
+			var engs: Array = state["engagements"]
+			var shown: Array = engs.filter(func(e: Dictionary) -> bool:
+				return vis.has(e.get("a")) and vis.has(e.get("b")))
+			s["engagements"] = shown
+			var cur := int(state["eng_index"])
+			s["eng_index"] = engs.slice(0, cur).filter(func(e: Dictionary) -> bool:
+				return vis.has(e["a"]) and vis.has(e["b"])).size()
+			s["missile_report"] = state["missile_report"].filter(func(row: Dictionary) -> bool:
+				return vis.has(row.get("s")) and vis.has(row.get("t")))
+			s["recovery"] = state["recovery"].filter(func(row: Dictionary) -> bool:
+				return vis.has(row.get("id")))
+			s["overruns"] = state["overruns"].filter(func(o: Dictionary) -> bool:
+				return vis.has(o.get("a")) and vis.has(o.get("b")))
+			var ask: Dictionary = state.get("ask", {})
+			if not ask.is_empty() and (not vis.has(ask.get("a")) or not vis.has(ask.get("b"))):
+				s["ask"] = {}
+			for key: String in ["touched", "routers", "forced", "fighters", "fled", "stopped"]:
+				var fd := {}
+				for uid: int in state[key]:
+					if vis.has(uid):
+						fd[uid] = state[key][uid]
+				s[key] = fd
+			var flog: Array = []
+			var lg: Array = state["log"]
+			for i in lg.size():
+				var meta: Dictionary = log_meta[i] if i < log_meta.size() else {}
+				if meta.is_empty():
+					flog.append(lg[i])
+					continue
+				if meta.has("team") and String(meta["team"]) == r:
+					flog.append(lg[i])
+					continue
+				var mu: Array = meta.get("units", [])
+				if not mu.is_empty() and mu.all(func(uid: int) -> bool: return vis.has(uid)):
+					flog.append(lg[i])
+			s["log"] = flog
+	return s

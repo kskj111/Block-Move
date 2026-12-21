@@ -1,0 +1,57 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+BlockMove dedicated server listening on port 24607.
+A Game Master password is set.
+Stop the server with Ctrl+C.
+GM joined as Game Master.
+NET state peer=1495402162 base=0 rev=1 raw=932 bytes=423 filter_us=11 sync_us=84
+NET bytes/s sent=1577.0 received=255.0
+NET bytes/s sent=648.0 received=128.0
+Alice joined as Red.
+NET state peer=1495402162 base=1 rev=2 raw=164 bytes=168 filter_us=12 sync_us=68
+NET state peer=1177861166 base=0 rev=1 raw=960 bytes=438 filter_us=24 sync_us=96
+NET bytes/s sent=2009.0 received=307.0
+NET state peer=1495402162 base=2 rev=3 raw=108 bytes=112 filter_us=11 sync_us=63
+NET state peer=1177861166 base=1 rev=2 raw=108 bytes=112 filter_us=20 sync_us=101
+NET state peer=1495402162 base=3 rev=4 raw=2396 bytes=801 filter_us=10 sync_us=199
+NET state peer=1177861166 base=2 rev=3 raw=2396 bytes=801 filter_us=16 sync_us=131
+NET state peer=1495402162 base=4 rev=5 raw=2396 bytes=801 filter_us=7 sync_us=137
+NET state peer=1177861166 base=3 rev=4 raw=2396 bytes=801 filter_us=21 sync_us=180
+NET state peer=1495402162 base=5 rev=6 raw=2400 bytes=822 filter_us=7 sync_us=254
+NET state peer=1177861166 base=4 rev=5 raw=2400 bytes=822 filter_us=20 sync_us=184
+NET state peer=1495402162 base=6 rev=7 raw=140 bytes=144 filter_us=9 sync_us=146
+NET state peer=1177861166 base=5 rev=6 raw=140 bytes=144 filter_us=12 sync_us=148
+NET state peer=1495402162 base=7 rev=8 raw=256 bytes=260 filter_us=16 sync_us=217
+Turn 1 resolved.
+NET timeline peer=1495402162 raw=1164 bytes=496
+NET timeline peer=1177861166 raw=1164 bytes=496
+NET state peer=1495402162 base=8 rev=9 raw=440 bytes=444 filter_us=11 sync_us=213
+NET state peer=1177861166 base=6 rev=7 raw=616 bytes=321 filter_us=16 sync_us=233
+NET bytes/s sent=8982.0 received=771.0
+NET state peer=1495402162 base=9 rev=10 raw=372 bytes=376 filter_us=11 sync_us=305
+NET state peer=1177861166 base=7 rev=8 raw=356 bytes=360 filter_us=25 sync_us=223
+NET state peer=1495402162 base=10 rev=11 raw=228 bytes=232 filter_us=11 sync_us=93
+NET state peer=1177861166 base=8 rev=9 raw=228 bytes=232 filter_us=23 sync_us=101
+Alice left.
+NET state peer=1495402162 base=11 rev=12 raw=216 bytes=220 filter_us=11 sync_us=92
+NET bytes/s sent=2314.0 received=254.0
+Alice joined as Red.
+NET state peer=1495402162 base=12 rev=13 raw=284 bytes=288 filter_us=11 sync_us=108
+NET state peer=1530613303 base=0 rev=1 raw=8092 bytes=1344 filter_us=33 sync_us=391
+NET bytes/s sent=4443.0 received=513.0
+NET state peer=1495402162 base=13 rev=14 raw=256 bytes=260 filter_us=10 sync_us=98
+NET state peer=1530613303 base=1 rev=2 raw=256 bytes=260 filter_us=43 sync_us=207
+Turn 1 resolved.
+NET timeline peer=1495402162 raw=680 bytes=433
+NET timeline peer=1530613303 raw=680 bytes=433
+NET state peer=1495402162 base=14 rev=15 raw=508 bytes=512 filter_us=13 sync_us=222
+NET state peer=1530613303 base=2 rev=3 raw=508 bytes=512 filter_us=20 sync_us=231
+NET bytes/s sent=2622.0 received=286.0
+Turn 2 begins.
+NET state peer=1495402162 base=15 rev=16 raw=696 bytes=363 filter_us=13 sync_us=214
+NET state peer=1530613303 base=3 rev=4 raw=696 bytes=363 filter_us=19 sync_us=191
+NET bytes/s sent=1384.0 received=110.0
+GM left.
+NET state peer=1530613303 base=4 rev=5 raw=316 bytes=320 filter_us=20 sync_us=98
+Alice left.
+NET bytes/s sent=544.0 received=56.0
