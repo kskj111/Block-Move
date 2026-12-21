@@ -354,8 +354,9 @@ func _init() -> void:
 	order(st, a, [], {"mode": "target", "target": b["id"]})
 	res = Sim.run(st)
 	rep = res["missile"]
-	check("defender's advantage adds to missile damage (8 + 3)", rep.size() == 1 and rep[0]["org"] == 11.0 and rep[0]["mor"] == 8.0, str(rep))
+	check("defender's terrain advantage adds only to organization damage (8 + 3)", rep.size() == 1 and rep[0]["org"] == 11.0 and rep[0]["mor"] == 5.0, str(rep))
 
+	_check_supply_chain()
 	print("Ammunition, fire at will and supply")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
@@ -1354,6 +1355,10 @@ func _init() -> void:
 		res["attempts"].has(br_key), str(res["attempts"]))
 	check("and its run of continuous movement is reported",
 		float(res["final"][a["id"]]["moved"]) > 0.0, str(res["final"][a["id"]]["moved"]))
+	var chase := Sim.run_pursuit(st, {a["id"]: {"steps": [step(Vector2(1100, 500))], "budget": 1.0}}, {})
+	check("pursuing wedges stop at an unruled enemy without requesting a ruling",
+		chase["attempts"].is_empty() and absf(chase["final"][a["id"]]["pos"].x - 600.0) < 2.0,
+		str(chase["final"]))
 	st["breakthroughs"] = {br_key: "stop"}
 	res = Sim.run(st)
 	# These are 6 x 4 blocks: the wedge is 6 MU long, so it halts when its
@@ -1488,3 +1493,28 @@ func _init() -> void:
 	print("")
 	print("%d checks, %d failed" % [checks, fails])
 	quit(1 if fails > 0 else 0)
+
+
+func _check_supply_chain() -> void:
+	for wagon_first in [false, true]:
+		var st := fresh()
+		var first := add(st, "red", Vector2.ZERO, 0.0)
+		var second := add(st, "red", Vector2.ZERO, 0.0)
+		var wagon := first if wagon_first else second
+		var carrier := second if wagon_first else first
+		wagon["pos"] = Vector2(700, 500)
+		wagon["role"] = "wagon"
+		wagon["surplus"] = 1.0
+		carrier["pos"] = Vector2(600, 500)
+		carrier["role"] = "missile"
+		carrier["ammo"] = 0.0
+		carrier["supply"] = true
+		carrier["surplus"] = 0.0
+		var gun := add(st, "red", Vector2(500, 500), 0.0)
+		gun["role"] = "missile"
+		gun["ammo"] = 0.0
+		var rows := Sim.run_supply(st)
+		check("a wagon tops up ammo and surplus for one point",
+			wagon["surplus"] == 0.0 and carrier["ammo"] == carrier["ammo_max"] and rows.size() == 2, str(rows))
+		check("a newly supplied carrier distributes immediately in either creation order",
+			gun["ammo"] == gun["ammo_max"] and carrier["surplus"] == carrier["surplus_max"] - 1.0, str(rows))

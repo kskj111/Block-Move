@@ -1,0 +1,44 @@
+--- 
+
++++ 
+
+@@ -553 +553 @@
+
+-	vb.add_child(_button("Abort resolution, back to plotting", func() -> void: Game.abort_to_plot()))
++	vb.add_child(_button("Rollback turn, back to plotting", func() -> void: Game.abort_to_plot()))
+@@ -630,0 +631,8 @@
+
++	var status := map_status
++	if not is_instance_valid(status):
++		return
++	if action in ["map", "markers", "read_map"]:
++		status.text = "Reading %s..." % path.get_file()
++		await get_tree().process_frame
++		if not is_instance_valid(status) or status != map_status:
++			return
+@@ -634,2 +641,0 @@
+
+-			map_status.text = "Reading %s..." % path.get_file()
+-			await get_tree().process_frame
+@@ -638,2 +643,0 @@
+
+-			map_status.text = "Reading %s..." % path.get_file()
+-			await get_tree().process_frame
+@@ -642,2 +645,0 @@
+
+-			map_status.text = "Reading %s..." % path.get_file()
+-			await get_tree().process_frame
+@@ -653,2 +655,2 @@
+
+-	if is_instance_valid(map_status):
+-		map_status.text = err
++	if is_instance_valid(status) and status == map_status:
++		status.text = err
+@@ -826,0 +829,2 @@
+
++			if int(st["eng_index"]) >= st["engagements"].size():
++				return "The Game Master is resolving melee."
+@@ -906 +910 @@
+
+-		btn_del.disabled = not has_unit
++		btn_del.disabled = not has_unit or st["phase"] in ["move", "breakthrough", "pursue"]

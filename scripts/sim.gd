@@ -54,6 +54,12 @@ class Mover:
 	var paid := {}
 	var broke := 0.0
 	var moved := 0.0
+	var moved_fwd := 0.0
+	var pre_pos := Vector2.ZERO
+	var pre_rot := 0.0
+	var pre_moved := 0.0
+	var pre_moved_fwd := 0.0
+	var pre_stam := 0.0
 	var height := 0.0
 	var rout := false
 	var rout_dir := Vector2.ZERO
@@ -90,6 +96,9 @@ class World:
 	# "through" or "stop". A wedge driving into a block with no ruling yet is
 	# noted in attempts so the Game Master can be asked about it.
 	var rulings := {}
+	# Pre-damage breakthrough MU costs shown to the Game Master, keyed "wedge:foe",
+	# so applying breakthrough damage before resuming never changes the cost.
+	var preset_costs := {}
 	var attempts := {}
 	# Set the moment a wedge meets a block nobody has ruled on yet, so the
 	# movement stops there and the Game Master can be asked.
@@ -97,6 +106,21 @@ class World:
 	# False while the movement is a follow-through rather than the ordered
 	# movement itself, where there is nobody to ask and nothing should stall.
 	var asks := true
+
+
+class MoveCtx:
+	extends RefCounted
+	var wd: World
+	var movers: Array = []
+	var by_id := {}
+	var orders := {}
+	var hits := {}
+	var shots: Array = []
+	var overlapped := {}
+	var clusters: Array = []
+	var found := {}
+	var t := 0.0
+	var tick := 0
 
 
 # A welded cluster on the move: the leading block carries the rest, so the
@@ -149,6 +173,56 @@ static func form_poly(pos: Vector2, rot: float, w: float, d: float, u: Dictionar
 static func point_in_unit(p: Vector2, pos: Vector2, rot: float, w: float, d: float) -> bool:
 	var r := p - pos
 	return absf(r.dot(fwd(rot))) <= d * 0.5 and absf(r.dot(side(rot))) <= w * 0.5
+
+
+static func point_in_shape(p: Vector2, pos: Vector2, rot: float, w: float, d: float, u: Dictionary) -> bool:
+	if is_wedge(u):
+		return Geometry2D.is_point_in_polygon(p, wedge_poly(pos, rot, w, d))
+	return point_in_unit(p, pos, rot, w, d)
+
+
+static func _shape_poly(pos: Vector2, rot: float, w: float, d: float, as_wedge: bool) -> PackedVector2Array:
+	return wedge_poly(pos, rot, w, d) if as_wedge else unit_poly(pos, rot, w, d)
+
+
+static func _poly_area(poly: PackedVector2Array) -> float:
+	var a := 0.0
+	var n := poly.size()
+	for i in n:
+		var p := poly[i]
+		var q := poly[(i + 1) % n]
+		a += p.x * q.y - q.x * p.y
+	return absf(a) * 0.5
+
+
+# True when two shapes (rectangle or wedge triangle) overlap beyond OVERLAP_EPS.
+static func _shapes_overlap(p1: Vector2, r1: float, w1: float, d1: float, w1_wedge: bool,
+		p2: Vector2, r2: float, w2: float, d2: float, w2_wedge: bool) -> bool:
+	if not obb_overlap(p1, r1, w1, d1, p2, r2, w2, d2):
+		return false
+	if not w1_wedge and not w2_wedge:
+		return true
+	var poly1 := _shape_poly(p1, r1, w1, d1, w1_wedge)
+	var poly2 := _shape_poly(p2, r2, w2, d2, w2_wedge)
+	for hit: PackedVector2Array in Geometry2D.intersect_polygons(poly1, poly2):
+		if _poly_area(hit) > maxf(OVERLAP_EPS * 20.0, 0.5):
+			return true
+	return false
+
+
+static func _shape_in_rect(r: Rect2, pos: Vector2, rot: float, w: float, d: float, as_wedge: bool) -> bool:
+	var poly := _shape_poly(pos, rot, w, d, as_wedge)
+	var expanded := r.grow(OVERLAP_EPS)
+	for p: Vector2 in poly:
+		if not expanded.has_point(p):
+			return false
+	return true
+
+
+static func _seg_hits_poly(a: Vector2, b: Vector2, poly: PackedVector2Array) -> bool:
+	if Geometry2D.is_point_in_polygon(a, poly) or Geometry2D.is_point_in_polygon(b, poly):
+		return true
+	return _crosses(poly, a, b)
 
 
 static func obb_overlap(p1: Vector2, r1: float, w1: float, d1: float, p2: Vector2, r2: float, w2: float, d2: float) -> bool:
@@ -279,17 +353,34 @@ static func defend_bonus(wd: World, from: Vector2, to: Vector2) -> float:
 	return bonus
 
 
-static func hits_impassable(wd: World, pos: Vector2, rot: float, w: float, d: float) -> bool:
+static func hits_impassable(wd: World, pos: Vector2, rot: float, w: float, d: float, as_wedge: bool = false) -> bool:
 	if wd.imp.is_empty():
 		return false
-	var f := fwd(rot) * d * 0.49
-	var s := side(rot) * w * 0.49
-	var pts: Array[Vector2] = [pos, pos + f, pos - f, pos + s, pos - s, pos + f + s, pos + f - s, pos - f + s, pos - f - s]
+	var shape := _shape_poly(pos, rot, w * 0.98, d * 0.98, as_wedge)
+	var sbb := Rect2(shape[0], Vector2.ZERO)
+	for p: Vector2 in shape:
+		sbb = sbb.expand(p)
+	var pts: Array[Vector2] = [pos]
+	for p: Vector2 in shape:
+		pts.append(p)
+	if not as_wedge:
+		var f := fwd(rot) * d * 0.49
+		var s := side(rot) * w * 0.49
+		pts.append_array([pos + f, pos - f, pos + s, pos - s])
 	for e: Dictionary in wd.imp:
 		var bb: Rect2 = e["bb"]
+		if not bb.intersects(sbb):
+			continue
 		var poly: PackedVector2Array = e["poly"]
 		for p in pts:
 			if bb.has_point(p) and Geometry2D.is_point_in_polygon(p, poly):
+				return true
+		for i in shape.size():
+			if _crosses(poly, shape[i], shape[(i + 1) % shape.size()]):
+				return true
+		# Catch tiny boulders wholly enclosed inside the block's footprint.
+		for vp: Vector2 in poly:
+			if sbb.has_point(vp) and Geometry2D.is_point_in_polygon(vp, shape):
 				return true
 	return false
 
@@ -439,9 +530,10 @@ static func breakthrough_cost(wedge: Dictionary, foe: Dictionary) -> float:
 # friends is let through them so the whole block can turn together.
 static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, rotating: bool = false) -> int:
 	wd.hit_other = null
-	if not wd.rect.has_point(pos) and wd.rect.has_point(m.pos):
+	var mw := is_wedge(m.u)
+	if not _shape_in_rect(wd.rect, pos, rot, m.w, m.d, mw) and _shape_in_rect(wd.rect, m.pos, m.rot, m.w, m.d, mw):
 		return HIT_TERRAIN
-	if hits_impassable(wd, pos, rot, m.w, m.d) and not hits_impassable(wd, m.pos, m.rot, m.w, m.d):
+	if hits_impassable(wd, pos, rot, m.w, m.d, mw) and not hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw):
 		return HIT_TERRAIN
 	var friend: Mover = null
 	for o: Mover in others:
@@ -455,7 +547,8 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 		# Cavalry rides through routed enemies instead of stopping against them.
 		if not _friends(wd, o, m) and _can_overrun(m) and Defs.is_routing(o.u):
 			continue
-		if not obb_overlap(pos, rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
+		var ow := is_wedge(o.u)
+		if not _shapes_overlap(pos, rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
 			continue
 		if _friends(wd, o, m) and _leeway(m, pos, rot, o, wd.ppm):
 			continue
@@ -465,7 +558,7 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 		# yet, a genuine drive into the block is noted and the whole movement
 		# stops there so the Game Master can be asked. A wedge that is running
 		# away is just a fleeing mass, so it is stopped like any other block.
-		if not _friends(wd, o, m) and is_wedge(m.u) and not m.rout and not Defs.is_routing(m.u):
+		if not _friends(wd, o, m) and mw and not m.rout and not Defs.is_routing(m.u):
 			var key := _break_key(m.id, o.id)
 			var ruling := String(wd.rulings.get(key, ""))
 			if ruling == "stop":
@@ -474,18 +567,21 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 			if ruling == "through":
 				if not m.paid.has(key):
 					m.paid[key] = true
-					var cost := breakthrough_cost(m.u, o.u)
+					var cost := float(wd.preset_costs.get(key, breakthrough_cost(m.u, o.u)))
 					if cost > 0.0:
 						m.budget = maxf(m.budget - cost / maxf(float(m.u["move"]), 0.001), 0.0)
 						m.broke += cost
 				continue
-			if _wedge_may_enter(m, pos, rot, o):
+			# Allow an already-overlapping wedge to pull out without stalling.
+			if _shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow) \
+					and _depth_into(m, pos, rot, o) < _depth_into(m, m.pos, m.rot, o) - SLACK_EPS:
+				continue
+			if _wedge_may_enter(m, pos, rot, o) and wd.asks:
 				wd.attempts[key] = {"a": m.id, "b": o.id}
-				if wd.asks:
-					wd.held_up = true
+				wd.held_up = true
 				continue
 		# Units that already overlap (placed that way by the GM) may separate.
-		if not _friends(wd, o, m) and not is_wedge(m.u) and obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
+		if not _friends(wd, o, m) and not mw and _shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
 			continue
 		if not _friends(wd, o, m):
 			wd.hit_other = o
@@ -508,6 +604,12 @@ static func _resolve(m: Mover, to_pos: Vector2, to_rot: float, wd: World, others
 		# pulling away is not pinned just because it is processed later.
 		if not o.acted and not o.acting:
 			_act(o, wd, others)
+			# If o halted m during its recursive step, stop immediately instead
+			# of moving m on after it was marked halted.
+			if m.halted or m.done:
+				wd.hit_kind = HIT_UNIT
+				wd.hit_other = o
+				return 0.0
 			kind = _hit(m, to_pos, to_rot, wd, others, rotating)
 	if kind == HIT_NONE:
 		wd.hit_kind = HIT_NONE
@@ -624,15 +726,19 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 		m.pos = np if frac >= 1.0 else m.pos + dir * moved
 		m.budget = maxf(m.budget - moved / (allow * mult), 0.0)
 		m.moved += moved / wd.ppm
+		if not back and not m.rout:
+			m.moved_fwd += moved / wd.ppm
 		m.stam += (moved / wd.ppm) * float(m.ti["stam"])
 		m.ti = terrain_info(wd, m.pos, m.u)
 		var h := float(m.ti["h"])
 		if h > m.height:
 			m.stam += float(m.ti["climb"])
 		m.height = h
-		# Grinding against a neighbour a hundredth of a pixel at a time keeps
+		# Grinding against a neighbour a tiny fraction of a pixel at a time keeps
 		# the movement phase running long after everyone has really stopped.
-		if moved > CREEP_EPS:
+		# Scale the threshold down for legitimately slow full-speed steps.
+		var eps := minf(CREEP_EPS, maxf(step * 0.5, 1e-4))
+		if moved > eps:
 			m.progressed = true
 		m.dirty = true
 	if wd.hit_kind == HIT_NONE:
@@ -816,8 +922,12 @@ static func shot_damage(u: Dictionary, band: int, armoured: bool) -> Vector2:
 
 # Extra reach (in MU) a block gets for the ground it stands on: two movement
 # units for every level of height, so a slope gives half of that per level.
+static func height_reach_at(h: float) -> float:
+	return h * 2.0
+
+
 static func height_reach(wd: World, u: Dictionary) -> float:
-	return height_at(wd, u["pos"]) * 2.0
+	return height_reach_at(height_at(wd, u["pos"]))
 
 
 # The reach a shooter loses firing up at a target on higher ground: two
@@ -835,11 +945,22 @@ static func _crosses(poly: PackedVector2Array, a: Vector2, b: Vector2) -> bool:
 	return false
 
 
-# True when a block has been given a fire order, so it is not keeping quiet.
-static func _is_firing(m: Mover, orders: Dictionary) -> bool:
-	var o: Dictionary = orders.get(m.id, {})
+# True when a block has been given a fire order and is able to fire, so it is
+# not keeping quiet inside hiding terrain.
+static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = false) -> bool:
+	if str(u.get("role", "melee")) != "missile":
+		return false
+	if routing or Defs.is_routing(u):
+		return false
+	if float(u.get("ammo", 0.0)) <= 0.0:
+		return false
+	var o: Dictionary = orders.get(int(u.get("id", -1)), {})
 	var fire: Dictionary = o.get("fire", {})
 	return str(fire.get("mode", "none")) != "none"
+
+
+static func _is_firing(m: Mover, orders: Dictionary) -> bool:
+	return _is_firing_dict(m.u, orders, m.rout)
 
 
 # How far a block can spot: the map's setting, adjusted by the terrain it
@@ -853,10 +974,14 @@ static func spot_range(wd: World, u: Dictionary, base: float) -> float:
 
 # Whether a block at "from" can see one at "to", over the range it can spot,
 # with any terrain that blocks sight getting in the way.
-static func can_see(wd: World, from: Dictionary, to: Dictionary, spot_mu: float) -> bool:
+static func can_see(wd: World, from: Dictionary, to: Dictionary, spot_mu: float, orders: Dictionary = {}) -> bool:
 	var a: Vector2 = from["pos"]
 	var b: Vector2 = to["pos"]
-	if a.distance_to(b) / wd.ppm > spot_mu:
+	# Negative vision on the target's terrain reduces how far away it can be spotted.
+	var hide_mod := 0.0
+	for tz: Dictionary in zones_at(wd, b):
+		hide_mod += minf(0.0, float(tz.get("vision", 0.0)))
+	if a.distance_to(b) / wd.ppm > maxf(spot_mu + hide_mod, 0.0):
 		return false
 	var ah := height_at(wd, a)
 	var bh := height_at(wd, b)
@@ -867,10 +992,20 @@ static func can_see(wd: World, from: Dictionary, to: Dictionary, spot_mu: float)
 		var level := Defs.zone_elevation(e["z"])
 		if ah > level or bh > level:
 			continue
-		if Geometry2D.is_point_in_polygon(a, poly) or Geometry2D.is_point_in_polygon(b, poly):
-			continue
-		if _crosses(poly, a, b):
-			return false
+		var a_in := Geometry2D.is_point_in_polygon(a, poly)
+		var b_in := Geometry2D.is_point_in_polygon(b, poly)
+		for mode: String in Defs.los_modes(e["z"]):
+			if mode == "always":
+				if not a_in and not b_in and _crosses(poly, a, b):
+					return false
+			elif mode == "hiding":
+				if a_in:
+					continue
+				if b_in:
+					if not _is_firing_dict(to, orders):
+						return false
+				elif _crosses(poly, a, b):
+					return false
 	return true
 
 
@@ -896,7 +1031,7 @@ static func _mode_blocks(mode: String, poly: PackedVector2Array, m: Mover, c: Mo
 
 # Returns the range band (0 short, 1 medium, 2 long) or -1 when m has no shot at c.
 static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dictionary = {}) -> int:
-	var reach := height_reach(wd, m.u)
+	var reach := height_reach_at(m.height)
 	var band := band_for(m.u, maxf(m.pos.distance_to(c.pos) / wd.ppm - reach + height_penalty(m, c), 0.0))
 	if band < 0:
 		return -1
@@ -910,7 +1045,9 @@ static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dict
 		# Height lets the shooter fire over a screen, or exposes the target above it.
 		if m.height > o.height or c.height > o.height:
 			continue
-		if seg_hits_box(m.pos, c.pos, o.pos, o.rot, o.w, o.d):
+		var blocked := _seg_hits_poly(m.pos, c.pos, wedge_poly(o.pos, o.rot, o.w, o.d)) if is_wedge(o.u) \
+			else seg_hits_box(m.pos, c.pos, o.pos, o.rot, o.w, o.d)
+		if blocked:
 			return -1
 	# Terrain marked as blocking does the same, again unless either end of the
 	# shot stands above it. An area can block in more than one way, and stops
@@ -926,6 +1063,22 @@ static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dict
 			if _mode_blocks(mode, poly, m, c, orders):
 				return -1
 	return band
+
+
+# A sampled shot is internal to movement, not a new save or wire format.
+class ShotHit:
+	var band: int
+	var advantage: float
+	var armoured: bool
+	var uphill: float
+	var reach: float
+
+	func _init(b: int, adj: float, armour: bool, up: float, extra_reach: float) -> void:
+		band = b
+		advantage = adj
+		armoured = armour
+		uphill = up
+		reach = extra_reach
 
 
 static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool) -> void:
@@ -970,20 +1123,22 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 			var bonus := defend_bonus(wd, m.pos, c.pos)
 			var armoured := armoured_against(m.pos, c)
 			var up := height_penalty(m, c)
+			var reach := height_reach_at(m.height)
 			if h.has(c.id):
-				var cur: Array = h[c.id]
-				var better := band < int(cur[0])
-				if band == int(cur[0]):
+				var cur: ShotHit = h[c.id]
+				var better := band < cur.band
+				if band == cur.band:
 					var now := shot_damage(m.u, band, armoured)
-					var was := shot_damage(m.u, int(cur[0]), cur[2])
+					var was := shot_damage(m.u, cur.band, cur.armoured)
 					better = now.x + now.y > was.x + was.y
 				if better:
-					cur[0] = band
-					cur[2] = armoured
-					cur[3] = up
-				cur[1] = maxf(float(cur[1]), bonus)
+					cur.band = band
+					cur.armoured = armoured
+					cur.uphill = up
+					cur.reach = reach
+				cur.advantage = maxf(cur.advantage, bonus)
 			else:
-				h[c.id] = [band, bonus, armoured, up]
+				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
 			if rec:
 				shots.append([t, m.id, c.id])
 
@@ -1008,16 +1163,28 @@ static func is_supplier(u: Dictionary) -> bool:
 static func run_supply(state: Dictionary) -> Array:
 	var units: Dictionary = state["units"]
 	var ids: Array = units.keys()
-	ids.sort()
 	var out: Array = []
 	if ids.size() < 2:
 		return out
+	# Resolve shortages in board order. Only co-located blocks tie on position.
+	ids.sort_custom(func(a: int, b: int) -> bool:
+		var pa: Vector2 = units[a]["pos"]
+		var pb: Vector2 = units[b]["pos"]
+		return a < b if pa == pb else pa < pb
+	)
 	var ppm := float(state["map"]["w"]) / maxf(float(state["map"]["width_mu"]), 0.001)
 	var allies: Array = state.get("allies", [])
-	for sid: int in ids:
+	# All wagons distribute first, including combined ammo and surplus
+	# refills at a single cost. Newly stocked carriers can then supply others.
+	var wagons: Array = []
+	var carriers: Array = []
+	for uid: int in ids:
+		if is_wagon(units[uid]):
+			wagons.append(uid)
+		elif is_supplier(units[uid]):
+			carriers.append(uid)
+	for sid: int in wagons + carriers:
 		var s: Dictionary = units[sid]
-		if not is_supplier(s):
-			continue
 		var radius := float(s.get("supply_radius", 0.0)) * ppm
 		if radius <= 0.0:
 			continue
@@ -1069,8 +1236,9 @@ static func merge_polys(polys: Array) -> PackedVector2Array:
 			for j in range(i + 1, pieces.size()):
 				var merged: Array = Geometry2D.merge_polygons(pieces[i], pieces[j])
 				var outers: Array = []
-				for m: PackedVector2Array in merged:
-					if m.size() >= 3 and _is_outer(merged, m):
+				for mi in merged.size():
+					var m: PackedVector2Array = merged[mi]
+					if m.size() >= 3 and Defs.is_outer_contour(merged, mi):
 						outers.append(m)
 				if outers.size() != 1:
 					continue
@@ -1083,15 +1251,6 @@ static func merge_polys(polys: Array) -> PackedVector2Array:
 	if pieces.size() != 1:
 		return PackedVector2Array()
 	return pieces[0]
-
-
-# True for the outside of a shape rather than a hole in it.
-static func _is_outer(parts: Array, p: PackedVector2Array) -> bool:
-	var depth := 0
-	for q: PackedVector2Array in parts:
-		if q != p and Geometry2D.is_point_in_polygon(p[0], q):
-			depth += 1
-	return depth % 2 == 0
 
 
 # ---------------------------------------------------------------- settling
@@ -1134,9 +1293,10 @@ static func _push_vector(a: Mover, b: Mover) -> Vector2:
 # pass the push down the line.
 static func _shift(m: Mover, delta: Vector2, wd: World, movers: Array, solid: bool = false) -> bool:
 	var np := m.pos + delta
-	if not wd.rect.has_point(np):
+	var mw := is_wedge(m.u)
+	if not _shape_in_rect(wd.rect, np, m.rot, m.w, m.d, mw) and _shape_in_rect(wd.rect, m.pos, m.rot, m.w, m.d, mw):
 		return false
-	if hits_impassable(wd, np, m.rot, m.w, m.d) and not hits_impassable(wd, m.pos, m.rot, m.w, m.d):
+	if hits_impassable(wd, np, m.rot, m.w, m.d, mw) and not hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw):
 		return false
 	for o: Mover in movers:
 		if o == m:
@@ -1145,8 +1305,9 @@ static func _shift(m: Mover, delta: Vector2, wd: World, movers: Array, solid: bo
 			if solid and _depth_into(m, np, m.rot, o) > _depth_into(m, m.pos, m.rot, o) + OVERLAP_EPS:
 				return false
 			continue
-		if obb_overlap(np, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d) \
-				and not obb_overlap(m.pos, m.rot, m.w, m.d, o.pos, o.rot, o.w, o.d):
+		var ow := is_wedge(o.u)
+		if _shapes_overlap(np, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow) \
+				and not _shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
 			return false
 	m.pos = np
 	return true
@@ -1225,8 +1386,8 @@ static func _settle(movers: Array, wd: World, before: Dictionary) -> bool:
 
 # ------------------------------------------------------------ turn resolve
 
-# The welded clusters among the movers. A block that is routing has left the
-# formation and runs on its own, so it is not part of its cluster any more.
+# The welded clusters among the movers. A block that is routing or holding
+# square is not carried with its cluster.
 static func make_clusters(movers: Array, welds: Array) -> Array:
 	var by_id := {}
 	for m: Mover in movers:
@@ -1235,7 +1396,7 @@ static func make_clusters(movers: Array, welds: Array) -> Array:
 	for w: Array in welds:
 		var ids: Array = []
 		for uid: int in w:
-			if by_id.has(uid) and not Defs.is_routing(by_id[uid].u):
+			if by_id.has(uid) and not Defs.is_routing(by_id[uid].u) and not is_square(by_id[uid].u):
 				ids.append(uid)
 		if ids.size() < 2:
 			continue
@@ -1251,11 +1412,37 @@ static func make_clusters(movers: Array, welds: Array) -> Array:
 	return out
 
 
-# Keeps every cluster rigid while it moves, and stops the whole cluster when
-# any of its blocks is stopped by an enemy or by the ground.
-static func hold_clusters(clusters: Array) -> void:
+static func _cluster_member_hit(m: Mover, want: Vector2, want_rot: float, wd: World, movers: Array, ids: Dictionary) -> int:
+	var mw := is_wedge(m.u)
+	if not _shape_in_rect(wd.rect, want, want_rot, m.w, m.d, mw) and _shape_in_rect(wd.rect, m.pre_pos, m.pre_rot, m.w, m.d, mw):
+		return HIT_TERRAIN
+	if hits_impassable(wd, want, want_rot, m.w, m.d, mw) and not hits_impassable(wd, m.pre_pos, m.pre_rot, m.w, m.d, mw):
+		return HIT_TERRAIN
+	for o: Mover in movers:
+		if o == m or ids.has(o.id):
+			continue
+		if not _friends(wd, o, m) and _can_overrun(m) and Defs.is_routing(o.u):
+			continue
+		var ow := is_wedge(o.u)
+		if not _shapes_overlap(want, want_rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
+			continue
+		if _friends(wd, o, m) and _leeway(m, want, want_rot, o, wd.ppm):
+			continue
+		if not _friends(wd, o, m) and not mw and _shapes_overlap(m.pre_pos, m.pre_rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
+			continue
+		wd.hit_other = o
+		return HIT_UNIT
+	return HIT_NONE
+
+
+# Keeps every cluster rigid while it moves, checks collisions/terrain/bounds
+# for dragged members, and stops the whole cluster together with no drift.
+static func hold_clusters(clusters: Array, wd: World = null, movers: Array = []) -> void:
 	for c: Cluster in clusters:
 		var a: Mover = c.anchor
+		var ids := {a.id: true}
+		for e: Dictionary in c.members:
+			ids[e["m"].id] = true
 		var any_halt := a.halted
 		var any_block := a.blocked
 		for e: Dictionary in c.members:
@@ -1263,107 +1450,224 @@ static func hold_clusters(clusters: Array) -> void:
 			any_halt = any_halt or m.halted
 			any_block = any_block or m.blocked
 		if any_halt or any_block:
+			a.pos = a.pre_pos
+			a.rot = a.pre_rot
+			a.moved = a.pre_moved
+			a.moved_fwd = a.pre_moved_fwd
+			a.stam = a.pre_stam
 			a.halted = any_halt
 			a.blocked = any_block
 			a.done = true
 			for e: Dictionary in c.members:
 				var m: Mover = e["m"]
+				m.pos = m.pre_pos
+				m.rot = m.pre_rot
+				m.moved = m.pre_moved
+				m.moved_fwd = m.pre_moved_fwd
+				m.stam = m.pre_stam
 				m.halted = any_halt
 				m.blocked = any_block
 				m.done = true
 			continue
 		var turn := angle_difference(c.anchor_rot, a.rot)
+		var wants: Array = []
+		var hit_kind := HIT_NONE
+		var hit_other: Mover = null
 		for e: Dictionary in c.members:
 			var m: Mover = e["m"]
 			var want: Vector2 = a.pos + (Vector2(e["pos"]) - c.anchor_pos).rotated(turn)
 			var want_rot := float(e["rot"]) + turn
-			if m.pos.distance_to(want) > 0.001 or absf(angle_difference(m.rot, want_rot)) > 0.0001:
+			wants.append([m, want, want_rot])
+			if wd != null and (m.pre_pos.distance_to(want) > 0.001 or absf(angle_difference(m.pre_rot, want_rot)) > 0.0001):
+				var hk := _cluster_member_hit(m, want, want_rot, wd, movers, ids)
+				if hk != HIT_NONE:
+					hit_kind = hk
+					hit_other = wd.hit_other
+					break
+		if hit_kind != HIT_NONE:
+			var is_enemy := hit_kind == HIT_UNIT and hit_other != null and not _friends(wd, hit_other, a)
+			a.pos = a.pre_pos
+			a.rot = a.pre_rot
+			a.moved = a.pre_moved
+			a.moved_fwd = a.pre_moved_fwd
+			a.stam = a.pre_stam
+			a.done = true
+			if is_enemy:
+				a.halted = true
+				if not (_can_overrun(hit_other) and Defs.is_routing(a.u)):
+					hit_other.halted = true
+			else:
+				a.blocked = true
+			for e: Dictionary in c.members:
+				var m: Mover = e["m"]
+				m.pos = m.pre_pos
+				m.rot = m.pre_rot
+				m.moved = m.pre_moved
+				m.moved_fwd = m.pre_moved_fwd
+				m.stam = m.pre_stam
+				m.done = true
+				if is_enemy:
+					m.halted = true
+				else:
+					m.blocked = true
+			continue
+		for item: Array in wants:
+			var m: Mover = item[0]
+			var want: Vector2 = item[1]
+			var want_rot: float = item[2]
+			var changed := m.pos.distance_to(want) > 0.001 or absf(angle_difference(m.rot, want_rot)) > 0.0001
+			if changed:
 				m.pos = want
 				m.rot = want_rot
 				m.dirty = true
+				if wd != null:
+					var net := want.distance_to(m.pre_pos) / wd.ppm
+					m.moved = m.pre_moved + net
+					if (want - m.pre_pos).dot(fwd(want_rot)) > 0.0 and not m.rout:
+						m.moved_fwd = m.pre_moved_fwd + net
+					m.stam = m.pre_stam + net * float(m.ti["stam"])
+			if wd != null:
+				m.ti = terrain_info(wd, m.pos, m.u)
+				var h := float(m.ti["h"])
+				if h > m.height:
+					m.stam += float(m.ti["climb"])
+				m.height = h
 
 
-static func run(state: Dictionary) -> Dictionary:
-	var wd := make_world(state)
-	var orders: Dictionary = state["orders"]
-	var movers: Array = []
-	var by_id := {}
+# Starts a turn movement simulation that can pause at breakthroughs and resume
+# from the exact timestamp without re-running from t = 0.
+static func start_move(state: Dictionary) -> MoveCtx:
+	var ctx := MoveCtx.new()
+	ctx.wd = make_world(state)
+	ctx.orders = state["orders"]
 	var ids: Array = state["units"].keys()
 	ids.sort()
 	for uid: int in ids:
 		var u: Dictionary = state["units"][uid]
 		var m: Mover
 		if Defs.is_routing(u):
-			# A block that has just broken where it stands is spent for this
-			# movement: it holds its ground rather than being run on from a spot
-			# it never reached. It still flees in the pursuit step.
 			if state.get("stopped", {}).has(uid):
-				m = make_mover(wd, u, [])
+				m = make_mover(ctx.wd, u, [])
 			else:
-				m = make_rout_mover(wd, state["units"], u)
+				m = make_rout_mover(ctx.wd, state["units"], u)
 		elif is_square(u):
-			# A square stands its ground: its orders are ignored.
-			m = make_mover(wd, u, [])
+			m = make_mover(ctx.wd, u, [])
 		else:
-			var o: Dictionary = orders.get(uid, {})
+			var o: Dictionary = ctx.orders.get(uid, {})
 			var steps: Array = o.get("steps", [])
-			m = make_mover(wd, u, steps)
-		movers.append(m)
-		by_id[uid] = m
+			m = make_mover(ctx.wd, u, steps)
+		ctx.movers.append(m)
+		ctx.by_id[uid] = m
+	ctx.overlapped = _overlapping_pairs(ctx.movers)
+	ctx.clusters = make_clusters(ctx.movers, state.get("welds", []))
+	_missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, 0.0, true)
+	return ctx
 
-	var hits := {}
-	var shots: Array = []
-	var mctx := {"by_id": by_id, "orders": orders, "hits": hits, "shots": shots}
-	var overlapped := _overlapping_pairs(movers)
-	var clusters := make_clusters(movers, state.get("welds", []))
-	var found := {}
-	_missile_tick(wd, movers, by_id, orders, hits, shots, 0.0, true)
-	var t := _move_all(wd, movers, found, mctx, clusters)
-	var leftover := _leftover(movers)
+
+# Advances a MoveCtx until a breakthrough requires a GM ruling or movement ends.
+static func step_move(ctx: MoveCtx) -> Dictionary:
+	ctx.wd.held_up = false
+	ctx.wd.attempts = {}
+	var mctx := {"by_id": ctx.by_id, "orders": ctx.orders, "hits": ctx.hits, "shots": ctx.shots}
+	var n := ctx.movers.size()
+	while ctx.t < MAX_TIME:
+		var active := false
+		for m: Mover in ctx.movers:
+			m.acted = false
+			m.progressed = false
+			m.pre_pos = m.pos
+			m.pre_rot = m.rot
+			m.pre_moved = m.moved
+			m.pre_moved_fwd = m.moved_fwd
+			m.pre_stam = m.stam
+			if not m.done and not m.halted:
+				active = true
+		if not active:
+			break
+		for i in n:
+			var m: Mover = ctx.movers[i if ctx.tick % 2 == 0 else n - 1 - i]
+			if not m.acted:
+				_act(m, ctx.wd, ctx.movers)
+		if not ctx.clusters.is_empty():
+			hold_clusters(ctx.clusters, ctx.wd, ctx.movers)
+		ctx.t += DT
+		ctx.tick += 1
+		var any := false
+		for m: Mover in ctx.movers:
+			if m.progressed:
+				any = true
+			if m.dirty and (ctx.tick % 2 == 0 or not m.progressed):
+				_record(m, ctx.t)
+		_note_pass_throughs(ctx.wd, ctx.movers, ctx.found)
+		if ctx.wd.held_up:
+			for m: Mover in ctx.movers:
+				if m.dirty:
+					_record(m, ctx.t)
+			var mid_col := _collect(ctx.movers)
+			return {"held": true, "frames": mid_col["frames"], "final": mid_col["final"],
+				"duration": ctx.t, "shots": ctx.shots, "missile": [],
+				"leftover": _leftover(ctx.movers), "overruns": ctx.found.values(),
+				"attempts": ctx.wd.attempts}
+		if not mctx.is_empty() and ctx.tick % 3 == 0:
+			_missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, ctx.tick % 15 == 0)
+		if not any:
+			break
+
+	var leftover := _leftover(ctx.movers)
 	# Blocks that cannot shoot on the move now take their shots from where they ended.
-	t = _finish(wd, movers, overlapped, t)
-	_missile_tick(wd, movers, by_id, orders, hits, shots, t, true)
+	ctx.t = _finish(ctx.wd, ctx.movers, ctx.overlapped, ctx.t)
+	_missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, true)
+	var collected := _collect(ctx.movers)
+	var report := _build_missile_report(ctx)
+	return {"held": false, "frames": collected["frames"], "final": collected["final"],
+		"duration": ctx.t, "shots": ctx.shots, "missile": report,
+		"leftover": leftover, "overruns": ctx.found.values(), "attempts": {}}
 
-	var collected := _collect(movers)
-	var frames: Dictionary = collected["frames"]
-	var final: Dictionary = collected["final"]
 
+static func _build_missile_report(ctx: MoveCtx) -> Array:
 	var report: Array = []
-	var sids: Array = hits.keys()
+	var sids: Array = ctx.hits.keys()
 	sids.sort()
 	for sid: int in sids:
-		var sm: Mover = by_id[sid]
-		var h: Dictionary = hits[sid]
-		var fire: Dictionary = orders[sid]["fire"]
-		var split := h.size() if fire["mode"] in ["area", "at_will"] else 1
+		if not ctx.by_id.has(sid):
+			continue
+		var sm: Mover = ctx.by_id[sid]
+		var h: Dictionary = ctx.hits[sid]
+		var fire: Dictionary = ctx.orders.get(sid, {}).get("fire", {"mode": "none"})
+		var split := h.size() if fire.get("mode", "none") in ["area", "at_will"] else 1
 		var tids: Array = h.keys()
 		tids.sort()
 		for tid: int in tids:
-			var b: String = Defs.BANDS[int(h[tid][0])]
-			var adv := float(h[tid][1])
-			var armoured: bool = h[tid][2]
-			var up := float(h[tid][3]) if h[tid].size() > 3 else 0.0
-			var dmg := shot_damage(sm.u, int(h[tid][0]), armoured)
-			# A block can be given extra damage, or less, against cavalry, per band.
+			if not ctx.by_id.has(tid):
+				continue
+			var hit: ShotHit = h[tid]
+			var b: String = Defs.BANDS[hit.band]
+			var adv := hit.advantage
+			var armoured := hit.armoured
+			var up := hit.uphill
+			var dmg := shot_damage(sm.u, hit.band, armoured)
 			var cav := Vector2.ZERO
-			if by_id[tid].u["branch"] == "cavalry":
+			if ctx.by_id[tid].u["branch"] == "cavalry":
 				cav = Vector2(float(sm.u.get("mc_%s_org" % b, 0.0)), float(sm.u.get("mc_%s_mor" % b, 0.0)))
+			# Terrain advantage applies to organization damage only, not morale.
 			report.append({
 				"s": sid,
 				"t": tid,
 				"band": b,
 				"org": maxf(0.0, dmg.x + adv + cav.x) / split,
-				"mor": maxf(0.0, dmg.y + adv + cav.y) / split,
+				"mor": maxf(0.0, dmg.y + cav.y) / split,
 				"split": split,
 				"adv": adv,
 				"cav": cav,
-				"reach": height_reach(wd, sm.u),
+				"reach": hit.reach,
 				"up": up,
 				"armoured": armoured,
 			})
+	return report
 
-	return {"frames": frames, "final": final, "duration": t, "shots": shots, "missile": report,
-		"leftover": leftover, "overruns": found.values(), "attempts": wd.attempts}
+
+static func run(state: Dictionary) -> Dictionary:
+	return step_move(start_move(state))
 
 
 # The movement that follows the fighting: blocks that broke this turn flee at
@@ -1423,7 +1727,7 @@ static func _collect(movers: Array) -> Dictionary:
 	for m: Mover in movers:
 		frames[m.id] = m.frames
 		final[m.id] = {"pos": m.pos, "rot": wrapf(m.rot, -PI, PI), "stam": m.stam, "halted": m.halted,
-			"moved": m.moved, "broke": m.broke,
+			"moved": m.moved, "moved_fwd": m.moved_fwd, "broke": m.broke,
 			"stopped": m.halted or m.blocked or m.stopped_by != null}
 	return {"frames": frames, "final": final}
 
@@ -1460,7 +1764,7 @@ static func _note_pass_throughs(wd: World, movers: Array, found: Dictionary) -> 
 		var by := ""
 		if _can_overrun(m):
 			by = "cavalry"
-		elif is_wedge(m.u):
+		elif is_wedge(m.u) and not m.rout and not Defs.is_routing(m.u):
 			by = "wedge"
 		else:
 			continue
@@ -1501,6 +1805,11 @@ static func _move_all(wd: World, movers: Array, found: Dictionary, mctx: Diction
 		for m: Mover in movers:
 			m.acted = false
 			m.progressed = false
+			m.pre_pos = m.pos
+			m.pre_rot = m.rot
+			m.pre_moved = m.moved
+			m.pre_moved_fwd = m.moved_fwd
+			m.pre_stam = m.stam
 			if not m.done and not m.halted:
 				active = true
 		if not active:
@@ -1511,7 +1820,7 @@ static func _move_all(wd: World, movers: Array, found: Dictionary, mctx: Diction
 				_act(m, wd, movers)
 		# Welded clusters are one body: they hold their shape, and stop together.
 		if not clusters.is_empty():
-			hold_clusters(clusters)
+			hold_clusters(clusters, wd, movers)
 		t += DT
 		tick += 1
 		var any := false

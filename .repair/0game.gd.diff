@@ -1,0 +1,106 @@
+--- 
+
++++ 
+
+@@ -49,0 +50,2 @@
+
++var _order_serial := 0
++var _pending_order_edits := {}
+@@ -131,0 +134 @@
+
++	_pending_order_edits.clear()
+@@ -150 +152,0 @@
+
+-	_stop_joining()
+@@ -196,0 +199,12 @@
+
++func s_order_batch(serial: int, accepted: Dictionary) -> void:
++	if not _pending_order_edits.has(serial):
++		return
++	_pending_order_edits.erase(serial)
++	if state["phase"] == "plot":
++		for uid: int in accepted:
++			if state["units"].has(uid):
++				state["orders"][uid] = accepted[uid]
++	touch()
++
++
++@rpc("authority", "call_remote", "reliable")
+@@ -269,0 +284 @@
+
++	_stop_joining()
+@@ -275,0 +291,2 @@
+
++	if st["phase"] != "plot" or st["turn"] != state["turn"]:
++		_pending_order_edits.clear()
+@@ -317,0 +335,18 @@
+
++
++
++# Only the changed fields travel. Pending ones are overlaid on the last
++# authoritative state so the preview stays put and later edits compose.
++func edit_orders(edits: Dictionary) -> void:
++	if edits.is_empty():
++		return
++	if _solo:
++		Server.edit_orders(1, edits, 0)
++	elif role != "":
++		_order_serial += 1
++		_pending_order_edits[_order_serial] = edits.duplicate(true)
++		var err := Server.rpc_id(1, "c_edit_orders", edits, _order_serial)
++		if err != OK:
++			_pending_order_edits.erase(_order_serial)
++			notice.emit("Could not send the order changes.")
++		else:
++			touch()
+@@ -557,2 +592,7 @@
+
+-	if role != "gm":
+-		return
++	if role != "gm" or state["phase"] != "melee":
++		return
++	var idx: int = state["eng_index"]
++	if idx >= state["engagements"].size():
++		return
++	d = d.duplicate(false)
++	d["ruling_id"] = state["engagements"][idx]["ruling_id"]
+@@ -576,2 +616,4 @@
+
+-	if role != "gm":
+-		return
++	if role != "gm" or state["phase"] != "breakthrough" or state["ask"].is_empty():
++		return
++	d = d.duplicate(false)
++	d["ruling_id"] = state["ask"]["ruling_id"]
+@@ -599,4 +641,10 @@
+
+-	var all: Dictionary = state["orders"]
+-	if all.has(uid):
+-		return all[uid]
+-	return {"steps": [], "fire": {"mode": "none"}}
++	var current: Dictionary = state["orders"].get(uid, {"steps": [], "fire": {"mode": "none"}})
++	var copied := false
++	if state["phase"] == "plot" and state["units"].has(uid):
++		for edits: Dictionary in _pending_order_edits.values():
++			if edits.has(uid):
++				if not copied:
++					current = current.duplicate(false)
++					copied = true
++				current.merge(edits[uid], true)
++	return current
+@@ -801 +849,3 @@
+
+-	var f := FileAccess.open(path, FileAccess.WRITE)
++	var target := ProjectSettings.globalize_path(path)
++	var temp := "%s.tmp.%d.%d" % [target, OS.get_process_id(), Time.get_ticks_usec()]
++	var f := FileAccess.open(temp, FileAccess.WRITE)
+@@ -804 +854,2 @@
+
+-	f.store_var({"magic": "BlockMove", "version": 1, "state": state, "map_bytes": map_bytes, "map_ext": map_ext})
++	var written := f.store_var({"magic": "BlockMove", "version": 1, "state": state, "map_bytes": map_bytes, "map_ext": map_ext})
++	f.flush()
+@@ -807 +858,2 @@
+
+-	if err != OK:
++	if not written or err != OK or DirAccess.rename_absolute(temp, target) != OK:
++		DirAccess.remove_absolute(temp)

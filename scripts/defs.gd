@@ -1,5 +1,6 @@
 extends RefCounted
 
+const FILE_WINDOW := 16 * 48000
 const PORT := 24555
 
 const TEAMS: Array[String] = ["red", "blue", "purple", "green"]
@@ -85,8 +86,95 @@ static func fresh_locks(on: bool = false) -> Dictionary:
 static func allied(allies: Array, a: String, b: String) -> bool:
 	if a == b:
 		return true
-	for pair: Array in allies:
-		if pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
+	for pair in allies:
+		if pair is Array and pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
+			return true
+	return false
+
+
+# Consistent display formatting for floats across UI and logs: integers drop
+# ".0", halves and tenths show one decimal, finer values show up to two.
+static func fmt_num(v: float) -> String:
+	if absf(v - roundf(v)) < 0.005:
+		return str(int(roundf(v)))
+	if absf(v * 10.0 - roundf(v * 10.0)) < 0.05:
+		return "%.1f" % v
+	return "%.2f" % v
+
+
+# True when v is an int or float and neither NaN nor INF.
+static func num_valid(v: Variant) -> bool:
+	return (v is float or v is int) and is_finite(float(v))
+
+
+# Decodes PNG, JPG, WebP or BMP bytes into img regardless of the extension.
+static func decode_image_bytes(img: Image, bytes: PackedByteArray, ext: String) -> bool:
+	var order: Array = ["png", "jpg", "webp", "bmp"]
+	var first := "jpg" if ext.to_lower() == "jpeg" else ext.to_lower()
+	if first in order:
+		order.erase(first)
+		order.push_front(first)
+	for e: String in order:
+		var err := ERR_FILE_UNRECOGNIZED
+		match e:
+			"png": err = img.load_png_from_buffer(bytes)
+			"jpg": err = img.load_jpg_from_buffer(bytes)
+			"webp": err = img.load_webp_from_buffer(bytes)
+			"bmp": err = img.load_bmp_from_buffer(bytes)
+		if err == OK and not img.is_empty():
+			return true
+	return false
+
+
+# A point strictly inside a polygon, used for hole-vs-outer testing even when
+# a hole touches its enclosing outline at a shared vertex.
+static func _interior_point(poly: PackedVector2Array) -> Vector2:
+	var tris := Geometry2D.triangulate_polygon(poly)
+	if tris.size() >= 3:
+		return (poly[tris[0]] + poly[tris[1]] + poly[tris[2]]) / 3.0
+	var c := Vector2.ZERO
+	for p: Vector2 in poly:
+		c += p
+	return c / maxf(float(poly.size()), 1.0)
+
+
+# True for an outer contour rather than a hole enclosed by another polygon in
+# parts (even depth = outer; odd depth = hole).
+static func is_outer_contour(parts: Array, idx: int) -> bool:
+	var p: PackedVector2Array = parts[idx]
+	if p.size() < 3:
+		return false
+	var sample := _interior_point(p)
+	var depth := 0
+	for j in parts.size():
+		if j == idx:
+			continue
+		var q: PackedVector2Array = parts[j]
+		if q.size() >= 3 and Geometry2D.is_point_in_polygon(sample, q):
+			depth += 1
+	return depth % 2 == 0
+
+
+# True when two rings have identical vertices up to cyclic shift or reversal.
+static func polys_same_ring(a: PackedVector2Array, b: PackedVector2Array) -> bool:
+	var n := a.size()
+	if n != b.size():
+		return false
+	if n == 0:
+		return true
+	for start in n:
+		if not a[0].is_equal_approx(b[start]):
+			continue
+		var fwd_ok := true
+		var rev_ok := true
+		for k in range(1, n):
+			if fwd_ok and not a[k].is_equal_approx(b[(start + k) % n]):
+				fwd_ok = false
+			if rev_ok and not a[k].is_equal_approx(b[(start - k + n) % n]):
+				rev_ok = false
+			if not fwd_ok and not rev_ok:
+				break
+		if fwd_ok or rev_ok:
 			return true
 	return false
 
@@ -95,8 +183,8 @@ static func allied(allies: Array, a: String, b: String) -> bool:
 # nobody is allied with anybody.
 static func allies_text(allies: Array) -> String:
 	var names: Array = []
-	for pair: Array in allies:
-		if pair.size() == 2 and pair[0] in TEAM_NAMES and pair[1] in TEAM_NAMES:
+	for pair in allies:
+		if pair is Array and pair.size() == 2 and pair[0] in TEAM_NAMES and pair[1] in TEAM_NAMES:
 			names.append("%s + %s" % [TEAM_NAMES[pair[0]], TEAM_NAMES[pair[1]]])
 	return ", ".join(names)
 
@@ -349,7 +437,7 @@ static func unit_fields() -> Array:
 			["square", "Square: cannot move, and fights and is struck on every side as a front"],
 			["wedge", "Wedge: drives into the block in front, up to its back"]]},
 		{"t": "pair", "k": "w", "k2": "d", "label": "Width / depth (MU)", "min": 0.2},
-		{"t": "num", "k": "initiative", "label": "Initiative (the quicker block in a fight settles it first)", "step": 1.0, "min": -999},
+		{"t": "num", "k": "initiative", "label": "Initiative (suggested fight order)", "step": 1.0, "min": -999},
 		{"t": "header", "label": "Condition (current / max)"},
 		{"t": "pair", "k": "org", "k2": "org_max", "label": "Organization", "step": 1.0},
 		{"t": "pair", "k": "morale", "k2": "morale_max", "label": "Morale", "step": 1.0},

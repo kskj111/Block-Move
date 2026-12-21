@@ -1,0 +1,282 @@
+--- 
+
++++ 
+
+@@ -58,0 +59,2 @@
+
++var _ruling_serial := 0
++var _before_resolve := {}
+@@ -60,0 +63,5 @@
+
++
++
++func _next_ruling_id() -> int:
++	_ruling_serial += 1
++	return _ruling_serial
+@@ -125,0 +133 @@
+
++	_before_resolve = {}
+@@ -236,0 +245,5 @@
+
++
++
++@rpc("any_peer", "call_remote", "reliable")
++func c_edit_orders(edits: Dictionary, serial: int) -> void:
++	edit_orders(multiplayer.get_remote_sender_id(), edits, serial)
+@@ -474 +487,2 @@
+
+-			s["engagements"] = state["engagements"].filter(func(e: Dictionary) -> bool:
++			var engs: Array = state["engagements"]
++			var shown: Array = engs.filter(func(e: Dictionary) -> bool:
+@@ -475,0 +490,4 @@
+
++			s["engagements"] = shown
++			var cur := int(state["eng_index"])
++			var at := shown.find(engs[cur]) if cur < engs.size() else -1
++			s["eng_index"] = at if at >= 0 else shown.size()
+@@ -502,4 +520,2 @@
+
+-				for uid: int in mu:
+-					if vis.has(uid):
+-						flog.append(lg[i])
+-						break
++				if not mu.is_empty() and mu.all(func(uid: int) -> bool: return vis.has(uid)):
++					flog.append(lg[i])
+@@ -687 +703,3 @@
+
+-			if steps.size() >= 40 or not (s is Dictionary) or not (s.get("p") is Vector2):
++			if steps.size() >= 40:
++				break
++			if not (s is Dictionary) or not (s.get("p") is Vector2) or not s["p"].is_finite():
+@@ -693 +711 @@
+
+-				"face": float(face) if (face is float or face is int) else null,
++				"face": float(face) if Defs.num_valid(face) else null,
+@@ -700 +718 @@
+
+-		elif rf.get("mode") == "area" and rf.get("rect") is Rect2:
++		elif rf.get("mode") == "area" and rf.get("rect") is Rect2 and rf["rect"].is_finite():
+@@ -706,0 +725,8 @@
+
++func _can_edit_order(from_id: int, uid: int) -> bool:
++	if not peers.has(from_id) or state["phase"] != "plot" or not state["units"].has(uid):
++		return false
++	var u: Dictionary = state["units"][uid]
++	var r: String = peers[from_id]["role"]
++	return not Defs.is_routing(u) and (r == "gm" or (r in Defs.TEAMS and r == u["team"] and not state["locked"][r]))
++
++
+@@ -708,8 +734 @@
+
+-	if not peers.has(from_id):
+-		return
+-	if state["phase"] != "plot" or not state["units"].has(uid):
+-		return
+-	if Defs.is_routing(state["units"][uid]):
+-		return
+-	var r: String = peers[from_id]["role"]
+-	if r == "gm":
++	if _can_edit_order(from_id, uid):
+@@ -718,7 +737,27 @@
+
+-		return
+-	if not (r in Defs.TEAMS):
+-		return
+-	if state["units"][uid]["team"] != r or state["locked"][r]:
+-		return
+-	state["orders"][uid] = _clean_orders(o)
+-	_echo(from_id)
++
++
++func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
++	if not peers.has(from_id):
++		return
++	var accepted := {}
++	for uid in edits:
++		if not (uid is int) or not _can_edit_order(from_id, uid) or not (edits[uid] is Dictionary):
++			continue
++		var change: Dictionary = edits[uid]
++		var merged := get_orders(uid).duplicate(false)
++		if change.has("steps") and change["steps"] is Array:
++			merged["steps"] = change["steps"]
++		if change.has("fire") and change["fire"] is Dictionary:
++			merged["fire"] = change["fire"]
++		var clean := _clean_orders(merged)
++		state["orders"][uid] = clean
++		accepted[uid] = clean
++	if local:
++		_echo(from_id)
++		return
++	# Fog visibility may change with a fire order. Keep the filtered view in
++	# sync in that mode, but still send only one snapshot for the whole batch.
++	var role: String = peers[from_id]["role"]
++	if role in Defs.TEAMS and float(state["map"].get("spot_mu", 0.0)) > 0.0:
++		_echo(from_id)
++	Game.rpc_id(from_id, "s_order_batch", serial, accepted)
+@@ -985,0 +1025,2 @@
+
++	_before_resolve = {"state": state.duplicate(true), "log_meta": _log_meta.duplicate(true),
++		"map_bytes": map_bytes, "map_ext": map_ext}
+@@ -1041,0 +1083 @@
+
++		ask["ruling_id"] = _next_ruling_id()
+@@ -1111 +1153 @@
+
+-	if ask.is_empty():
++	if ask.is_empty() or d.get("ruling_id") != ask["ruling_id"]:
+@@ -1161,2 +1203 @@
+
+-		# If ruled against, back the wedge out of the tick that stepped in.
+-		if not through and units.has(a) and _move_ctx.by_id.has(a):
++		if units.has(a) and _move_ctx.by_id.has(a):
+@@ -1164,8 +1205,15 @@
+
+-			ma.pos = ma.pre_pos
+-			ma.rot = ma.pre_rot
+-			ma.halted = true
+-			ma.done = true
+-			if units.has(b) and _move_ctx.by_id.has(b):
+-				var mb: Sim.Mover = _move_ctx.by_id[b]
+-				mb.halted = true
+-				mb.done = true
++			if through and not Defs.is_routing(units[a]) and not ma.paid.has(key):
++				# Charge the quoted cost even if the opposing block was
++				# annihilated or routed and the next step cannot hit it.
++				var cost := float(ask["cost"])
++				ma.paid[key] = true
++				ma.budget = maxf(ma.budget - cost / maxf(float(ma.u["move"]), 0.001), 0.0)
++				ma.broke += cost
++			elif not through:
++				# The block stops where it was shown, not one tick earlier.
++				ma.halted = true
++				ma.done = true
++				if units.has(b) and _move_ctx.by_id.has(b):
++					var mb: Sim.Mover = _move_ctx.by_id[b]
++					mb.halted = true
++					mb.done = true
+@@ -1412,0 +1461 @@
+
++		e["ruling_id"] = _next_ruling_id()
+@@ -1527,0 +1577,2 @@
+
++		if d.get("ruling_id") != e["ruling_id"]:
++			return
+@@ -1556 +1607,2 @@
+
+-				if units.has(e["a"]) and units.has(e["b"]):
++				var both_present := units.has(e["a"]) and units.has(e["b"])
++				if both_present:
+@@ -1560 +1612 @@
+
+-				if e["mutual"] and units.has(e["b"]) and units.has(e["a"]):
++				if e["mutual"] and both_present:
+@@ -1582 +1634,7 @@
+
+-	idx += 1
++	_seek_melee(idx + 1)
++	commit()
++
++
++func _seek_melee(idx: int) -> void:
++	var engs: Array = state["engagements"]
++	var units: Dictionary = state["units"]
+@@ -1588 +1645,0 @@
+
+-	commit()
+@@ -1591,0 +1649 @@
+
++	_before_resolve = {}
+@@ -1651 +1709,2 @@
+
+-# Emergency exit for the GM: drop whatever is being resolved and go back to plotting.
++# Cancel playback and undo all results of the unresolved turn, leaving the
++# plot intact and unlocked so the players can correct and resubmit it.
+@@ -1660,16 +1718,0 @@
+
+-	state["phase"] = "plot"
+-	state["locked"] = Defs.fresh_locks()
+-	state["engagements"] = []
+-	state["missile_report"] = []
+-	state["recovery"] = []
+-	state["touched"] = {}
+-	state["routers"] = {}
+-	state["forced"] = {}
+-	state["fighters"] = {}
+-	state["round"] = 1
+-	state["overruns"] = []
+-	state["fought"] = {}
+-	state["fled"] = {}
+-	state["stopped"] = {}
+-	state["breakthroughs"] = {}
+-	state["ask"] = {}
+@@ -1677,0 +1721 @@
+
++	_move_from = {}
+@@ -1679,2 +1723,35 @@
+
+-	_log("The Game Master returned the game to plotting.")
+-	commit()
++	var map_changed := false
++	if not _before_resolve.is_empty():
++		var restored: Dictionary = _before_resolve["state"]
++		# Keep the in-process solo dictionary and unit records stable.
++		var units: Dictionary = state["units"]
++		var saved_units: Dictionary = restored["units"]
++		for uid: int in units.keys():
++			if not saved_units.has(uid):
++				units.erase(uid)
++		for uid: int in saved_units:
++			if units.has(uid):
++				units[uid].assign(saved_units[uid])
++			else:
++				units[uid] = saved_units[uid]
++		restored["units"] = units
++		state.assign(restored)
++		_log_meta = _before_resolve["log_meta"]
++		map_changed = map_bytes != _before_resolve["map_bytes"] or map_ext != _before_resolve["map_ext"]
++		map_bytes = _before_resolve["map_bytes"]
++		map_ext = _before_resolve["map_ext"]
++		_before_resolve = {}
++	else:
++		# Development checks can enter individual phases without resolving.
++		state["phase"] = "plot"
++		state["eng_index"] = 0
++		state["round"] = 1
++		for key in ["engagements", "missile_report", "recovery", "overruns"]:
++			state[key] = []
++		for key in ["touched", "routers", "forced", "fighters", "fought", "fled", "stopped", "breakthroughs", "ask"]:
++			state[key] = {}
++	state["locked"] = Defs.fresh_locks()
++	_log("The Game Master rolled back the turn and returned to plotting.")
++	commit()
++	if map_changed:
++		_broadcast_map()
+@@ -1900,0 +1978,2 @@
+
++	if state["phase"] in ["move", "breakthrough", "pursue"]:
++		return
+@@ -1901,0 +1981,6 @@
+
++	if state["phase"] == "melee":
++		_seek_melee(int(state["eng_index"]))
++	elif state["phase"] == "missile" and state["missile_report"].is_empty():
++		_begin_melee()
++	elif state["phase"] == "recover" and state["recovery"].is_empty():
++		_next_turn()
+@@ -1965,0 +2051,15 @@
+
++
++
++# Adds a hand-drawn terrain area and selects it for the GM who drew it.
++func add_zone(from_id: int, type: String, poly: PackedVector2Array) -> int:
++	if not _is_gm(from_id) or not (type in Defs.ZONE_TYPES) or poly.size() < 3:
++		return -1
++	for point in poly:
++		if not point.is_finite():
++			return -1
++	var id: int = state["next_id"]
++	state["next_id"] = id + 1
++	state["zones"].append(Defs.new_zone(id, type, poly))
++	commit()
++	_notify_zone_added(from_id, id)
++	return id

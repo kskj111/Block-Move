@@ -93,7 +93,7 @@ func _spin(f: Dictionary) -> SpinBox:
 	if f["t"] == "int":
 		sb.step = 1.0
 	else:
-		sb.step = 0.1
+		sb.step = 0.01
 		sb.custom_arrow_step = f.get("step", 0.5)
 	sb.allow_greater = not f.has("max")
 	sb.custom_minimum_size.x = 84
@@ -138,7 +138,7 @@ func set_data(d: Dictionary) -> void:
 				sb.set_value_no_signal(float(d[k]))
 		elif c is CheckBox:
 			var cb: CheckBox = c
-			cb.set_pressed_no_signal(d[k])
+			cb.set_pressed_no_signal(bool(d[k]))
 		elif c is OptionButton:
 			var ob: OptionButton = c
 			for i in ob.item_count:

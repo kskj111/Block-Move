@@ -19,7 +19,7 @@ const TAB_MODES: Array[String] = ["orders", "units", "terrain", "none"]
 
 const HELP_ORDERS := """Orders
  - Click one of your blocks to select it.
- - Several blocks: drag a box over them, or Ctrl-click to add or remove one. Select all picks your whole side.
+ - Several blocks: drag a box over them, or Shift-click or Ctrl-click to add or remove one. Select all picks your whole side.
  - Ctrl+G groups the selected blocks into a formation, and breaks up one they already form. A grouped block is ordered with the rest of its formation: they keep their shape and the whole group stops short together.
  - Ctrl+L welds the selected blocks into one body. They must all be touching; from then on, drag any one of them and the whole cluster moves and turns as one, keeping its shape.
  - Drag from a block, or from its last ghost, to plot a move. The block turns to face the way it travels. A selected group moves together and keeps its shape, stopping short if any block cannot make the full distance.
@@ -45,6 +45,7 @@ var lbl_players: Label
 var btn_lock: Button
 var lock_btns := {}
 var btn_resolve: Button
+var btn_save_scenario: Button
 var lbl_server: Label
 var banner: Label
 
@@ -58,6 +59,7 @@ var btn_weld: Button
 var fire_box: VBoxContainer
 var form_row: HBoxContainer
 var formation_pick: OptionButton
+var cb_auto_resolve: CheckBox
 
 var unit_form: Form
 var unit_preview: UnitPreview
@@ -81,6 +83,8 @@ var map_status: Label
 var log_box: RichTextLabel
 var melee: MeleePopup
 var missile: MissilePopup
+var shooting_bar: PanelContainer
+var review_selected: Button
 var recovery: RecoveryPopup
 var breakthrough: BreakthroughPopup
 var dlg: FileDialog
@@ -115,6 +119,7 @@ func _ready() -> void:
 	Game.session_started.connect(_on_session_started)
 	Game.session_ended.connect(_on_session_ended)
 	Game.state_changed.connect(_refresh)
+	Game.transfer_changed.connect(_refresh_transfer)
 	Game.peers_changed.connect(_refresh)
 	Game.map_changed.connect(_refresh)
 	Game.notice.connect(_on_notice)
@@ -152,7 +157,9 @@ func _on_session_ended(reason: String) -> void:
 	if hud != null:
 		hud.queue_free()
 		hud = null
-	board.select(-1)
+	map_status = null
+	cb_auto_resolve = null
+	board.reset_session()
 	lobby.visible = true
 	lobby.set_status(reason)
 
@@ -322,6 +329,22 @@ func _build_hud() -> void:
 	# Combat pop-ups, centred over the map area
 	melee = MeleePopup.new()
 	missile = MissilePopup.new()
+	shooting_bar = PanelContainer.new()
+	shooting_bar.anchor_left = 0.5
+	shooting_bar.anchor_right = 0.5
+	shooting_bar.offset_left = -PANEL_W * 0.5
+	shooting_bar.offset_right = -PANEL_W * 0.5
+	shooting_bar.offset_top = 84
+	shooting_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	shooting_bar.add_theme_stylebox_override("panel", UiTheme.popup_box())
+	hud.add_child(shooting_bar)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 10)
+	shooting_bar.add_child(actions)
+	actions.add_child(_button("Resolve all shooting", func() -> void: missile.review(Game.pending_shooters())))
+	review_selected = _button("Resolve selected", func() -> void: missile.review(board.selected_shooters))
+	actions.add_child(review_selected)
+	missile.visibility_changed.connect(_refresh_shooting)
 	recovery = RecoveryPopup.new()
 	breakthrough = BreakthroughPopup.new()
 	for p: Control in [melee, missile, recovery, breakthrough]:
@@ -364,7 +387,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	info.fit_content = true
 	info.custom_minimum_size.y = 120
 	vb.add_child(info)
-	var row := HBoxContainer.new()
+	var row := HFlowContainer.new()
 	vb.add_child(row)
 	btn_undo = _button("Undo step", func() -> void: board.undo_step())
 	btn_clear = _button("Clear move", func() -> void: board.clear_orders())
@@ -403,26 +426,27 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	formation_pick.item_selected.connect(func(i: int) -> void: board.set_formation(formation_pick.get_item_metadata(i)))
 	form_row.add_child(formation_pick)
 	if gm:
-		var cb := CheckBox.new()
-		cb.text = "Resolve as soon as every side in play has locked"
-		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		cb.button_pressed = bool(Game.state.get("auto_resolve", true))
-		cb.toggled.connect(func(on: bool) -> void: Game.gm_set_auto_resolve(on))
-		vb.add_child(cb)
+		cb_auto_resolve = CheckBox.new()
+		cb_auto_resolve.text = "Resolve as soon as every side in play has locked"
+		cb_auto_resolve.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb_auto_resolve.button_pressed = bool(Game.state.get("auto_resolve", true))
+		cb_auto_resolve.toggled.connect(func(on: bool) -> void: Game.gm_set_auto_resolve(on))
+		vb.add_child(cb_auto_resolve)
 	vb.add_child(HSeparator.new())
 	vb.add_child(_wrapped(HELP_ORDERS))
 
 
 func _build_units(vb: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
+	var row := HFlowContainer.new()
 	vb.add_child(row)
-	row.add_child(_button("Add Red", func() -> void: _add_unit("red")))
-	row.add_child(_button("Add Blue", func() -> void: _add_unit("blue")))
-	btn_dup = _button("Duplicate", func() -> void: board.select(Game.duplicate_unit(board.sel_unit)))
+	for t: String in Defs.TEAMS:
+		var team := t
+		row.add_child(_button("Add %s" % Defs.TEAM_NAMES[team], func() -> void: _add_unit(team)))
+	btn_dup = _button("Duplicate", func() -> void: Game.duplicate_unit(board.sel_unit))
 	btn_del = _button("Delete", func() -> void: Game.delete_unit(board.sel_unit))
 	row.add_child(btn_dup)
 	row.add_child(btn_del)
-	unit_hint = _wrapped("Click a block to edit it. Drag to move it, right-drag to turn it (Ctrl snaps to 15 degrees). A welded cluster is one block: it moves and turns whole.")
+	unit_hint = _wrapped("Shift-click to add or remove blocks, or drag a selection box. Drag any selected block to move them together. Right-drag to rotate (Ctrl snaps to 15 degrees). Click one block to edit it.")
 	vb.add_child(unit_hint)
 	var centre := CenterContainer.new()
 	vb.add_child(centre)
@@ -440,7 +464,7 @@ func _build_units(vb: VBoxContainer) -> void:
 
 
 func _build_terrain(vb: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
+	var row := HFlowContainer.new()
 	vb.add_child(row)
 	var group := ButtonGroup.new()
 	for entry: Array in [["select", "Select"], ["rect", "Rectangle"], ["free", "Freehand"], ["erase_rect", "Erase box"], ["erase_free", "Erase freehand"]]:
@@ -543,10 +567,11 @@ func _build_map(vb: VBoxContainer) -> void:
 			vb.add_child(cb)
 			ally_boxes.append([a, b, cb])
 	vb.add_child(HSeparator.new())
-	vb.add_child(_button("Save scenario...", func() -> void: _open_dialog("save")))
+	btn_save_scenario = _button("Save scenario...", func() -> void: _open_dialog("save"))
+	vb.add_child(btn_save_scenario)
 	vb.add_child(_button("Load scenario...", func() -> void: _open_dialog("load")))
 	vb.add_child(_button("Place demo units", func() -> void: Game.load_demo()))
-	vb.add_child(_button("Abort resolution, back to plotting", func() -> void: Game.abort_to_plot()))
+	vb.add_child(_button("Rollback turn, back to plotting", func() -> void: Game.abort_to_plot()))
 	map_status = _wrapped("", false)
 	map_status.add_theme_color_override("font_color", Color(1.0, 0.7, 0.4))
 	vb.add_child(map_status)
@@ -607,6 +632,10 @@ func _open_dialog(action: String) -> void:
 			dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 			dlg.title = "Choose a terrain marker image"
 			dlg.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp,*.bmp;Images"])
+		"read_map":
+			dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+			dlg.title = "Choose a Block Move map to read terrain from"
+			dlg.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp,*.bmp;Images"])
 		"save":
 			dlg.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 			dlg.title = "Save scenario"
@@ -619,19 +648,22 @@ func _open_dialog(action: String) -> void:
 
 
 func _on_file(path: String) -> void:
+	var action := _dlg_action
+	var status := map_status
+	if not is_instance_valid(status):
+		return
+	if action in ["map", "markers", "read_map", "load"]:
+		status.text = "Reading %s..." % path.get_file()
+		await get_tree().process_frame
+		if not is_instance_valid(status) or status != map_status:
+			return
 	var err := ""
-	match _dlg_action:
+	match action:
 		"map":
-			map_status.text = "Reading %s..." % path.get_file()
-			await get_tree().process_frame
 			err = Game.load_map_image(path)
 		"markers":
-			map_status.text = "Reading %s..." % path.get_file()
-			await get_tree().process_frame
 			err = Game.load_terrain_markers(path)
 		"read_map":
-			map_status.text = "Reading %s..." % path.get_file()
-			await get_tree().process_frame
 			err = Game.load_terrain_from_map(path)
 		"save":
 			if path.get_extension().to_lower() != "bmsave":
@@ -641,15 +673,16 @@ func _on_file(path: String) -> void:
 				err = "Saved to %s" % path
 		"load":
 			err = Game.load_scenario(path)
-	map_status.text = err
+			if err == "":
+				err = "Sending %s to the server..." % path.get_file()
+	if is_instance_valid(status) and status == map_status:
+		status.text = err
 
 
 # --------------------------------------------------------------- refresh
 
 static func _num(v: float) -> String:
-	if absf(v - roundf(v)) < 0.005:
-		return str(int(roundf(v)))
-	return "%.1f" % v
+	return Defs.fmt_num(v)
 
 
 func _unit_text(uid: int) -> String:
@@ -666,7 +699,7 @@ func _unit_text(uid: int) -> String:
 			t += "[color=#ff8866]Ammo 0 / %s[/color] (out of ammo: it cannot shoot until it is resupplied)\n" % _num(u.get("ammo_max", 0.0))
 		else:
 			t += "[color=#e8cf6a]Ammo %s / %s[/color] (1 is spent on any turn it fires)\n" % [_num(ammo), _num(u.get("ammo_max", 0.0))]
-	t += "[color=#e6c35c]Initiative %s[/color] (a fight settles at the quicker block's initiative)\n" % _num(u.get("initiative", 0.0))
+	t += "[color=#e6c35c]Initiative %s[/color] (the quicker block sets the suggested order)\n" % _num(u.get("initiative", 0.0))
 	var cas := int(u.get("casualties", 0))
 	var mag := maxi(int(u.get("magnitude", 3)), 1)
 	var cas_col := "#ff6666" if cas >= mag - 1 else "#c8b070"
@@ -776,7 +809,15 @@ func _group_text() -> String:
 	return t
 
 
+func _refresh_transfer() -> void:
+	if is_instance_valid(hud) and is_instance_valid(banner):
+		banner.text = _banner_text()
+
+
 func _banner_text() -> String:
+	var status := Game.transfer_status()
+	if not status.is_empty():
+		return status
 	var st: Dictionary = Game.state
 	var h := board.hint()
 	if h != "":
@@ -785,12 +826,22 @@ func _banner_text() -> String:
 	match st["phase"]:
 		"plot":
 			if Game.is_gm():
-				var all := true
-				for t: String in Defs.TEAMS:
+				var played := {}
+				for p: Dictionary in Game.peer_list:
+					var pr: String = p["role"]
+					if pr in Defs.TEAMS:
+						played[pr] = true
+				if played.is_empty():
+					for uid_k: int in st["units"]:
+						var ut: String = st["units"][uid_k]["team"]
+						if ut in Defs.TEAMS:
+							played[ut] = true
+				var all := not played.is_empty()
+				for t: String in played:
 					if not locked[t]:
 						all = false
 				if all:
-					return "Every side is locked in. Press Resolve turn."
+					return "Every side in play is locked in. Press Resolve turn."
 				return ""
 			if Game.role in Defs.TEAMS:
 				if locked[Game.role]:
@@ -804,12 +855,29 @@ func _banner_text() -> String:
 		"breakthrough":
 			return "Review the breakthrough." if Game.is_gm() else "The Game Master is ruling on a breakthrough."
 		"missile":
-			return "Review the missile fire." if Game.is_gm() else "The Game Master is resolving missile fire."
+			if not Game.is_gm():
+				return "The Game Master is resolving missile fire."
+			var n := Game.pending_shooters().size()
+			var count_text := "1 unit needs to shoot" if n == 1 else "%d units need to shoot" % n
+			return count_text + "   |   Click, Shift-click or drag over gold units."
 		"melee":
-			return "Resolving %s %d of %d" % ["pursuit melee" if int(st["round"]) > 1 else "melee", int(st["eng_index"]) + 1, st["engagements"].size()]
+			var count := Game.pending_melees().size()
+			if Game.is_gm():
+				return "%d pending. Click a red fight." % count
+			return "The Game Master is resolving melee."
 		"recover":
 			return "Review recovery." if Game.is_gm() else "The Game Master is resolving recovery."
 	return ""
+
+
+func _refresh_shooting() -> void:
+	if not is_instance_valid(shooting_bar) or not is_instance_valid(board):
+		return
+	board.reviewing_shots = missile.visible
+	shooting_bar.visible = Game.is_gm() and Game.state.get("phase") == "missile" and not missile.visible
+	var count := board.selected_shooters.size()
+	review_selected.disabled = count == 0
+	review_selected.text = "Resolve selected (%d)" % count
 
 
 func _refresh() -> void:
@@ -842,6 +910,9 @@ func _refresh() -> void:
 		lb.text = "Unlock %s" % Defs.TEAM_NAMES[t] if locked[t] else "Lock %s" % Defs.TEAM_NAMES[t]
 		lb.disabled = not plotting
 	btn_resolve.disabled = not plotting
+	if gm and is_instance_valid(btn_save_scenario):
+		btn_save_scenario.disabled = not plotting
+		btn_save_scenario.tooltip_text = "" if plotting else "Finish or roll back the turn before saving."
 	banner.text = _banner_text()
 
 	var uid := board.sel_unit
@@ -870,17 +941,22 @@ func _refresh() -> void:
 	form_row.visible = not grp.is_empty()
 	formation_pick.disabled = grp.is_empty()
 	if not grp.is_empty():
-		var want: String = str(st["units"][grp[0]].get("formation", "line"))
+		var ref_uid: int = board.sel_unit if board.sel_unit in grp else grp[0]
+		var want: String = str(st["units"][ref_uid].get("formation", "line"))
 		for i in formation_pick.item_count:
 			if formation_pick.get_item_metadata(i) == want:
 				formation_pick.select(i)
 				break
+	if cb_auto_resolve != null:
+		var want_auto := bool(st.get("auto_resolve", true))
+		if cb_auto_resolve.button_pressed != want_auto:
+			cb_auto_resolve.set_pressed_no_signal(want_auto)
 
 	if gm:
 		unit_scroll.visible = has_unit
 		unit_preview.visible = has_unit
 		btn_dup.disabled = not has_unit
-		btn_del.disabled = not has_unit
+		btn_del.disabled = not has_unit or st["phase"] in ["move", "breakthrough", "pursue"]
 		if has_unit:
 			unit_form.set_data(st["units"][uid])
 			unit_preview.set_unit(st["units"][uid])
@@ -916,5 +992,6 @@ func _refresh() -> void:
 
 	melee.refresh()
 	missile.refresh()
+	_refresh_shooting()
 	recovery.refresh()
 	breakthrough.refresh()

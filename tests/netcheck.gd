@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Defs = preload("res://scripts/defs.gd")
+
 # Development aid: checks the client/server link with real processes.
 #   server:  Godot_console.exe --headless --path E:\Block-Move -- --server --port=24567 --gm-password=secret --quit-after=120
 #   gm:      Godot_console.exe --headless --path E:\Block-Move -- --join=127.0.0.1 --port=24567 --name=GM --side=gm --gm-password=secret --netcheck=gm
@@ -20,7 +22,9 @@ func run(p_main: Node, args: Dictionary) -> void:
 	main = p_main
 	tree = main.get_tree()
 	port = int(args.get("port", "24567"))
-	if args.get("netcheck") == "gm":
+	if args.get("netcheck") == "scenario":
+		_scenario.call_deferred()
+	elif args.get("netcheck") == "gm":
 		_gm.call_deferred()
 	else:
 		_client.call_deferred()
@@ -63,7 +67,7 @@ func _gm() -> void:
 	# The map goes up to the server, which sends it back to everyone.
 	var img := Image.create(640, 480, false, Image.FORMAT_RGB8)
 	img.fill(Color(0.3, 0.5, 0.3))
-	var path := OS.get_user_data_dir().path_join("netcheck_map.png")
+	var path := (OS.get_environment("BLOCKMOVE_TEST_DIR") if OS.has_environment("BLOCKMOVE_TEST_DIR") else OS.get_user_data_dir()).path_join("netcheck_map.png")
 	img.save_png(path)
 	var err: String = Game.load_map_image(path)
 	check("gm: map sent to the server", err.begins_with("Sending"), err)
@@ -76,9 +80,11 @@ func _gm() -> void:
 
 	# Scenarios: the GM saves their own copy, and loading one sends it to the
 	# server for everyone.
-	var scen := OS.get_user_data_dir().path_join("netcheck.bmsave")
+	var scen := (OS.get_environment("BLOCKMOVE_TEST_DIR") if OS.has_environment("BLOCKMOVE_TEST_DIR") else OS.get_user_data_dir()).path_join("netcheck.bmsave")
 	var save_err: String = Game.save_scenario(scen)
 	check("gm: scenario saved on this PC", save_err == "" and FileAccess.file_exists(scen), save_err)
+	var again: String = Game.save_scenario(scen)
+	check("gm: saving again replaces the existing scenario", again == "", again)
 	var first_blue: int = _team_ids("blue")[0]
 	Game.delete_unit(first_blue)
 	var gone: bool = await _until(func() -> bool: return not Game.state["units"].has(first_blue), 10.0)
@@ -193,6 +199,53 @@ func _gm() -> void:
 	Game.abort_to_plot()
 	await _until(func() -> bool: return Game.state["phase"] == "plot", 10.0)
 
+	# Arrange two isolated face-to-face pairs and resolve the second first.
+	Game.set_orders(red[0], {"steps": [], "fire": {"mode": "none"}})
+	var poses := []
+	for i in [0, 1]:
+		var a: Dictionary = Game.state["units"][red[i]]
+		var b: Dictionary = Game.state["units"][blue[i]]
+		var origin := Vector2(300, 60 + i * 350)
+		var spacing := (float(a["d"]) + float(b["d"])) * 0.5 * ppm
+		poses.append({"id": red[i], "pos": origin, "rot": 0.0})
+		poses.append({"id": blue[i], "pos": origin + Vector2.RIGHT * spacing, "rot": PI})
+	Game.gm_place_units(poses)
+	Game.resolve_turn()
+	var ready := await _until(func() -> bool: return Game.pending_melees().size() >= 2, 12.0)
+	check("gm: fights wait for a selection", ready and Game.selected_melee().is_empty(), Game.state["phase"])
+	if ready:
+		var fights := Game.pending_melees()
+		var chosen: int = fights[1]["ruling_id"]
+		Game.select_melee(chosen)
+		var opened := await _until(func() -> bool: return Game.selected_melee().get("ruling_id") == chosen, 5.0)
+		check("gm: server opened the requested fight", opened)
+		Game.apply_melee({"skip": true})
+		var closed := await _until(func() -> bool: return Game.selected_melee().is_empty(), 5.0)
+		var remaining := Game.pending_melees()
+		check("gm: other fights remain pending", closed and remaining.size() == fights.size() - 1 and remaining[0]["ruling_id"] == fights[0]["ruling_id"])
+	Game.abort_to_plot()
+
+	await _until(func() -> bool: return Game.state["phase"] == "plot", 10.0)
+	# Two shooters exchange fire. Resolve the report in two network batches.
+	for uid: int in [red[1], blue[1]]:
+		Game.gm_set_unit_field(uid, "role", "missile")
+		Game.gm_set_unit_field(uid, "ammo", 5.0)
+	Game.gm_place_units([{"id": red[1], "pos": Vector2(300, 360), "rot": 0.0},
+		{"id": blue[1], "pos": Vector2(300 + 10 * ppm, 360), "rot": PI}])
+	Game.set_orders(red[1], {"steps": [], "fire": {"mode": "target", "target": blue[1]}})
+	Game.set_orders(blue[1], {"steps": [], "fire": {"mode": "target", "target": red[1]}})
+	Game.resolve_turn()
+	var volley := await _until(func() -> bool: return Game.pending_shooters().size() == 2, 12.0)
+	check("gm: two shooters await review", volley, Game.state["phase"])
+	if volley:
+		Game.apply_missile([Game.state["missile_report"][0]])
+		var partial := await _until(func() -> bool: return Game.pending_shooters().size() == 1, 5.0)
+		check("gm: server keeps the second shooter pending", partial)
+		Game.apply_missile(Game.state["missile_report"])
+		var finished := await _until(func() -> bool: return Game.state["phase"] != "missile", 5.0)
+		check("gm: confirming the last shooter advances the turn", finished)
+	Game.abort_to_plot()
+
 	# Stay up a little while so the player's refusal checks still see a GM.
 	await _wait(15.0)
 	print("NETCHECK GM %d failed" % fails)
@@ -212,9 +265,16 @@ func _client() -> void:
 	check("client: can control red but not blue", Game.can_control(red[0]) and not Game.can_control(blue[0]), "")
 
 	var start: Vector2 = Game.state["units"][red[0]]["pos"]
-	Game.set_orders(red[0], {"steps": [{"p": start + Vector2(30, 0), "back": false, "face": null}], "fire": {"mode": "none"}})
-	var echoed: bool = await _until(func() -> bool: return Game.state["orders"].has(red[0]) and Game.state["orders"][red[0]]["steps"].size() == 1, 10.0)
-	check("client: own order confirmed by the server", echoed, str(Game.state["orders"]))
+	var leg := {"p": start + Vector2(30, 0), "back": false, "face": null}
+	Game.edit_orders({red[0]: {"steps": [leg]}, red[1]: {"steps": [leg]}})
+	Game.edit_orders({red[0]: {"fire": {"mode": "at_will"}}})
+	check("client: route and fire previews compose before the echo",
+		Game.get_orders(red[0])["steps"].size() == 1 and Game.get_orders(red[0])["fire"]["mode"] == "at_will")
+	var echoed: bool = await _until(func() -> bool:
+		var orders: Dictionary = Game.state["orders"]
+		return orders.has(red[0]) and orders.has(red[1]) and orders[red[0]]["steps"].size() == 1 \
+			and orders[red[1]]["steps"].size() == 1 and orders[red[0]]["fire"]["mode"] == "at_will", 10.0)
+	check("client: both routes and the newer fire order confirmed by the server", echoed, str(Game.state["orders"]))
 
 	# A player trying to order an enemy block around must be ignored.
 	Server.rpc_id(1, "c_set_orders", blue[1], {"steps": [{"p": Vector2(10, 10), "back": false, "face": null}], "fire": {"mode": "none"}})
@@ -272,3 +332,61 @@ func _client() -> void:
 
 	print("NETCHECK CLIENT %d failed" % fails)
 	tree.quit(1 if fails > 0 else 0)
+
+# Run both clients with --netcheck=scenario and BLOCKMOVE_TEST_DIR set.
+func _scenario() -> void:
+	var ready := await _until(func() -> bool: return Game.peer_list.size() >= 2, 15.0)
+	check("both peers connected", ready)
+	if not ready:
+		tree.quit(1)
+		return
+	var dir := OS.get_environment("BLOCKMOVE_TEST_DIR")
+	var progress: Array = []
+	if Game.is_gm():
+		Game.notice.connect(func(message: String) -> void:
+			if message.contains("received by server"):
+				progress.append(message))
+		var path := dir.path_join("large.bmsave")
+		var st := Defs.new_state()
+		st["turn"] = 74
+		st["map"]["w"] = 4096.0
+		st["map"]["h"] = 3072.0
+		st["map"]["has_image"] = true
+		var pixels := PackedByteArray()
+		pixels.resize(4096 * 3072 * 3)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 12
+		for i in range(0, pixels.size(), 4):
+			pixels.encode_u32(i, rng.randi())
+		var img := Image.create_from_data(4096, 3072, false, Image.FORMAT_RGB8, pixels)
+		for i in 450:
+			st["units"][i+1] = Defs.new_unit(i+1, "red", Vector2(40 + i%30 * 60, 40 + i/30 * 60))
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		file.store_var({"magic":"BlockMove", "version":1, "state":st, "map_bytes":img.save_png_to_buffer(), "map_ext":"png"})
+		print("Scenario bytes ", file.get_length())
+		file.close()
+		main._dlg_action = "load"
+		await main._on_file(path)
+		check("upload has a visible status", main.map_status.text.begins_with("Sending"), main.map_status.text)
+		# Delay receipt of acknowledgements to mimic a higher-latency link.
+		tree.multiplayer_poll = false
+		var deadline := Time.get_ticks_msec() + 100000
+		while not Game._uploading.is_empty() and Time.get_ticks_msec() < deadline:
+			await _wait(0.035)
+			main.multiplayer.poll()
+		tree.multiplayer_poll = true
+		check("server acknowledged each window", progress.size() >= 2, str(progress.size()))
+		check("GM sees confirmation", main.map_status.text == "Scenario loaded.", main.map_status.text)
+	var loaded := await _until(func() -> bool: return Game.state["turn"] == 74 and Game.map_texture != null, 115.0)
+	check("large scenario loaded", loaded and Game.state["units"].size() == 450, str([Game.state["turn"], Game.map_bytes.size(), Game.role]))
+	if loaded:
+		var center: Vector2 = main.board.cam.position
+		main.board.fit_view()
+		check("camera fitted new dimensions", center.is_equal_approx(main.board.cam.position), str(center))
+		if Game.is_gm():
+			Game.gm_set_unit_field(1, "name", "Imported")
+		var edited := await _until(func() -> bool: return Game.state["units"][1]["name"] == "Imported", 10.0)
+		check("edits after import reach both clients", edited)
+		await _wait(1.0)
+	print("SCENARIO %d failed" % fails)
+	tree.quit(1 if fails else 0)

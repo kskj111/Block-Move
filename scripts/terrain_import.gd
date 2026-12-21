@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Defs = preload("res://scripts/defs.gd")
+
 # Reads a colour-coded marker image and turns it into terrain zones. The
 # marker is painted on a plain background, one colour per kind of terrain,
 # and is scaled to the map, so it lines up with the map image underneath.
@@ -8,8 +10,8 @@ extends RefCounted
 #   yellow  impassable      green  rough
 #   blue    slope           red    horrible
 #   white   height          magenta height
-# White, pale and near-black pixels are ignored, so a washed-out edge or a
-# black outline does not become terrain; transparent pixels are unpainted.
+# Pale washed-out greys and near-black pixels are ignored, so a black outline
+# does not become terrain; transparent pixels are unpainted.
 
 # One entry per marker colour, in the order the masks are built.
 const MARKERS: Array = [
@@ -56,7 +58,7 @@ static func marker_index(r: int, g: int, b: int) -> int:
 	if h < 0.0:
 		h += 360.0
 	var best := -1
-	var best_off := 361.0
+	var best_off := 45.0
 	for i in MARKERS.size():
 		var off := absf(h - float(MARKERS[i]["hue"]))
 		if off > 180.0:
@@ -65,17 +67,6 @@ static func marker_index(r: int, g: int, b: int) -> int:
 			best_off = off
 			best = i
 	return best
-
-
-# A contour is the outside of a blob rather than a hole in one when an even
-# number of the other contours enclose it. (A hole is enclosed once; an island
-# inside a hole twice, and that is a blob again.)
-static func _is_outer(polys: Array, i: int) -> bool:
-	var depth := 0
-	for j in polys.size():
-		if j != i and Geometry2D.is_point_in_polygon(polys[i][0], polys[j]):
-			depth += 1
-	return depth % 2 == 0
 
 
 # There is no cap on the number of areas: a hand painted marker can be as
@@ -94,37 +85,57 @@ static func _area(poly: PackedVector2Array) -> float:
 
 
 # Fills the hairline gaps a painted marker leaves behind, without rounding the
-# shapes off: grow every colour by a pixel, then take a pixel back.
+# shapes off: grow every colour by a pixel, then take a pixel back (separable
+# horizontal and vertical passes for speed and symmetry).
 static func _close(idx: PackedByteArray, w: int, h: int) -> PackedByteArray:
-	var grow := idx.duplicate()
+	var dx := idx.duplicate()
 	for y in h:
+		var row := y * w
 		for x in w:
-			var p := y * w + x
+			var p := row + x
 			if idx[p] != 0:
 				continue
-			for dy in range(-1, 2):
-				for dx in range(-1, 2):
-					var nx := x + dx
-					var ny := y + dy
-					if nx < 0 or ny < 0 or nx >= w or ny >= h:
-						continue
-					if idx[ny * w + nx] != 0:
-						grow[p] = idx[ny * w + nx]
-						break
-				if grow[p] != 0:
-					break
-	var back := grow.duplicate()
+			if x > 0 and idx[p - 1] != 0:
+				dx[p] = idx[p - 1]
+			elif x < w - 1 and idx[p + 1] != 0:
+				dx[p] = idx[p + 1]
+	var grow := dx.duplicate()
 	for y in h:
+		var row := y * w
 		for x in w:
-			var p := y * w + x
+			var p := row + x
+			if dx[p] != 0:
+				continue
+			if y > 0 and dx[p - w] != 0:
+				grow[p] = dx[p - w]
+			elif y < h - 1 and dx[p + w] != 0:
+				grow[p] = dx[p + w]
+	var ex := PackedByteArray()
+	ex.resize(w * h)
+	for y in h:
+		var row := y * w
+		for x in w:
+			var p := row + x
 			if grow[p] == 0:
 				continue
-			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-				var nx := x + d.x
-				var ny := y + d.y
-				if nx < 0 or ny < 0 or nx >= w or ny >= h or grow[ny * w + nx] == 0:
-					back[p] = 0
-					break
+			if x > 0 and grow[p - 1] == 0:
+				continue
+			if x < w - 1 and grow[p + 1] == 0:
+				continue
+			ex[p] = grow[p]
+	var back := PackedByteArray()
+	back.resize(w * h)
+	for y in h:
+		var row := y * w
+		for x in w:
+			var p := row + x
+			if ex[p] == 0:
+				continue
+			if y > 0 and ex[p - w] == 0:
+				continue
+			if y < h - 1 and ex[p + w] == 0:
+				continue
+			back[p] = ex[p]
 	return back
 
 
@@ -180,7 +191,7 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 3.0) -> Dictio
 			if poly.size() >= 3:
 				polys.append(poly)
 		for j in polys.size():
-			if not _is_outer(polys, j):
+			if not Defs.is_outer_contour(polys, j):
 				continue
 			# Speckle left by the texture of the painting is not a zone; a
 			# deliberate mark is far bigger than a brush dot or two.

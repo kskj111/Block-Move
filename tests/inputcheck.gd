@@ -288,6 +288,15 @@ func _go() -> void:
 	await _key(KEY_CTRL, false)
 	check("Ctrl-click adds it back", board.sel_ids.size() == 5 and third in board.sel_ids, str(board.sel_ids))
 
+	await _key(KEY_SHIFT, true)
+	await _button(ts3, MOUSE_BUTTON_LEFT, true)
+	await _button(ts3, MOUSE_BUTTON_LEFT, false)
+	check("Shift-click removes one unit without plotting", board.sel_ids.size() == 4 and third not in board.sel_ids and _steps(third).is_empty())
+	await _button(ts3, MOUSE_BUTTON_LEFT, true)
+	await _button(ts3, MOUSE_BUTTON_LEFT, false)
+	await _key(KEY_SHIFT, false)
+	check("Shift-click restores the selection", board.sel_ids.size() == 5 and third in board.sel_ids)
+
 	var one: int = board.sel_ids[1]
 	var os := w2s(units[one]["pos"])
 	await _button(os, MOUSE_BUTTON_LEFT, true)
@@ -299,6 +308,39 @@ func _go() -> void:
 	check("Select all picks the whole side", board.sel_ids.size() == 5, str(board.sel_ids))
 	await _tap(KEY_ESCAPE)
 	check("Esc clears the whole selection", board.sel_ids.is_empty() and board.sel_unit == -1, str(board.sel_ids))
+
+	print("INPUT -- cancelled unit drag")
+	board.set_mode("units")
+	var before_edit: Vector2 = units[pike]["pos"]
+	var from := w2s(before_edit)
+	await _move(from)
+	await _button(from, MOUSE_BUTTON_LEFT, true)
+	await _move(from + Vector2(30, 20))
+	check("moving the unit preview does not move the authoritative block",
+		board._pose(pike)[0] != before_edit and units[pike]["pos"] == before_edit)
+	await _tap(KEY_ESCAPE)
+	await _button(from + Vector2(30, 20), MOUSE_BUTTON_LEFT, false)
+	check("Escape discards a unit edit", board._pose(pike)[0] == before_edit and units[pike]["pos"] == before_edit)
+	var other_start: Vector2 = units[shot]["pos"]
+	var other_screen := w2s(other_start)
+	await _key(KEY_SHIFT, true)
+	await _button(other_screen, MOUSE_BUTTON_LEFT, true)
+	await _button(other_screen, MOUSE_BUTTON_LEFT, false)
+	await _key(KEY_SHIFT, false)
+	check("GM setup accepts Shift-click", board.sel_ids == [pike, shot], str(board.sel_ids))
+	var shift_px := Vector2(35, 10)
+	await _drag(from, from + shift_px)
+	var offset: Vector2 = units[pike]["pos"] - before_edit
+	check("dragging either member moves the whole selection", offset.length() > 1.0 and (units[shot]["pos"] - other_start).is_equal_approx(offset))
+	check("moving the setup group keeps both selected", board.sel_ids.size() == 2)
+	await _drag(other_screen + shift_px, other_screen)
+	check("dragging the other member preserves spacing", units[pike]["pos"].distance_to(before_edit) < 0.1 and units[shot]["pos"].distance_to(other_start) < 0.1)
+	await _button(from, MOUSE_BUTTON_LEFT, true)
+	await _button(from, MOUSE_BUTTON_LEFT, false)
+	check("click without dragging narrows the setup selection", board.sel_ids == [pike])
+	await _drag(w2s(Vector2(420, 380)), w2s(Vector2(780, 1040)))
+	check("GM setup supports box selection", board.sel_ids.size() == 5, str(board.sel_ids))
+	board.set_mode("orders")
 
 	print("INPUT -- formations")
 	board.select_all_of_side()

@@ -1,0 +1,78 @@
+--- 
+
++++ 
+
+@@ -1088,0 +1089 @@
+
++	_play_timeline(tl)
+@@ -1090 +1090,0 @@
+
+-	_play_timeline(tl)
+@@ -1255 +1255,8 @@
+
+-	return {"frames": fframes, "shots": fshots, "duration": tl.get("duration", 0.0), "append": tl.get("append", false)}
++	return {"frames": fframes, "shots": fshots, "duration": tl.get("duration", 0.0), "append": tl.get("append", false),
++		"offset": tl.get("offset", 0.0)}
++
++
++# An early ruling may arrive before the previous segment has finished.
++# The old timer includes one grace period, which is not playback time.
++func _resume_offset(previous: float, time_left: float) -> float:
++	return maxf(0.0, previous - maxf(0.0, time_left - MOVE_GRACE))
+@@ -1259,0 +1267,4 @@
+
++	var offset := 0.0
++	if tl.get("append", false):
++		offset = _resume_offset(_sent_t, _move_timer.time_left)
++		tl["offset"] = offset
+@@ -1276 +1287 @@
+
+-	_move_timer.start(float(tl.get("duration", 0.0)) + MOVE_GRACE)
++	_move_timer.start(maxf(0.0, float(tl.get("duration", 0.0)) - offset) + MOVE_GRACE)
+@@ -1399,0 +1411,2 @@
+
++	# Capture the whole volley before any casualty can cancel another shot.
++	var damage := {}
+@@ -1411 +1424,7 @@
+
+-		_damage(row["t"], org, mor)
++		var tid := int(row["t"])
++		if not damage.has(tid):
++			damage[tid] = {"org": 0.0, "mor": 0.0}
++		damage[tid]["org"] += org
++		damage[tid]["mor"] += mor
++	for tid: int in damage:
++		_damage(tid, damage[tid]["org"], damage[tid]["mor"])
+@@ -1462 +1480,0 @@
+
+-		fought[_pair_key(e["a"], e["b"])] = true
+@@ -1465,2 +1483 @@
+
+-	var touched: Dictionary = state["touched"]
+-	# Note which blocks start the melee already routing, and which of them are caught in a fight.
++	# Keep the start-of-round routing snapshot for the resolution sheet.
+@@ -1471,7 +1487,0 @@
+
+-	var forced: Dictionary = state["forced"] if second else {}
+-	for e: Dictionary in engs:
+-		touched[e["a"]] = true
+-		touched[e["b"]] = true
+-		for key: String in ["a", "b"]:
+-			if routers.has(e[key]):
+-				forced[e[key]] = true
+@@ -1479 +1489,2 @@
+
+-	state["forced"] = forced
++	if not second:
++		state["forced"] = {}
+@@ -1594,0 +1606,3 @@
+
++			# Only count a fight that actually takes place. A previous fight
++			# may have removed one of the scheduled opponents.
++			state["fought"][_pair_key(e["a"], e["b"])] = true
+@@ -1595,0 +1610 @@
+
++				state["touched"][e[key]] = true
+@@ -1596,0 +1612 @@
+
++					state["forced"][e[key]] = true

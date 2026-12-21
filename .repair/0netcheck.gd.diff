@@ -1,0 +1,23 @@
+--- 
+
++++ 
+
+@@ -81,0 +82,2 @@
+
++	var again: String = Game.save_scenario(scen)
++	check("gm: saving again replaces the existing scenario", again == "", again)
+@@ -215,3 +217,10 @@
+
+-	Game.set_orders(red[0], {"steps": [{"p": start + Vector2(30, 0), "back": false, "face": null}], "fire": {"mode": "none"}})
+-	var echoed: bool = await _until(func() -> bool: return Game.state["orders"].has(red[0]) and Game.state["orders"][red[0]]["steps"].size() == 1, 10.0)
+-	check("client: own order confirmed by the server", echoed, str(Game.state["orders"]))
++	var leg := {"p": start + Vector2(30, 0), "back": false, "face": null}
++	Game.edit_orders({red[0]: {"steps": [leg]}, red[1]: {"steps": [leg]}})
++	Game.edit_orders({red[0]: {"fire": {"mode": "at_will"}}})
++	check("client: route and fire previews compose before the echo",
++		Game.get_orders(red[0])["steps"].size() == 1 and Game.get_orders(red[0])["fire"]["mode"] == "at_will")
++	var echoed: bool = await _until(func() -> bool:
++		var orders: Dictionary = Game.state["orders"]
++		return orders.has(red[0]) and orders.has(red[1]) and orders[red[0]]["steps"].size() == 1 \
++			and orders[red[1]]["steps"].size() == 1 and orders[red[0]]["fire"]["mode"] == "at_will", 10.0)
++	check("client: both routes and the newer fire order confirmed by the server", echoed, str(Game.state["orders"]))

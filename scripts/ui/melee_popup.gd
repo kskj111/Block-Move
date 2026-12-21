@@ -58,12 +58,16 @@ func _ready() -> void:
 	_buttons = HBoxContainer.new()
 	_buttons.alignment = BoxContainer.ALIGNMENT_END
 	vb.add_child(_buttons)
+	var back := Button.new()
+	back.text = "Back to fights"
+	back.pressed.connect(func() -> void: Game.select_melee(-1))
+	_buttons.add_child(back)
 	var skip := Button.new()
 	skip.text = "Skip (no damage)"
 	skip.pressed.connect(_on_skip)
 	_buttons.add_child(skip)
 	var apply := Button.new()
-	apply.text = "Apply and continue"
+	apply.text = "Resolve fight"
 	apply.pressed.connect(_on_apply)
 	_buttons.add_child(apply)
 
@@ -139,13 +143,13 @@ func _on_spin_changed(_v: float, key: String) -> void:
 
 
 static func _num(v: float) -> String:
-	if absf(v - roundf(v)) < 0.005:
-		return str(int(roundf(v)))
-	return "%.1f" % v
+	return Defs.fmt_num(v)
 
 
 # How far into a run of fights this block is, and whether this one will cost it.
 static func _fight_note(u: Dictionary) -> String:
+	if Game.state["fighters"].has(u["id"]):
+		return "turn %d, already fought this turn" % int(u["fight_turns"])
 	var n := int(u.get("fight_turns", 0)) + 1
 	var note := "turn %d of the fight" % n
 	if n % 2 == 0:
@@ -153,21 +157,9 @@ static func _fight_note(u: Dictionary) -> String:
 	return note
 
 
-func _engagement() -> Dictionary:
-	var st: Dictionary = Game.state
-	var engs: Array = st["engagements"]
-	var idx: int = st["eng_index"]
-	if st["phase"] != "melee" or idx >= engs.size():
-		return {}
-	var e: Dictionary = engs[idx]
-	if not st["units"].has(e["a"]) or not st["units"].has(e["b"]):
-		return {}
-	return e
-
-
 # Sets a row's damage from the chosen level, less the terrain penalty.
 func _fill(key: String) -> void:
-	var e := _engagement()
+	var e := Game.selected_melee()
 	if e.is_empty():
 		return
 	var row: Dictionary = _rows[key]
@@ -178,13 +170,14 @@ func _fill(key: String) -> void:
 	var lv: String = Defs.DMG_LEVELS[idx]
 	var adj := float(e[key + "_adv"]) - float(e[key + "_pen"])
 	_loading = true
+	# Terrain damage modifiers apply to organization only, not morale.
 	row["org"].value = maxf(0.0, float(u["dmg_%s_org" % lv]) + adj)
-	row["mor"].value = maxf(0.0, float(u["dmg_%s_mor" % lv]) + adj)
+	row["mor"].value = maxf(0.0, float(u["dmg_%s_mor" % lv]))
 	_loading = false
 
 
 func refresh() -> void:
-	var e := _engagement()
+	var e := Game.selected_melee()
 	if e.is_empty():
 		visible = false
 		_key = ""
@@ -195,21 +188,21 @@ func refresh() -> void:
 	var b: Dictionary = st["units"][e["b"]]
 	var gm := Game.is_gm()
 
-	_title.text = "%s %d of %d" % ["Pursuit melee" if int(st["round"]) > 1 else "Melee", int(st["eng_index"]) + 1, st["engagements"].size()]
+	_title.text = "%s %d of %d" % ["Pursuit melee" if int(st["round"]) > 1 else "Melee", Game.pending_melees().find(e) + 1, Game.pending_melees().size()]
 	for key: String in ["a", "b"]:
 		var u: Dictionary = a if key == "a" else b
 		_prev[key].set_unit(u)
-		_info[key].text = "%s\n%s\nOrg %d/%d   Morale %d/%d\nStamina %d/%d  (%s)\nInitiative %s   Quality %d" % [
+		_info[key].text = "%s\n%s\nOrg %s/%s   Morale %s/%s\nStamina %s/%s  (%s)\nInitiative %s   Quality %d" % [
 			u["name"], Defs.unit_class(u).capitalize(),
-			int(u["org"]), int(u["org_max"]), int(u["morale"]), int(u["morale_max"]),
-			int(u["stamina"]), int(u["stamina_max"]), _fight_note(u),
+			_num(float(u["org"])), _num(float(u["org_max"])), _num(float(u["morale"])), _num(float(u["morale_max"])),
+			_num(float(u["stamina"])), _num(float(u["stamina_max"])), _fight_note(u),
 			_num(float(u.get("initiative", 0.0))), int(u.get("quality", 3))]
 		var moved: float = float(u.get("run_mu", 0.0))
 		if moved > 0.05:
 			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
 
 	var lines: Array = []
-	lines.append("Fights are settled quickest first: this one settles at initiative %s." % _num(Sim.fight_initiative(st["units"], e)))
+	lines.append("Fight initiative %s. The GM chooses which fight to resolve next." % _num(Sim.fight_initiative(st["units"], e)))
 	if e.get("overrun", false):
 		if str(e.get("by", "cavalry")) == "wedge":
 			lines.append("Pierced through: %s drove clean through %s and strikes it as it passes." % [a["name"], b["name"]])
@@ -275,7 +268,7 @@ func refresh() -> void:
 	_waiting.visible = not gm
 
 	# Only reset the GM's choices when a different fight comes up.
-	var key_now := "%d:%d" % [int(st["turn"]), int(st["eng_index"])]
+	var key_now := str(e["ruling_id"])
 	if key_now != _key:
 		_key = key_now
 		for key: String in ["a", "b"]:
@@ -289,7 +282,7 @@ func _on_skip() -> void:
 
 
 func _on_apply() -> void:
-	var e := _engagement()
+	var e := Game.selected_melee()
 	if e.is_empty():
 		return
 	var d := {"a_kill": _kill["a"].button_pressed, "b_kill": _kill["b"].button_pressed}

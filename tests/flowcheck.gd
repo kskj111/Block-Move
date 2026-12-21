@@ -85,7 +85,7 @@ func _go() -> void:
 	check("the two blocks meet", in_melee, Game.state["phase"])
 	var stopped: Vector2 = units[a]["pos"]
 	check("the mover is held up short of its checkpoint", stopped.x < 560.0 and stopped.x > 520.0, str(stopped))
-	Game.apply_melee({"a_org": 20.0, "a_mor": 20.0, "a_lvl": "overwhelming",
+	_resolve_first({"a_org": 20.0, "a_mor": 20.0, "a_lvl": "overwhelming",
 		"b_org": 0.0, "b_mor": 0.0, "b_lvl": "negligible"})
 	check("the broken block routs", Defs.is_routing(units[b]) if units.has(b) else false)
 	check("the first turn of fighting costs no stamina yet",
@@ -98,7 +98,7 @@ func _go() -> void:
 		units[a]["pos"].x > stopped.x + 20.0, "%s -> %s" % [stopped, units[a]["pos"]])
 	check("and the broken block ran", units[b]["pos"].x > 620.0, str(units[b]["pos"]))
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -123,7 +123,7 @@ func _go() -> void:
 	check("and fights it on the resolution sheet", found, str(Game.state["engagements"]))
 	check("the rider got past it", units[a]["pos"].x > 700.0, str(units[a]["pos"]))
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -284,7 +284,7 @@ func _go() -> void:
 	Game.resolve_turn()
 	var met: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("the two blocks come to blows", met, Game.state["phase"])
-	Game.apply_melee({"skip": true})
+	_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 	check("the first turn of a fight costs no stamina",
@@ -293,7 +293,7 @@ func _go() -> void:
 	Game.resolve_turn()
 	met = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("they are still locked together", met, Game.state["phase"])
-	Game.apply_melee({"skip": true})
+	_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 	check("the second turn of fighting costs a point of stamina",
@@ -328,7 +328,7 @@ func _go() -> void:
 			break
 		rounds += 1
 		# The rider strikes the block in front; two points break a block with one.
-		Game.apply_melee({"a_org": 2.0, "a_mor": 2.0, "a_lvl": "winning",
+		_resolve_first({"a_org": 2.0, "a_mor": 2.0, "a_lvl": "winning",
 			"b_org": 0.0, "b_mor": 0.0, "b_lvl": "negligible"})
 	check("the rider engaged again after each block broke", rounds >= 3, str(rounds))
 	check("and rode on until its movement was gone",
@@ -336,7 +336,7 @@ func _go() -> void:
 
 	print("Terrain markers")
 	_to_plot()
-	var marker_path := OS.get_user_data_dir().path_join("flowcheck_markers.png")
+	var marker_path := (OS.get_environment("BLOCKMOVE_TEST_DIR") if OS.has_environment("BLOCKMOVE_TEST_DIR") else OS.get_user_data_dir()).path_join("flowcheck_markers.png")
 	var mark := Image.create(40, 40, false, Image.FORMAT_RGBA8)
 	mark.fill(Color(0, 0, 0, 0))
 	for y in range(5, 20):
@@ -454,9 +454,74 @@ func _go() -> void:
 		if int(e["a"]) == quick_red or int(e["b"]) == quick_red:
 			found_quick = true
 	check("the slow and the quick block are both in a fight", found_slow and found_quick, str(Game.state["engagements"]))
-	check("and the quicker block's fight is settled first",
+	check("the quicker fight is suggested first",
 		int(Game.state["engagements"][0]["a"]) == quick_red or int(Game.state["engagements"][0]["b"]) == quick_red,
 		str(Game.state["engagements"][0]))
+
+	if came_to_blows and Game.state["engagements"].size() == 2:
+		var first: Dictionary = Game.state["engagements"][0]
+		var second: Dictionary = Game.state["engagements"][1]
+		check("no fight opens automatically", not main.melee.visible)
+		var marker: Vector2 = main.board._fight_markers(Game.pending_melees())[1]
+		main.board._left_press((marker - main.board.cam.position) * main.board._zoom() + main.board.get_viewport_rect().size * 0.5)
+		check("clicking the second fight opens its sheet", main.melee.visible and Game.selected_melee() == second)
+		Game.select_melee(-1)
+		check("back leaves both pending", not main.melee.visible and Game.pending_melees().size() == 2)
+		Game.select_melee(second["ruling_id"])
+		main.melee._on_skip()
+		check("only the chosen fight was resolved", Game.pending_melees() == [first] and not main.melee.visible)
+		Game.select_melee(first["ruling_id"])
+		Server.apply_melee(1, {"skip": true, "ruling_id": second["ruling_id"]})
+		check("a repeated ruling does not consume the next encounter", Game.selected_melee() == first)
+		var cancelled_survivor: int = first["b"]
+		units[cancelled_survivor]["org"] = 90.0
+		Game.delete_unit(first["a"])
+		check("a cancelled fight leaves its other participant eligible for recovery",
+			Game.state["phase"] == "recover" and Game.state["recovery"].any(
+				func(row: Dictionary) -> bool: return row["id"] == cancelled_survivor))
+		check("removing a unit in the current fight cannot strand the turn", Game.state["phase"] != "melee")
+
+	print("Abort restores the pre-resolution plot")
+	_to_plot()
+	_wipe()
+	var rollback_start := Vector2(500, 500)
+	var rollback_mover := _unit("red", rollback_start, 0.0)
+	_unit("blue", Vector2(700, 500), PI)
+	_order(rollback_mover, Vector2(780, 500))
+	Game.resolve_turn()
+	var rollback_ready: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
+	check("the turn has already moved the plotted block",
+		rollback_ready and units[rollback_mover]["pos"] != rollback_start)
+	if rollback_ready:
+		var save_path := "user://flowcheck-%d.bmsave" % Time.get_ticks_usec()
+		var save_error := Game.save_scenario(save_path)
+		check("a mid-turn save is refused before writing", "roll back" in save_error and not FileAccess.file_exists(save_path))
+		if FileAccess.file_exists(save_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
+		Game.gm_set_unit_field(rollback_mover, "org", 7.0)
+		Game.abort_to_plot()
+	check("rollback restores the original pose, stats and plotted route",
+		rollback_ready and Game.state["phase"] == "plot" and units[rollback_mover]["pos"] == rollback_start
+		and units[rollback_mover]["org"] == 100.0 and Game.get_orders(rollback_mover)["steps"].size() == 1)
+
+	_check_volleys()
+	check("late ruling credits the entire previous segment", is_equal_approx(Server._resume_offset(6.0, 0.0), 6.0))
+	check("early ruling keeps the unplayed part", is_equal_approx(Server._resume_offset(6.0, 4.0 + Server.MOVE_GRACE), 2.0))
+	check("grace never counts as unplayed animation", is_equal_approx(Server._resume_offset(6.0, 0.3), 6.0))
+
+	print("Mutual blows land together")
+	_to_plot()
+	_wipe()
+	var mutual_a := _unit("red", Vector2(500, 500), 0.0)
+	var mutual_b := _unit("blue", Vector2(585, 500), PI)
+	for id: int in [mutual_a, mutual_b]:
+		units[id]["magnitude"] = 1
+		units[id]["org"] = 1.0
+	Server._begin_melee()
+	check("the new pair is in mutual melee", Game.state["phase"] == "melee"
+		and Game.state["engagements"].size() == 1 and Game.state["engagements"][0]["mutual"])
+	_resolve_first({"a_org": 1.0, "a_mor": 0.0, "b_org": 1.0, "b_mor": 0.0})
+	check("both blocks can be annihilated in the same fight", not units.has(mutual_a) and not units.has(mutual_b))
 
 	print("A wedge that pierces a rear")
 	_to_plot()
@@ -486,7 +551,7 @@ func _go() -> void:
 	check("it really did come out the far side",
 		float(Game.state["units"][piercer]["pos"].x) > 740.0, str(Game.state["units"][piercer]["pos"]))
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 
 	print("A wedge that stops against a front")
 	_to_plot()
@@ -540,7 +605,7 @@ func _go() -> void:
 	check("and the wedge never got past the block",
 		Game.state["units"][breach]["pos"].x < 680.0, str(Game.state["units"][breach]["pos"]))
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -594,7 +659,7 @@ func _go() -> void:
 		Game.state["units"][charger]["pos"].x > Game.state["units"][obstacle]["pos"].x,
 		"%s vs %s" % [Game.state["units"][charger]["pos"], Game.state["units"][obstacle]["pos"]])
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -631,7 +696,7 @@ func _go() -> void:
 		check("and the map keeps it there rather than snapping it back",
 			absf(drawn[0].x - at_block.x) < 40.0, "%s, held at %s" % [drawn[0], at_block])
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -650,13 +715,13 @@ func _go() -> void:
 	units[victim]["magnitude"] = 3
 	units[victim]["casualties"] = 0
 	check("a fresh block carries no casualty markers", int(units[victim]["casualties"]) == 0, "")
-	Game.apply_melee({"a_org": float(units[victim]["org"]), "a_mor": 0.0, "a_lvl": "winning",
+	_resolve_first({"a_org": float(units[victim]["org"]), "a_mor": 0.0, "a_lvl": "winning",
 		"b_org": 0.0, "b_mor": 0.0, "b_lvl": "negligible"})
 	check("losing all organization takes a casualty marker",
 		int(units[victim]["casualties"]) == 1, str(units[victim]["casualties"]))
 	check("and the log says so", "casualty marker" in "\n".join(Game.state["log"]), str(Game.state["log"].back()))
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -723,3 +788,70 @@ func _go() -> void:
 
 	print("FLOW %d failed" % fails)
 	tree.quit(1 if fails > 0 else 0)
+
+
+func _check_volleys() -> void:
+	print("Simultaneous missile fire")
+	for reverse_order in [false, true]:
+		_to_plot()
+		_wipe()
+		var units: Dictionary = Game.state["units"]
+		var a := _unit("red", Vector2(400, 500), 0.0)
+		var b := _unit("blue", Vector2(640, 500), PI)
+		var c := _unit("purple", Vector2(400, 700), 0.0)
+		for uid: int in [a, b, c]:
+			units[uid]["role"] = "missile"
+			units[uid]["magnitude"] = 1
+			units[uid]["org"] = 1.0
+			units[uid]["ammo"] = 5.0
+		var rows := [
+			{"s": a, "t": b, "org": 1.0, "mor": 0.0},
+			{"s": b, "t": a, "org": 1.0, "mor": 0.0},
+			{"s": c, "t": b, "org": 0.0, "mor": 0.0},
+			{"s": c, "t": a, "org": 0.0, "mor": 0.0},
+		]
+		if reverse_order:
+			rows.reverse()
+		Game.state["phase"] = "missile"
+		Game.state["missile_report"] = rows
+		Game.state["touched"] = {a: true, b: true, c: true}
+		Server.commit()
+		check("shooting pauses with three shooters for four shots", main.shooting_bar.visible and not main.missile.visible and Game.pending_shooters().size() == 3)
+		if reverse_order:
+			Game.apply_missile([rows[0], rows[3]])
+			check("a missing split target rejects the whole batch", Game.pending_shooters().size() == 3)
+			var board = main.board
+			board._left_press((units[a]["pos"] - board.cam.position) * board._zoom() + board.get_viewport_rect().size * 0.5)
+			board._drag_end()
+			check("click selects one shooter", board.selected_shooters == [a])
+			board._start_box(units[c]["pos"], true)
+			board._drag = "shoot_box"
+			board._drag_end()
+			check("shift adds a shooter", board.selected_shooters == [a, c])
+			main.review_selected.pressed.emit()
+			check("selected review includes all split targets", main.missile._spins.size() == 3)
+			main.missile._close()
+			check("back preserves the volley", Game.pending_shooters().size() == 3 and main.shooting_bar.visible)
+			var center: Vector2 = board.get_viewport_rect().size * 0.5
+			board._left_press((Vector2(350, 450) - board.cam.position) * board._zoom() + center)
+			var release := InputEventMouseButton.new()
+			release.button_index = MOUSE_BUTTON_LEFT
+			release.position = (Vector2(450, 850) - board.cam.position) * board._zoom() + center
+			board._input(release)
+			check("box selects only enclosed shooters", board.selected_shooters.size() == 2 and a in board.selected_shooters and c in board.selected_shooters, str([board.selected_shooters, board._zoom()]))
+			main.review_selected.pressed.emit()
+			main.missile._on_apply()
+			check("return fire remains pending", Game.pending_shooters() == [b] and units.has(b) and main.shooting_bar.visible)
+			check("resolved selection clears", board.selected_shooters.is_empty() and main.review_selected.disabled)
+			Game.apply_missile(rows)
+			check("stale batch cannot consume the last shot", Game.pending_shooters() == [b])
+		main.missile.review(Game.pending_shooters())
+		main.missile._on_apply()
+		check("lethal return fire lands in either order", not units.has(a) and not units.has(b))
+		check("a surviving shooter spends one ammo even when both targets die", units[c]["ammo"] == 4.0)
+
+func _resolve_first(d: Dictionary) -> void:
+	var pending := Game.pending_melees()
+	if not pending.is_empty():
+		Game.select_melee(pending[0]["ruling_id"])
+		Game.apply_melee(d)

@@ -3,9 +3,13 @@ extends PanelContainer
 # Game Master's review of the turn's missile fire. Each line can be
 # adjusted before it is applied.
 
+const Defs = preload("res://scripts/defs.gd")
+
 var _grid: GridContainer
 var _spins: Array = []
-var _key := ""
+var _report: Array = []
+var _title: Label
+var _volley := -1
 
 
 func _ready() -> void:
@@ -19,6 +23,7 @@ func _ready() -> void:
 	mc.add_child(vb)
 
 	var title := Label.new()
+	_title = title
 	title.text = "Missile fire"
 	title.add_theme_font_size_override("font_size", 18)
 	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
@@ -37,8 +42,16 @@ func _ready() -> void:
 	var hb := HBoxContainer.new()
 	hb.alignment = BoxContainer.ALIGNMENT_END
 	vb.add_child(hb)
+	var note := Label.new()
+	note.text = "Damage and ammo apply after all shooting is reviewed."
+	note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_child(note)
+	var back := Button.new()
+	back.text = "Back"
+	back.pressed.connect(_close)
+	hb.add_child(back)
 	var apply := Button.new()
-	apply.text = "Apply and continue"
+	apply.text = "Confirm shooting"
 	apply.pressed.connect(_on_apply)
 	hb.add_child(apply)
 
@@ -65,22 +78,29 @@ func _spin(v: float) -> SpinBox:
 
 
 static func _num(v: float) -> String:
-	if absf(v - roundf(v)) < 0.005:
-		return str(int(roundf(v)))
-	return "%.1f" % v
+	return Defs.fmt_num(v)
+
+
+func _close() -> void:
+	visible = false
+	_report.clear()
 
 
 func refresh() -> void:
+	if not visible:
+		return
 	var st: Dictionary = Game.state
-	if not Game.is_gm() or st["phase"] != "missile":
-		visible = false
-		_key = ""
+	if not Game.is_gm() or st["phase"] != "missile" or _volley != st.get("volley_id", -1) or _report != st["missile_report"]:
+		_close()
+
+
+func review(ids: Array) -> void:
+	var st: Dictionary = Game.state
+	if not Game.is_gm() or st["phase"] != "missile" or ids.is_empty():
 		return
+	_report = st["missile_report"].duplicate(true)
+	_volley = st.get("volley_id", -1)
 	visible = true
-	var key_now := str(int(st["turn"]))
-	if key_now == _key:
-		return
-	_key = key_now
 	for c in _grid.get_children():
 		_grid.remove_child(c)
 		c.queue_free()
@@ -93,30 +113,40 @@ func refresh() -> void:
 	_cell("Ammo")
 	_cell("Stamina")
 	var units: Dictionary = st["units"]
-	for row: Dictionary in st["missile_report"]:
+	var targets := {}
+	for row: Dictionary in _report:
+		if row["s"] not in ids or not units.has(row["s"]) or not units.has(row["t"]):
+			continue
+		targets[row["t"]] = true
 		_cell(units[row["s"]]["name"], true)
 		_cell(units[row["t"]]["name"], true)
-		var band: String = row["band"]
-		if int(row["split"]) > 1:
+		var band: String = row.get("band", "")
+		if int(row.get("split", 1)) > 1:
 			band += " (split %d ways)" % int(row["split"])
 		if row.get("armoured", false):
 			band += ", vs armour"
 		var cav: Vector2 = row.get("cav", Vector2.ZERO)
 		if cav.x != 0.0 or cav.y != 0.0:
-			band += ", vs cavalry %+d/%+d" % [int(cav.x), int(cav.y)]
+			band += ", vs cavalry %s/%s" % [
+				("+" if cav.x > 0.0 else "") + _num(cav.x),
+				("+" if cav.y > 0.0 else "") + _num(cav.y)]
 		if float(row.get("reach", 0.0)) > 0.0:
-			band += ", high ground +%d MU" % int(row["reach"])
+			band += ", high ground +%s MU" % _num(float(row["reach"]))
 		if float(row.get("up", 0.0)) > 0.0:
-			band += ", firing up -%d MU" % int(row["up"])
+			band += ", firing up -%s MU" % _num(float(row["up"]))
 		if float(row.get("adv", 0.0)) != 0.0:
-			band += ", ground %+d" % int(row["adv"])
+			band += ", ground %s%s (org)" % ["+" if float(row["adv"]) > 0.0 else "", _num(float(row["adv"]))]
 		_cell(band)
 		_spins.append([row, _spin(float(row["org"])), _spin(float(row["mor"]))])
 		_cell("%s / %s" % [_num(float(units[row["s"]].get("ammo", 0.0))), _num(float(units[row["s"]].get("ammo_max", 0.0)))])
-		_cell("%d/%d" % [int(units[row["t"]]["stamina"]), int(units[row["t"]]["stamina_max"])])
+		_cell("%s/%s" % [_num(float(units[row["t"]]["stamina"])), _num(float(units[row["t"]]["stamina_max"]))])
+	_title.text = "Review shooting  |  Units %d of %d  |  Targets %d  |  Shots %d" % [
+		ids.size(), Game.pending_shooters().size(), targets.size(), _spins.size()]
 
 
 func _on_apply() -> void:
+	if not visible:
+		return
 	var rows: Array = []
 	for entry: Array in _spins:
 		var row: Dictionary = entry[0]
@@ -124,5 +154,5 @@ func _on_apply() -> void:
 		var mor: SpinBox = entry[2]
 		org.apply()
 		mor.apply()
-		rows.append({"s": row["s"], "t": row["t"], "band": row["band"], "org": org.value, "mor": mor.value})
+		rows.append({"s": row["s"], "t": row["t"], "org": org.value, "mor": mor.value})
 	Game.apply_missile(rows)

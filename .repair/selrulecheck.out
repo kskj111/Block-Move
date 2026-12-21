@@ -1,0 +1,69 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+Damage
+RULE ok    org damage beyond zero carries into morale (10 org, 25 dealt: 15 over)
+RULE ok    with no org left all org damage goes to morale
+RULE ok    plain morale damage still works
+RULE ok    morale cannot go below zero
+Turn flow
+Turn 1 resolved.
+RULE ok    movement ends in melee
+RULE ok    routing block ran from the enemy
+RULE ok    the two blocks in contact are the only fight
+RULE ok    phase moves on to recovery
+RULE ok    blocks that fought are not offered recovery
+RULE ok    quiet damaged blocks are offered it
+RULE ok    default is 1 org, 1 morale
+RULE ok    the GM's per-block amount is the default
+Turn 2 begins.
+RULE ok    recovery is applied
+RULE ok    recovery cannot pass the maximum
+RULE ok    a resting routed block rallies
+RULE ok    the next turn begins
+No fights
+Turn 2 resolved.
+RULE ok    a turn with no contact goes straight to recovery
+Turn 3 begins.
+RULE ok    an empty recovery still ends the turn
+Shooters
+Turn 3 resolved.
+RULE ok    the shot is reported
+RULE ok    firing spends a point of ammo
+RULE ok    the turn goes on to recovery
+RULE ok    a block that fired does not recover
+RULE ok    a block that was shot at does not recover
+RULE ok    a block that did neither still does
+Turn 4 begins.
+Fire at will, ammo and supply
+RULE ok    the at-will order survives the server
+Turn 4 resolved.
+RULE ok    fire at will reports every target in range
+RULE ok    and splits the damage between them
+RULE ok    two targets still cost only 1 ammo
+Turn 5 begins.
+Turn 5 resolved.
+RULE ok    a block with no ammo shoots at nothing
+Turn 6 begins.
+RULE ok    a wagon in range refills the shooter's ammo as the turn begins
+RULE ok    and spends 1 surplus
+A shooter annihilated by return fire
+Turn 6 resolved.
+RULE ok    both blocks fire
+RULE ok    a shooter annihilated by the return shot is skipped quietly
+Turn 7 begins.
+Routing fights
+Turn 7 resolved.
+RULE ok    a routing block boxed in by a friend is caught in melee
+RULE ok    the friend in its way did not let it through
+RULE ok    the sheet shows routing before any fight counts
+RULE ok    first time forced to fight is a tally of 0
+Turn 8 begins.
+RULE ok    the next turn counts it
+Turn 8 resolved.
+RULE ok    it is caught again
+RULE ok    and the sheet now shows one turn already
+RULE ok    an annihilated block is gone
+RULE ok    nothing else is removed
+RULE ok    the log records it
+Turn 9 begins.
+RULE 0 failed

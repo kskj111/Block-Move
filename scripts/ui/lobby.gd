@@ -132,6 +132,9 @@ func _on_join() -> void:
 	if String(bits[0]) == "":
 		set_status("That address does not look right.")
 		return
+	if int(bits[1]) < 0:
+		set_status("Port must be a number between 1 and 65535.")
+		return
 	if int(bits[1]) > 0:
 		_port.set_value_no_signal(int(bits[1]))
 	var err := Game.connect_to(String(bits[0]), int(_port.value), _player_name(),
@@ -143,9 +146,9 @@ func _on_solo() -> void:
 	set_status(Game.start_solo(_player_name()))
 
 
-# The Join box takes "address", or "address:port", with or without a scheme,
-# because that is how a server address is usually written down. Returns
-# [address, port], with port 0 meaning "they did not give one".
+# The Join box takes "address", "address:port", "[ipv6]", or "[ipv6]:port",
+# with or without a scheme. Returns [address, port], where port 0 means "not
+# given" and port -1 means "invalid port".
 static func split_address(text: String) -> Array:
 	var s := text.strip_edges()
 	for scheme: String in ["tcp://", "udp://", "http://", "https://"]:
@@ -153,9 +156,29 @@ static func split_address(text: String) -> Array:
 			s = s.substr(scheme.length())
 	s = s.trim_suffix("/")
 	var port := 0
-	if s.contains(":"):
+	if s.begins_with("["):
+		var close := s.find("]")
+		if close < 0:
+			return ["", -1]
+		var host := s.substr(1, close - 1).strip_edges()
+		var rest := s.substr(close + 1).strip_edges()
+		if rest != "":
+			if not rest.begins_with(":"):
+				return ["", -1]
+			var ps := rest.substr(1).strip_edges()
+			if not ps.is_valid_int():
+				return [host, -1]
+			port = int(ps)
+			if port < 1 or port > 65535:
+				return [host, -1]
+		return [host, port]
+	if s.count(":") == 1:
 		var bits := s.rsplit(":", true, 1)
-		if bits.size() == 2 and int(bits[1]) > 0:
-			s = bits[0].strip_edges()
-			port = int(bits[1])
+		var ps := bits[1].strip_edges()
+		if not ps.is_valid_int():
+			return ["", -1]
+		port = int(ps)
+		if port < 1 or port > 65535:
+			return [bits[0].strip_edges(), -1]
+		s = bits[0].strip_edges()
 	return [s, port]

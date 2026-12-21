@@ -88,7 +88,7 @@ func _go() -> void:
 	check("movement ends in melee", in_melee, Game.state["phase"])
 	check("routing block ran from the enemy", units[r3]["pos"].distance_to(r3_start) > 100.0, str(units[r3]["pos"]))
 	check("the two blocks in contact are the only fight", Game.state["engagements"].size() == 1, str(Game.state["engagements"]))
-	Game.apply_melee({"skip": true})
+	_resolve_first({"skip": true})
 	check("phase moves on to recovery", Game.state["phase"] == "recover", Game.state["phase"])
 	var ids: Array = []
 	for row: Dictionary in Game.state["recovery"]:
@@ -191,7 +191,7 @@ func _go() -> void:
 		not units.has(doomed) and Game.state["phase"] in ["melee", "recover", "plot"],
 		"%s %s" % [units.has(doomed), Game.state["phase"]])
 	if Game.state["phase"] == "melee":
-		Game.apply_melee({"skip": true})
+		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
@@ -209,19 +209,19 @@ func _go() -> void:
 	var fight1: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("a routing block boxed in by a friend is caught in melee", fight1, Game.state["phase"])
 	check("the friend in its way did not let it through", units[trapped]["pos"].x < 1600.0, str(units[trapped]["pos"]))
-	check("the sheet knows it was routing", Game.state["routers"].has(trapped) and Game.state["forced"].has(trapped), str(Game.state["routers"]))
+	check("the sheet shows routing before any fight counts", Game.state["routers"].has(trapped) and not Game.state["forced"].has(trapped), str(Game.state["routers"]))
 	check("first time forced to fight is a tally of 0", int(units[trapped]["rout_fights"]) == 0)
-	Game.apply_melee({"skip": true})
+	_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 	check("the next turn counts it", int(units[trapped]["rout_fights"]) == 1, str(units[trapped]["rout_fights"]))
 	Game.resolve_turn()
 	var fight2: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
-	check("it is caught again", fight2 and Game.state["forced"].has(trapped), Game.state["phase"])
+	check("it is caught again", fight2 and Game.state["routers"].has(trapped) and trapped in [Game.state["engagements"][Game.state["eng_index"]]["a"], Game.state["engagements"][Game.state["eng_index"]]["b"]], Game.state["phase"])
 	check("and the sheet now shows one turn already", int(units[trapped]["rout_fights"]) == 1)
 	var eng: Dictionary = Game.state["engagements"][Game.state["eng_index"]]
 	var kill_key := "a_kill" if eng["a"] == trapped else "b_kill"
-	Game.apply_melee({"skip": true, kill_key: true})
+	_resolve_first({"skip": true, kill_key: true})
 	check("an annihilated block is gone", not units.has(trapped), str(units.keys()))
 	check("nothing else is removed", units.has(hunter) and units.has(wall))
 	var told := false
@@ -234,3 +234,9 @@ func _go() -> void:
 
 	print("RULE %d failed" % fails)
 	tree.quit(1 if fails > 0 else 0)
+
+func _resolve_first(d: Dictionary) -> void:
+	var pending := Game.pending_melees()
+	if not pending.is_empty():
+		Game.select_melee(pending[0]["ruling_id"])
+		Game.apply_melee(d)

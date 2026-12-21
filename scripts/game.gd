@@ -13,11 +13,13 @@ const TerrainImport = preload("res://scripts/terrain_import.gd")
 const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
 
 const CHUNK := 48000
+const MAX_DOWNLOAD := 64 * 1024 * 1024
 # How many terrain areas go up in one message. Several hundred polygons in a
 # single RPC is more than a packet will hold.
 const ZONE_CHUNK := 60
 
 signal state_changed
+signal transfer_changed
 signal map_changed
 signal timeline_started(tl: Dictionary)
 signal session_started
@@ -42,9 +44,13 @@ var _solo := false
 var _want_role := "spectator"
 var _gm_password := ""
 var _rx := {}
+var _uploading := {}
+var _tl_rx := PackedByteArray()
 var _join_addr := ""
 var _joining := false
 var _join_timer: Timer
+var _order_serial := 0
+var _pending_order_edits := {}
 
 
 func _ready() -> void:
@@ -66,6 +72,8 @@ func _exit_tree() -> void:
 func connect_to(addr: String, p_port: int, pname: String, want: String, password: String) -> String:
 	if role != "":
 		return "Already in a game."
+	if _joining:
+		return "Already connecting to %s." % _join_addr
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_client(addr, p_port)
 	if err != OK:
@@ -121,6 +129,13 @@ func leave() -> void:
 	peer_list = []
 	server_addr = ""
 	map_texture = null
+	map_bytes = PackedByteArray()
+	map_ext = ""
+	_rx = {}
+	_uploading = {}
+	_tl_rx = PackedByteArray()
+	_pending_order_edits.clear()
+	state = Defs.new_state()
 
 
 func is_gm() -> bool:
@@ -138,7 +153,6 @@ func _stop_joining() -> void:
 
 
 func _on_connected() -> void:
-	_stop_joining()
 	Server.rpc_id(1, "c_hello", my_name, _want_role, _gm_password)
 
 
@@ -185,6 +199,18 @@ func s_state(st: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
+func s_order_batch(serial: int, accepted: Dictionary) -> void:
+	if not _pending_order_edits.has(serial):
+		return
+	_pending_order_edits.erase(serial)
+	if state["phase"] == "plot":
+		for uid: int in accepted:
+			if state["units"].has(uid):
+				state["orders"][uid] = accepted[uid]
+	touch()
+
+
+@rpc("authority", "call_remote", "reliable")
 func s_peers(list: Array) -> void:
 	_srv_peers(list)
 
@@ -195,8 +221,32 @@ func s_timeline(tl: Dictionary) -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func s_map_begin(ext: String) -> void:
-	_rx = {"ext": ext, "buf": PackedByteArray()}
+func s_tl_begin() -> void:
+	_tl_rx = PackedByteArray()
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_tl_chunk(bytes: PackedByteArray) -> void:
+	if _tl_rx.size() + bytes.size() > MAX_DOWNLOAD:
+		_tl_rx = PackedByteArray()
+		return
+	_tl_rx.append_array(bytes)
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_tl_end() -> void:
+	if _tl_rx.is_empty():
+		return
+	var tl: Variant = bytes_to_var(_tl_rx)
+	_tl_rx = PackedByteArray()
+	if tl is Dictionary:
+		_srv_timeline(tl)
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_map_begin(ext: String, size: int, serial: int) -> void:
+	_rx = {"ext": ext, "buf": PackedByteArray(), "size": size, "serial": serial}
+	transfer_changed.emit()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -204,16 +254,24 @@ func s_map_chunk(bytes: PackedByteArray) -> void:
 	if _rx.is_empty():
 		return
 	var buf: PackedByteArray = _rx["buf"]
+	if buf.size() + bytes.size() > MAX_DOWNLOAD:
+		_rx = {}
+		return
 	buf.append_array(bytes)
 	_rx["buf"] = buf
+	if buf.size() < _rx["size"] and buf.size() % Defs.FILE_WINDOW == 0:
+		Server.rpc_id(1, "c_map_received", _rx["serial"], buf.size())
+		transfer_changed.emit()
 
 
 @rpc("authority", "call_remote", "reliable")
 func s_map_end() -> void:
 	if _rx.is_empty():
 		return
-	_srv_map(_rx["ext"], _rx["buf"])
+	var received := _rx
 	_rx = {}
+	_srv_map(received["ext"], received["buf"])
+	transfer_changed.emit()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -232,12 +290,15 @@ func s_notice(text: String) -> void:
 
 
 func _srv_hello_ok(r: String) -> void:
+	_stop_joining()
 	role = r
 	rev += 1
 	session_started.emit()
 
 
 func _srv_state(st: Dictionary) -> void:
+	if st["phase"] != "plot" or st["turn"] != state["turn"]:
+		_pending_order_edits.clear()
 	state = st
 	rev += 1
 	state_changed.emit()
@@ -280,6 +341,24 @@ func set_orders(uid: int, o: Dictionary) -> void:
 		Server.set_orders(1, uid, o)
 	elif role != "":
 		Server.rpc_id(1, "c_set_orders", uid, o)
+
+
+# Only the changed fields travel. Pending ones are overlaid on the last
+# authoritative state so the preview stays put and later edits compose.
+func edit_orders(edits: Dictionary) -> void:
+	if edits.is_empty():
+		return
+	if _solo:
+		Server.edit_orders(1, edits, 0)
+	elif role != "":
+		_order_serial += 1
+		_pending_order_edits[_order_serial] = edits.duplicate(true)
+		var err := Server.rpc_id(1, "c_edit_orders", edits, _order_serial)
+		if err != OK:
+			_pending_order_edits.erase(_order_serial)
+			notice.emit("Could not send the order changes.")
+		else:
+			touch()
 
 
 # Changes a block's formation. A player may do this to their own blocks.
@@ -509,18 +588,58 @@ func abort_to_plot() -> void:
 		Server.rpc_id(1, "c_gm_abort")
 
 
+func pending_shooters() -> Array:
+	var ids := {}
+	if state.get("phase") == "missile":
+		for row: Dictionary in state["missile_report"]:
+			ids[row["s"]] = true
+	return ids.keys()
+
+
 func apply_missile(rows: Array) -> void:
-	if role != "gm":
+	if role != "gm" or state["phase"] != "missile":
 		return
 	if _solo:
-		Server.apply_missile(1, rows)
+		Server.apply_missile(1, rows, state.get("volley_id", -1))
 	else:
-		Server.rpc_id(1, "c_gm_missile", rows)
+		Server.rpc_id(1, "c_gm_missile", rows, state.get("volley_id", -1))
+
+
+func pending_melees() -> Array:
+	var pending := []
+	if state.get("phase") == "melee":
+		var engs: Array = state["engagements"]
+		for i in range(state["eng_index"], engs.size()):
+			var e: Dictionary = engs[i]
+			if state["units"].has(e["a"]) and state["units"].has(e["b"]):
+				pending.append(e)
+	return pending
+
+
+func selected_melee() -> Dictionary:
+	var id: int = state.get("selected_melee", -1)
+	if id != -1:
+		for e: Dictionary in pending_melees():
+			if e["ruling_id"] == id:
+				return e
+	return {}
+
+
+func select_melee(id: int) -> void:
+	if role != "gm" or state["phase"] != "melee":
+		return
+	if _solo:
+		Server.select_melee(1, id)
+	else:
+		Server.rpc_id(1, "c_select_melee", id)
 
 
 func apply_melee(d: Dictionary) -> void:
-	if role != "gm":
+	var e := selected_melee()
+	if role != "gm" or e.is_empty():
 		return
+	d = d.duplicate(false)
+	d["ruling_id"] = e["ruling_id"]
 	if _solo:
 		Server.apply_melee(1, d)
 	else:
@@ -538,8 +657,10 @@ func apply_recovery(rows: Array) -> void:
 
 # The Game Master's ruling on a wedge breaking through, made mid-movement.
 func apply_breakthrough(d: Dictionary) -> void:
-	if role != "gm":
+	if role != "gm" or state["phase"] != "breakthrough" or state["ask"].is_empty():
 		return
+	d = d.duplicate(false)
+	d["ruling_id"] = state["ask"]["ruling_id"]
 	if _solo:
 		Server.apply_breakthrough(1, d)
 	else:
@@ -561,10 +682,16 @@ func commit() -> void:
 # ------------------------------------------------------------------ reads
 
 func get_orders(uid: int) -> Dictionary:
-	var all: Dictionary = state["orders"]
-	if all.has(uid):
-		return all[uid]
-	return {"steps": [], "fire": {"mode": "none"}}
+	var current: Dictionary = state["orders"].get(uid, {"steps": [], "fire": {"mode": "none"}})
+	var copied := false
+	if state["phase"] == "plot" and state["units"].has(uid):
+		for edits: Dictionary in _pending_order_edits.values():
+			if edits.has(uid):
+				if not copied:
+					current = current.duplicate(false)
+					copied = true
+				current.merge(edits[uid], true)
+	return current
 
 
 func can_control(uid: int) -> bool:
@@ -606,21 +733,9 @@ func _decode_map() -> bool:
 	if map_bytes.is_empty():
 		return true
 	var img := Image.new()
-	var order: Array = ["png", "jpg", "webp", "bmp"]
-	var first := "jpg" if map_ext == "jpeg" else map_ext
-	if first in order:
-		order.erase(first)
-		order.push_front(first)
-	for ext: String in order:
-		var err := ERR_FILE_UNRECOGNIZED
-		match ext:
-			"png": err = img.load_png_from_buffer(map_bytes)
-			"jpg": err = img.load_jpg_from_buffer(map_bytes)
-			"webp": err = img.load_webp_from_buffer(map_bytes)
-			"bmp": err = img.load_bmp_from_buffer(map_bytes)
-		if err == OK and not img.is_empty():
-			map_texture = ImageTexture.create_from_image(img)
-			return true
+	if Defs.decode_image_bytes(img, map_bytes, map_ext):
+		map_texture = ImageTexture.create_from_image(img)
+		return true
 	return false
 
 
@@ -628,33 +743,81 @@ func _decode_map() -> bool:
 # claims.
 static func _is_image(bytes: PackedByteArray, ext: String) -> bool:
 	var img := Image.new()
-	var order: Array = ["png", "jpg", "webp", "bmp"]
-	var first := "jpg" if ext == "jpeg" else ext
-	if first in order:
-		order.erase(first)
-		order.push_front(first)
-	for e: String in order:
-		var err := ERR_FILE_UNRECOGNIZED
-		match e:
-			"png": err = img.load_png_from_buffer(bytes)
-			"jpg": err = img.load_jpg_from_buffer(bytes)
-			"webp": err = img.load_webp_from_buffer(bytes)
-			"bmp": err = img.load_bmp_from_buffer(bytes)
-		if err == OK and not img.is_empty():
-			return true
-	return false
+	return Defs.decode_image_bytes(img, bytes, ext)
 
 
 # Sends a file the Game Master chose up to the server, in chunks the network
 # can carry.
-func _upload(kind: String, ext: String, bytes: PackedByteArray) -> void:
-	Server.rpc_id(1, "c_gm_file_begin", kind, ext)
-	var off := 0
-	while off < bytes.size():
-		var n := mini(CHUNK, bytes.size() - off)
-		Server.rpc_id(1, "c_gm_file_chunk", bytes.slice(off, off + n))
-		off += n
-	Server.rpc_id(1, "c_gm_file_end")
+# Only queue one window at a time. Progress reflects bytes received by the
+# server, even when the GM is on a slow upstream connection.
+func _upload(kind: String, ext: String, bytes: PackedByteArray, embedded := PackedByteArray()) -> String:
+	if not _rx.is_empty():
+		return "Wait for the current map to finish downloading."
+	if not _uploading.is_empty():
+		return "A file is already being sent. Wait for it to finish."
+	if bytes.size() > MAX_DOWNLOAD:
+		return "That file exceeds the multiplayer limit of 64 MiB."
+	_uploading = {"kind": kind, "ext": ext, "bytes": bytes, "embedded": embedded, "offset": 0}
+	if Server.rpc_id(1, "c_gm_file_begin", kind, ext, bytes.size()) != OK or not _send_window():
+		_uploading = {}
+		return "Could not send the file to the server."
+	transfer_changed.emit()
+	return ""
+
+
+func transfer_status() -> String:
+	if not _uploading.is_empty():
+		return "Sending %s to server (%d%% received)" % [_uploading["kind"], _uploading.get("percent", 0)]
+	if not _rx.is_empty() and _rx["size"] > 0:
+		return "Receiving map (%d%%)" % [_rx["buf"].size() * 100 / _rx["size"]]
+	return ""
+
+
+func _send_window() -> bool:
+	var bytes: PackedByteArray = _uploading["bytes"]
+	var off: int = _uploading["offset"]
+	var limit := mini(bytes.size(), off + Defs.FILE_WINDOW)
+	while off < limit:
+		var end := mini(off + CHUNK, limit)
+		if Server.rpc_id(1, "c_gm_file_chunk", bytes.slice(off, end)) != OK:
+			return false
+		off = end
+	_uploading["offset"] = off
+	return true
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_upload_progress(received: int) -> void:
+	if _uploading.is_empty() or _uploading["offset"] != received:
+		return
+	var total: int = _uploading["bytes"].size()
+	_uploading["percent"] = received * 100 / total
+	transfer_changed.emit()
+	if received == total:
+		_srv_notice("Server is loading the %s..." % _uploading["kind"])
+		return
+	_srv_notice("Sending %s: %d%% of %s received by server." % [
+		_uploading["kind"], received * 100 / total, _size_text(total)])
+	if not _send_window():
+		_uploading = {}
+		transfer_changed.emit()
+		_srv_notice("Could not finish sending the file.")
+
+
+@rpc("authority", "call_remote", "reliable")
+func s_upload_result(message: String, accepted: bool) -> void:
+	if _uploading.is_empty():
+		return
+	var upload := _uploading
+	_uploading = {}
+	if accepted:
+		# The GM already has the exact image that was imported.
+		if upload["kind"] == "scenario":
+			_srv_map(upload["ext"], upload["embedded"])
+		else:
+			_srv_map(upload["ext"], upload["bytes"])
+	transfer_changed.emit()
+	_srv_notice(message)
 
 
 func load_map_image(path: String) -> String:
@@ -673,11 +836,14 @@ func load_map_image(path: String) -> String:
 	# before it goes over the wire: tens of megabytes is minutes on a home
 	# connection, and looks for all the world like a hang. A local game keeps
 	# the picture at full size, since nothing has to carry it.
+	var orig_size := bytes.size()
 	var shrunk := _shrink_map(bytes, ext)
 	bytes = shrunk["bytes"]
 	ext = shrunk["ext"]
-	_upload("map", ext, bytes)
-	return "Sending %s to the server (was %s)..." % [_size_text(bytes.size()), _size_text(FileAccess.get_file_as_bytes(path).size())]
+	var err := _upload("map", ext, bytes)
+	if err != "":
+		return err
+	return "Sending %s to the server (was %s)..." % [_size_text(bytes.size()), _size_text(orig_size)]
 
 
 # A map is drawn at screen size, so a huge one is trimmed and re-encoded before
@@ -688,21 +854,7 @@ const MAP_MAX := 2048
 
 
 static func _load_image_into(img: Image, bytes: PackedByteArray, ext: String) -> bool:
-	var order: Array = ["png", "jpg", "webp", "bmp"]
-	var first := "jpg" if ext == "jpeg" else ext
-	if first in order:
-		order.erase(first)
-		order.push_front(first)
-	for e: String in order:
-		var err := ERR_FILE_UNRECOGNIZED
-		match e:
-			"png": err = img.load_png_from_buffer(bytes)
-			"jpg": err = img.load_jpg_from_buffer(bytes)
-			"webp": err = img.load_webp_from_buffer(bytes)
-			"bmp": err = img.load_bmp_from_buffer(bytes)
-		if err == OK and not img.is_empty():
-			return true
-	return false
+	return Defs.decode_image_bytes(img, bytes, ext)
 
 
 static func _size_text(n: int) -> String:
@@ -736,13 +888,7 @@ func load_terrain_markers(path: String) -> String:
 		return "Could not read that file."
 	var img := Image.new()
 	var ext := path.get_extension().to_lower()
-	var err := ERR_FILE_UNRECOGNIZED
-	match ext:
-		"png": err = img.load_png_from_buffer(bytes)
-		"jpg", "jpeg": err = img.load_jpg_from_buffer(bytes)
-		"webp": err = img.load_webp_from_buffer(bytes)
-		"bmp": err = img.load_bmp_from_buffer(bytes)
-	if err != OK or img.is_empty():
+	if not Defs.decode_image_bytes(img, bytes, ext):
 		return "That file is not a PNG, JPG, WebP or BMP image."
 	var mp: Dictionary = state["map"]
 	var res := TerrainImport.build(img, Vector2(float(mp["w"]), float(mp["h"])))
@@ -768,13 +914,7 @@ func load_terrain_from_map(path: String) -> String:
 		return "Could not read that file."
 	var img := Image.new()
 	var ext := path.get_extension().to_lower()
-	var err := ERR_FILE_UNRECOGNIZED
-	match ext:
-		"png": err = img.load_png_from_buffer(bytes)
-		"jpg", "jpeg": err = img.load_jpg_from_buffer(bytes)
-		"webp": err = img.load_webp_from_buffer(bytes)
-		"bmp": err = img.load_bmp_from_buffer(bytes)
-	if err != OK or img.is_empty():
+	if not Defs.decode_image_bytes(img, bytes, ext):
 		return "That file is not a PNG, JPG, WebP or BMP image."
 	var mp: Dictionary = state["map"]
 	var res := TerrainImportMap.build(img, Vector2(float(mp["w"]), float(mp["h"])))
@@ -814,11 +954,22 @@ func _send_zones(zones: Array, counts: Dictionary) -> void:
 func save_scenario(path: String) -> String:
 	if role != "gm":
 		return "Only the Game Master can save a scenario."
-	var f := FileAccess.open(path, FileAccess.WRITE)
+	if not transfer_status().is_empty():
+		return "Finish the current file transfer before saving."
+	if state.get("phase") != "plot":
+		return "Finish or roll back the turn before saving a scenario."
+	var target := ProjectSettings.globalize_path(path)
+	var temp := "%s.tmp.%d.%d" % [target, OS.get_process_id(), Time.get_ticks_usec()]
+	var f := FileAccess.open(temp, FileAccess.WRITE)
 	if f == null:
 		return "Could not write to that location."
-	f.store_var({"magic": "BlockMove", "version": 1, "state": state, "map_bytes": map_bytes, "map_ext": map_ext})
+	var written := f.store_var({"magic": "BlockMove", "version": 1, "state": state, "map_bytes": map_bytes, "map_ext": map_ext})
+	f.flush()
+	var err := f.get_error()
 	f.close()
+	if not written or err != OK or DirAccess.rename_absolute(temp, target) != OK:
+		DirAccess.remove_absolute(temp)
+		return "Could not finish writing the scenario file."
 	return ""
 
 
@@ -827,6 +978,15 @@ func save_scenario(path: String) -> String:
 func load_scenario(path: String) -> String:
 	if role != "gm":
 		return "Only the Game Master can load a scenario."
+	if not _solo:
+		if not _uploading.is_empty():
+			return "A file is already being sent. Wait for it to finish."
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null:
+			return "Could not open that file."
+		if file.get_length() > MAX_DOWNLOAD:
+			return "That scenario exceeds the multiplayer limit of 64 MiB."
+		file.close()
 	var bytes := FileAccess.get_file_as_bytes(path)
 	if bytes.is_empty():
 		return "Could not open that file."
@@ -835,8 +995,9 @@ func load_scenario(path: String) -> String:
 	var d: Variant = buf.get_var()
 	if not (d is Dictionary) or d.get("magic") != "BlockMove" or not (d.get("state") is Dictionary):
 		return "That is not a BlockMove scenario file."
+	if int(d.get("version", 1)) > 1:
+		return "That scenario file is from a newer version of BlockMove."
 	if _solo:
 		var err := Server.load_scenario_bytes(bytes)
 		return err if err != "" else "Scenario loaded."
-	_upload("scenario", "", bytes)
-	return ""
+	return _upload("scenario", d.get("map_ext", ""), bytes, d.get("map_bytes", PackedByteArray()))

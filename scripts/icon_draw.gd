@@ -36,20 +36,19 @@ static func draw_block(ci: CanvasItem, u: Dictionary, w: float, d: float, alpha:
 		"cavalry":
 			segs.append([0, 400, 600, 0])
 		_:
-			segs.append([0, 95, 600, 95])
-	if u["branch"] != "other":
-		if u["heavy"]:
-			segs.append([95, 0, 95, 400])
-		if u["role"] == "missile":
-			segs.append([195, 50, 270, 50])
-			segs.append([335, 50, 410, 50])
-			segs.append([303, 68, 303, 143])
-		elif u["role"] == "wagon":
-			segs.append([245, 45, 355, 45])
-			segs.append([300, 15, 300, 105])
-		else:
-			segs.append([215, 15, 300, 85])
-			segs.append([300, 85, 385, 15])
+			segs.append([0, 200, 600, 200])
+	if u["heavy"]:
+		segs.append([95, 0, 95, 400])
+	if u["role"] == "missile":
+		segs.append([195, 50, 270, 50])
+		segs.append([335, 50, 410, 50])
+		segs.append([303, 68, 303, 143])
+	elif u["role"] == "wagon":
+		segs.append([245, 45, 355, 45])
+		segs.append([300, 15, 300, 105])
+	else:
+		segs.append([215, 15, 300, 85])
+		segs.append([300, 85, 385, 15])
 
 	for s: Array in segs:
 		var a := Vector2((s[0] - 300.0) * sx, (s[1] - 200.0) * sy)
@@ -88,19 +87,18 @@ static func draw_wedge(ci: CanvasItem, u: Dictionary, w: float, d: float, alpha:
 			segs.append([-0.22 * s, 0.45 * s, 0.22 * s, 0.12 * s])
 		_:
 			segs.append([-0.22 * s, 0.30 * s, 0.22 * s, 0.30 * s])
-	if u["branch"] != "other":
-		if u["heavy"]:
-			segs.append([-0.34 * s, 0.45 * s, 0.34 * s, 0.45 * s])
-		if u["role"] == "missile":
-			segs.append([-0.18 * s, 0.22 * s, -0.04 * s, 0.22 * s])
-			segs.append([0.04 * s, 0.22 * s, 0.18 * s, 0.22 * s])
-			segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
-		elif u["role"] == "wagon":
-			segs.append([-0.12 * s, 0.24 * s, 0.12 * s, 0.24 * s])
-			segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
-		else:
-			segs.append([0.0, -0.34 * s, -0.12 * s, -0.16 * s])
-			segs.append([0.0, -0.34 * s, 0.12 * s, -0.16 * s])
+	if u["heavy"]:
+		segs.append([-0.34 * s, 0.45 * s, 0.34 * s, 0.45 * s])
+	if u["role"] == "missile":
+		segs.append([-0.18 * s, 0.22 * s, -0.04 * s, 0.22 * s])
+		segs.append([0.04 * s, 0.22 * s, 0.18 * s, 0.22 * s])
+		segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
+	elif u["role"] == "wagon":
+		segs.append([-0.12 * s, 0.24 * s, 0.12 * s, 0.24 * s])
+		segs.append([0.0, 0.14 * s, 0.0, 0.34 * s])
+	else:
+		segs.append([0.0, -0.34 * s, -0.12 * s, -0.16 * s])
+		segs.append([0.0, -0.34 * s, 0.12 * s, -0.16 * s])
 
 	for seg: Array in segs:
 		ci.draw_line(Vector2(seg[0], seg[1]), Vector2(seg[2], seg[3]), ink, lw, true)

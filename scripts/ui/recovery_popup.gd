@@ -73,7 +73,7 @@ func _spin(v: float) -> SpinBox:
 
 
 func _fmt(cur: float, mx: float) -> String:
-	return "%d / %d" % [int(roundf(cur)), int(roundf(mx))]
+	return "%s / %s" % [Defs.fmt_num(cur), Defs.fmt_num(mx)]
 
 
 func refresh() -> void:
@@ -83,7 +83,7 @@ func refresh() -> void:
 		_key = ""
 		return
 	visible = true
-	var key_now := str(int(st["turn"]))
+	var key_now := "%d:%d" % [int(st["turn"]), st["recovery"].size()]
 	if key_now == _key:
 		return
 	_key = key_now
@@ -97,6 +97,8 @@ func refresh() -> void:
 	_cell("Morale regained")
 	var units: Dictionary = st["units"]
 	for row: Dictionary in st["recovery"]:
+		if not units.has(row["id"]):
+			continue
 		var u: Dictionary = units[row["id"]]
 		var name_text: String = u["name"]
 		if Defs.is_routing(u):

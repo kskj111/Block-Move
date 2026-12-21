@@ -1,0 +1,41 @@
+--- 
+
++++ 
+
+@@ -579 +579 @@
+
+-			if _wedge_may_enter(m, pos, rot, o):
++			if _wedge_may_enter(m, pos, rot, o) and wd.asks:
+@@ -581,2 +581 @@
+
+-				if wd.asks:
+-					wd.held_up = true
++				wd.held_up = true
+@@ -1167 +1165,0 @@
+
+-	ids.sort()
+@@ -1170,0 +1169,6 @@
+
++	# Resolve shortages in board order. Only co-located blocks tie on position.
++	ids.sort_custom(func(a: int, b: int) -> bool:
++		var pa: Vector2 = units[a]["pos"]
++		var pb: Vector2 = units[b]["pos"]
++		return a < b if pa == pb else pa < pb
++	)
+@@ -1173 +1177,10 @@
+
+-	for sid: int in ids:
++	# All wagons distribute first, including combined ammo and surplus
++	# refills at a single cost. Newly stocked carriers can then supply others.
++	var wagons: Array = []
++	var carriers: Array = []
++	for uid: int in ids:
++		if is_wagon(units[uid]):
++			wagons.append(uid)
++		elif is_supplier(units[uid]):
++			carriers.append(uid)
++	for sid: int in wagons + carriers:
+@@ -1175,2 +1187,0 @@
+
+-		if not is_supplier(s):
+-			continue

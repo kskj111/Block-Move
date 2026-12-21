@@ -29,11 +29,17 @@ var _press_screen := Vector2.ZERO
 var _previews := {}
 var _collapse_to := -1
 var _box_add := false
+var _shift_hit := -1
+var selected_shooters: Array = []
+var reviewing_shots := false
 var _zone_add := false
 var _zone_pts := PackedVector2Array()
 var _rect_a := Vector2.ZERO
 var _rect_b := Vector2.ZERO
 var _grab := Vector2.ZERO
+var _drag_preview_key: Array = []
+var _redraw_key: Array = []
+var _edit_poses := {}
 var _panning := false
 var _pan_last := Vector2.ZERO
 var _mouse := Vector2.ZERO
@@ -43,6 +49,7 @@ var _world_rev := -1
 var _walks := {}
 var _rout_walks := {}
 var _fill_ok := {}
+var _hatches := {}
 var _font: Font
 
 var _tl := {}
@@ -50,6 +57,7 @@ var _tl_t := 0.0
 var _tl_idx := {}
 var _last_focus := ""
 var _cam_before: Variant = null
+var _focus_tween: Tween
 
 
 func _ready() -> void:
@@ -110,11 +118,37 @@ func _steps_of(uid: int) -> Array:
 func _pose(uid: int) -> Array:
 	if playing:
 		return _tl_pose(uid)
+	if _edit_poses.has(uid):
+		return _edit_poses[uid]
 	var u: Dictionary = _units()[uid]
 	return [u["pos"], float(u["rot"])]
 
 
+func reset_session() -> void:
+	selected_shooters.clear()
+	reviewing_shots = false
+	_kill_focus_tween()
+	_cam_before = null
+	_last_focus = ""
+	playing = false
+	_tl = {}
+	_tl_idx = {}
+	_tl_t = 0.0
+	_panning = false
+	_cancel_drag()
+	sel_ids = []
+	sel_unit = -1
+	sel_zones = []
+	sel_zone = -1
+	fire_pick = ""
+	_hatches.clear()
+	_fill_ok.clear()
+	_world = null
+	_redraw_key = []
+
+
 func fit_view() -> void:
+	_kill_focus_tween()
 	var vs := get_viewport_rect().size
 	var mw := float(Game.state["map"]["w"])
 	var mh := float(Game.state["map"]["h"])
@@ -338,7 +372,7 @@ func set_mode(m: String) -> void:
 	mode = m
 	fire_pick = ""
 	_cancel_drag()
-	if m != "orders" and sel_ids.size() > 1:
+	if m not in ["orders", "units"] and sel_ids.size() > 1:
 		select(sel_unit)
 	selection_changed.emit()
 
@@ -386,8 +420,29 @@ func order_summary(uid: int) -> Dictionary:
 
 # ------------------------------------------------------------ state hooks
 
+func _kill_focus_tween() -> void:
+	if _focus_tween != null and _focus_tween.is_valid():
+		_focus_tween.kill()
+	_focus_tween = null
+
+
+func _focus_camera(pos: Vector2) -> void:
+	_kill_focus_tween()
+	_focus_tween = create_tween()
+	_focus_tween.tween_property(cam, "position", pos, 0.35)
+
+
 func _on_state() -> void:
 	var st: Dictionary = Game.state
+	if st["phase"] != "missile":
+		selected_shooters.clear()
+		if _drag == "shoot_box":
+			_cancel_drag()
+	else:
+		var pending := Game.pending_shooters()
+		selected_shooters = selected_shooters.filter(func(uid: int) -> bool: return uid in pending)
+	if _drag in ["unit_move", "unit_rot"] and (not _can_edit() or not _units().has(sel_unit)):
+		_cancel_drag()
 	if playing and not (st["phase"] in ["move", "pursue", "breakthrough"]):
 		playing = false
 	var kept: Array = sel_ids.filter(func(i: int) -> bool: return _units().has(i))
@@ -404,19 +459,18 @@ func _on_state() -> void:
 		selection_changed.emit()
 	if st["phase"] != "plot":
 		fire_pick = ""
-		if _drag in ["leg", "leg_wait", "face", "area"]:
+		if _drag in ["leg", "leg_wait", "shift_wait", "face", "area"]:
 			_cancel_drag()
-	if st["phase"] != "melee" and _cam_before != null:
-		# Put the view back where it was before the fights were shown.
-		create_tween().tween_property(cam, "position", _cam_before, 0.35)
-		_cam_before = null
-	if st["phase"] == "melee":
-		var engs: Array = st["engagements"]
-		var idx: int = st["eng_index"]
-		var key := "%d:%d" % [int(st["turn"]), idx]
-		if idx < engs.size() and key != _last_focus:
+	var e := Game.selected_melee()
+	if e.is_empty():
+		_last_focus = ""
+		if _cam_before != null:
+			_focus_camera(_cam_before)
+			_cam_before = null
+	else:
+		var key := str(e["ruling_id"])
+		if key != _last_focus:
 			_last_focus = key
-			var e: Dictionary = engs[idx]
 			if _units().has(e["a"]) and _units().has(e["b"]):
 				if _cam_before == null:
 					_cam_before = cam.position
@@ -424,7 +478,7 @@ func _on_state() -> void:
 				# Keep the fight in the lower part of the view, clear of the pop-up.
 				var drop := get_viewport_rect().size.y * 0.22
 				var target := mid + Vector2(PANEL_W * 0.5 / _zoom(), -drop / _zoom())
-				create_tween().tween_property(cam, "position", target, 0.35)
+				_focus_camera(target)
 
 
 func _on_timeline(tl: Dictionary) -> void:
@@ -437,7 +491,8 @@ func _on_timeline(tl: Dictionary) -> void:
 		_tl["duration"] = tl.get("duration", _tl.get("duration", 0.0))
 		return
 	_tl = tl
-	_tl_t = 0.0
+	# A reconnecting player may have missed the original segment.
+	_tl_t = float(tl.get("offset", 0.0))
 	_tl_idx = {}
 	playing = true
 	_cancel_drag()
@@ -473,6 +528,9 @@ func _input(ev: InputEvent) -> void:
 	if ev is InputEventMouse:
 		var me: InputEventMouse = ev
 		_mouse = me.position
+		if _drag == "shoot_box" and me is InputEventMouseButton and me.button_index == MOUSE_BUTTON_LEFT and not me.pressed:
+			_rect_b = s2w(me.position)
+			_drag_end()
 
 
 func _process(delta: float) -> void:
@@ -487,7 +545,14 @@ func _process(delta: float) -> void:
 	if _drag != "":
 		var btn := MOUSE_BUTTON_RIGHT if _drag in ["face", "unit_rot"] else MOUSE_BUTTON_LEFT
 		if Input.is_mouse_button_pressed(btn):
-			_drag_update(ms)
+			if _drag in ["leg", "face"]:
+				var preview_key := [_drag, s2w(ms), _zoom(), Game.rev,
+					Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL)]
+				if preview_key != _drag_preview_key:
+					_drag_preview_key = preview_key
+					_drag_update(ms)
+			else:
+				_drag_update(ms)
 		else:
 			_drag_end()
 	if playing:
@@ -502,7 +567,12 @@ func _process(delta: float) -> void:
 			# The server ends the movement phase itself, a moment after the
 			# timeline it sent has played; this is only a local safety net.
 			playing = false
-	queue_redraw()
+	var redraw_key := [Game.rev, cam.position, cam.zoom, get_viewport_rect().size,
+		sel_unit, sel_ids.duplicate(), sel_zone, sel_zones.duplicate(), mode, zone_tool,
+		zone_type, fire_pick, _drag, playing, Game.map_texture, visible]
+	if redraw_key != _redraw_key or _drag != "" or playing or Game.state["phase"] == "melee":
+		_redraw_key = redraw_key
+		queue_redraw()
 
 
 func _pan_keys(delta: float) -> void:
@@ -558,12 +628,20 @@ func _start_pan(sp: Vector2) -> void:
 
 
 func _can_edit() -> bool:
-	return Game.is_gm() and Game.state["phase"] != "move"
+	return Game.is_gm() and not (Game.state["phase"] in ["move", "breakthrough", "pursue"])
 
 
 func _left_press(sp: Vector2) -> void:
 	var wp := s2w(sp)
+	if Game.is_gm() and Game.state["phase"] == "missile":
+		if not reviewing_shots:
+			_start_box(wp, Input.is_key_pressed(KEY_SHIFT))
+			_drag = "shoot_box"
+		return
+	if Game.is_gm() and Game.state["phase"] == "melee" and _choose_fight(wp):
+		return
 	_press_screen = sp
+	_collapse_to = -1
 	match mode:
 		"orders":
 			if fire_pick == "target":
@@ -579,7 +657,12 @@ func _left_press(sp: Vector2) -> void:
 				_rect_b = wp
 				return
 			var hit := unit_at(wp)
-			if Input.is_key_pressed(KEY_CTRL):
+			if Input.is_key_pressed(KEY_SHIFT) and hit >= 0 and not Input.is_key_pressed(KEY_CTRL):
+				# Wait for release to distinguish toggling from a backward move.
+				_shift_hit = hit
+				_drag = "shift_wait"
+				return
+			if Input.is_key_pressed(KEY_CTRL) or (Input.is_key_pressed(KEY_SHIFT) and _ghost_at(wp) < 0):
 				if hit >= 0:
 					toggle_select(hit)
 				else:
@@ -610,8 +693,23 @@ func _left_press(sp: Vector2) -> void:
 				_start_box(wp, false)
 		"units":
 			var hit := unit_at(wp)
-			select(hit)
-			if hit >= 0 and _can_edit():
+			var additive := Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_CTRL)
+			if hit < 0:
+				if not additive:
+					select(-1)
+				_start_box(wp, additive)
+				return
+			if additive:
+				toggle_select(hit)
+				return
+			if sel_ids.size() > 1 and is_selected(hit) and _can_edit():
+				sel_unit = hit
+				_collapse_to = hit
+				selection_changed.emit()
+			else:
+				select(hit)
+			if _can_edit():
+				_capture_unit_edit()
 				_drag = "unit_move"
 				_grab = wp - _units()[hit]["pos"]
 		"terrain":
@@ -659,6 +757,7 @@ func _right_press(sp: Vector2) -> void:
 		_drag = "face"
 		_press_screen = sp
 	elif mode == "units" and sel_unit >= 0 and _can_edit():
+		_capture_unit_edit()
 		_drag = "unit_rot"
 		_press_screen = sp
 	else:
@@ -720,31 +819,52 @@ func _ghost_at(wp: Vector2) -> int:
 	return -1
 
 
+func _capture_unit_edit() -> void:
+	_edit_poses.clear()
+	for selected: int in sel_ids:
+		for uid: int in _weld_ids(selected):
+			if _units().has(uid) and not _edit_poses.has(uid):
+				var u: Dictionary = _units()[uid]
+				_edit_poses[uid] = [u["pos"], u["rot"]]
+
+
 func _cancel_drag() -> void:
-	if _drag in ["unit_move", "unit_rot"]:
-		_finish_unit_edit()
+	# The drag preview never writes to the shared solo or network copy.
+	_edit_poses.clear()
+	_drag_preview_key = []
 	_drag = ""
 	_previews = {}
 	_collapse_to = -1
 	_zone_pts = PackedVector2Array()
 
 
-# The blocks the Game Master has just dragged about in the Units tab are sent
-# to the server in one go, which places them for everyone.
 func _finish_unit_edit() -> void:
-	if not Game.is_gm() or sel_unit < 0 or not _units().has(sel_unit):
+	if not _can_edit():
 		return
 	var poses: Array = []
-	for uid: int in _weld_ids(sel_unit):
+	for uid: int in _edit_poses:
 		if _units().has(uid):
-			var u: Dictionary = _units()[uid]
-			poses.append({"id": uid, "pos": u["pos"], "rot": float(u["rot"])})
-	Game.gm_place_units(poses)
+			poses.append({"id": uid, "pos": _edit_poses[uid][0], "rot": _edit_poses[uid][1]})
+	if not poses.is_empty():
+		Game.gm_place_units(poses)
 
 
 func _drag_update(ms: Vector2) -> void:
 	var wp := s2w(ms)
 	match _drag:
+		"shift_wait":
+			if ms.distance_to(_press_screen) <= DRAG_THRESHOLD:
+				return
+			if not Game.can_control(_shift_hit):
+				_cancel_drag()
+				return
+			if not is_selected(_shift_hit):
+				select(_shift_hit)
+			else:
+				sel_unit = _shift_hit
+				selection_changed.emit()
+			_drag = "leg"
+			_previews = _build_leg(wp, true)
 		"leg_wait":
 			if ms.distance_to(_press_screen) > DRAG_THRESHOLD:
 				_drag = "leg"
@@ -753,30 +873,24 @@ func _drag_update(ms: Vector2) -> void:
 		"face":
 			if ms.distance_to(_press_screen) > DRAG_THRESHOLD or not _previews.is_empty():
 				_previews = _build_face(wp, Input.is_key_pressed(KEY_CTRL))
-		"box":
+		"box", "shoot_box":
 			_rect_b = wp
 		"unit_move":
-			var mp: Dictionary = Game.state["map"]
-			var u: Dictionary = _units()[sel_unit]
-			var was: Vector2 = u["pos"]
-			var p := wp - _grab
-			var to := Vector2(clampf(p.x, 0.0, mp["w"]), clampf(p.y, 0.0, mp["h"]))
-			# A welded cluster is one block: it moves whole, keeping its shape.
-			var delta := to - was
-			for uid: int in _weld_ids(sel_unit):
-				var ou: Dictionary = _units()[uid]
-				var op: Vector2 = ou["pos"]
-				ou["pos"] = op + delta
-			Game.touch()
+			if _collapse_to >= 0:
+				if ms.distance_to(_press_screen) <= DRAG_THRESHOLD:
+					return
+				_collapse_to = -1
+			if _edit_poses.has(sel_unit):
+				_shift_edit_poses(wp - _grab - Vector2(_edit_poses[sel_unit][0]))
 		"unit_rot":
-			var u: Dictionary = _units()[sel_unit]
-			var to: Vector2 = wp - u["pos"]
-			if to.length() > 4.0 / _zoom():
-				var ang := to.angle()
-				if Input.is_key_pressed(KEY_CTRL):
-					ang = snappedf(ang, PI / 12.0)
-				_rotate_weld(sel_unit, angle_difference(float(u["rot"]), ang))
-				Game.touch()
+			if _edit_poses.has(sel_unit):
+				var pose: Array = _edit_poses[sel_unit]
+				var to := wp - Vector2(pose[0])
+				if to.length() > 4.0 / _zoom():
+					var ang := to.angle()
+					if Input.is_key_pressed(KEY_CTRL):
+						ang = snappedf(ang, PI / 12.0)
+					_rotate_weld(sel_unit, angle_difference(float(pose[1]), ang))
 		"zone_rect", "zone_box", "area":
 			_rect_b = wp
 		"zone_free":
@@ -784,27 +898,70 @@ func _drag_update(ms: Vector2) -> void:
 				_zone_pts.append(wp)
 
 
+# Clamp a whole edit preview to the map without squashing the weld.
+func _shift_edit_poses(delta: Vector2) -> bool:
+	var mp: Dictionary = Game.state["map"]
+	var lo := Vector2(-INF, -INF)
+	var hi := Vector2(INF, INF)
+	for pose: Array in _edit_poses.values():
+		var p: Vector2 = pose[0]
+		lo = lo.max(-p)
+		hi = hi.min(Vector2(mp["w"], mp["h"]) - p)
+	if lo.x > hi.x or lo.y > hi.y:
+		return false
+	delta = delta.clamp(lo, hi)
+	for pose: Array in _edit_poses.values():
+		pose[0] += delta
+	return true
+
+
 # Turns a block, or a welded cluster whole, about the cluster's own centre.
 func _rotate_weld(uid: int, turn: float) -> void:
-	var ids := _weld_ids(uid)
-	if ids.size() < 2:
-		_units()[uid]["rot"] = float(_units()[uid]["rot"]) + turn
+	if _edit_poses.size() < 2:
+		_edit_poses[uid][1] += turn
 		return
+	var before := _edit_poses.duplicate(true)
 	var centre := Vector2.ZERO
-	for i: int in ids:
-		centre += Vector2(_units()[i]["pos"])
-	centre /= ids.size()
-	for i: int in ids:
-		var u: Dictionary = _units()[i]
-		var p: Vector2 = u["pos"]
-		u["pos"] = centre + (p - centre).rotated(turn)
-		u["rot"] = float(u["rot"]) + turn
+	for pose: Array in _edit_poses.values():
+		centre += Vector2(pose[0])
+	centre /= _edit_poses.size()
+	for pose: Array in _edit_poses.values():
+		pose[0] = centre + (Vector2(pose[0]) - centre).rotated(turn)
+		pose[1] += turn
+	if not _shift_edit_poses(Vector2.ZERO):
+		_edit_poses = before
+
+
+func _pick_shooters() -> void:
+	var pending := Game.pending_shooters()
+	var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
+	if not _box_add:
+		selected_shooters.clear()
+	if maxf(r.size.x, r.size.y) * _zoom() < DRAG_THRESHOLD:
+		var uid := unit_at(_rect_a)
+		if uid in pending:
+			if uid in selected_shooters:
+				selected_shooters.erase(uid)
+			else:
+				selected_shooters.append(uid)
+	else:
+		for uid: int in pending:
+			if r.has_point(_units()[uid]["pos"]) and uid not in selected_shooters:
+				selected_shooters.append(uid)
+	queue_redraw()
+	selection_changed.emit()
 
 
 func _drag_end() -> void:
 	var d := _drag
+	_drag_preview_key = []
 	_drag = ""
 	match d:
+		"shift_wait":
+			if _units().has(_shift_hit):
+				toggle_select(_shift_hit)
+		"shoot_box":
+			_pick_shooters()
 		"leg_wait":
 			if _collapse_to >= 0:
 				select(_collapse_to)
@@ -818,11 +975,15 @@ func _drag_end() -> void:
 				var all: Array = _units().keys()
 				all.sort()
 				for uid: int in all:
-					if r.has_point(_units()[uid]["pos"]) and Game.can_control(uid):
+					if r.has_point(_units()[uid]["pos"]) and ((mode == "units" and Game.is_gm()) or Game.can_control(uid)):
 						ids.append(uid)
 				select_many(ids, _box_add)
 		"unit_move", "unit_rot":
-			_finish_unit_edit()
+			if _collapse_to >= 0:
+				select(_collapse_to)
+			else:
+				_finish_unit_edit()
+			_edit_poses.clear()
 		"zone_rect":
 			var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
 			if r.size.x > 8.0 / _zoom() and r.size.y > 8.0 / _zoom():
@@ -931,7 +1092,7 @@ func _build_leg(wp: Vector2, back: bool) -> Dictionary:
 
 # Every selected block ends up facing the same way.
 func _build_face(wp: Vector2, snap: bool) -> Dictionary:
-	var grp := group()
+	var grp := _move_group()
 	if grp.is_empty():
 		return {}
 	var to := wp - _end_pos(_group_ref(grp))
@@ -1055,14 +1216,15 @@ func _swing_plans(grp: Array, centre: Vector2, ref: int, ang: float, k: float, b
 
 
 func _commit_group(plans: Dictionary) -> void:
+	var edits := {}
 	for uid: int in plans:
-		_commit_steps(uid, plans[uid])
+		if Game.can_control(uid):
+			edits[uid] = {"steps": _trim_steps(uid, plans[uid])}
+	Game.edit_orders(edits)
 	selection_changed.emit()
 
 
-func _commit_steps(uid: int, steps: Array) -> void:
-	if not Game.can_control(uid):
-		return
+func _trim_steps(uid: int, steps: Array) -> Array:
 	# Drop a final checkpoint that neither moves nor turns the unit.
 	if not steps.is_empty():
 		var res := Sim.walk(_get_world(), _units()[uid], steps)
@@ -1077,17 +1239,15 @@ func _commit_steps(uid: int, steps: Array) -> void:
 		var turned: bool = gh.size() > 0 and absf(angle_difference(gh[gh.size() - 1][1], prev_rot)) > 0.01
 		if not moved and not turned and last["face"] == null:
 			steps.pop_back()
-	var o: Dictionary = Game.get_orders(uid).duplicate(true)
-	o["steps"] = steps
-	Game.set_orders(uid, o)
+	return steps
 
 
 func undo_step() -> void:
 	if mode != "orders":
 		return
+	var edits := {}
 	for uid: int in _move_group():
-		var o: Dictionary = Game.get_orders(uid).duplicate(true)
-		var steps: Array = o["steps"]
+		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
 		if steps.is_empty():
 			continue
 		var last: Dictionary = steps[steps.size() - 1]
@@ -1097,15 +1257,16 @@ func undo_step() -> void:
 			last["face"] = null
 		else:
 			steps.pop_back()
-		Game.set_orders(uid, o)
+		edits[uid] = {"steps": steps}
+	Game.edit_orders(edits)
 	selection_changed.emit()
 
 
 func clear_orders() -> void:
+	var edits := {}
 	for uid: int in _move_group():
-		var o: Dictionary = Game.get_orders(uid).duplicate(true)
-		o["steps"] = []
-		Game.set_orders(uid, o)
+		edits[uid] = {"steps": []}
+	Game.edit_orders(edits)
 	selection_changed.emit()
 
 
@@ -1143,12 +1304,13 @@ func fire_at_will() -> void:
 # Applies one fire order to every selected missile block. A target is only
 # given to blocks of the other side, or of a side not allied with them.
 func _set_fire(fire: Dictionary) -> void:
+	var edits := {}
 	for uid: int in _shooters():
 		if fire["mode"] == "target" and Defs.allied(Game.state.get("allies", []), _units()[fire["target"]]["team"], _units()[uid]["team"]):
 			continue
-		var o: Dictionary = Game.get_orders(uid).duplicate(true)
-		o["fire"] = fire
-		Game.set_orders(uid, o)
+		if Game.can_control(uid):
+			edits[uid] = {"fire": fire}
+	Game.edit_orders(edits)
 	selection_changed.emit()
 
 
@@ -1249,19 +1411,24 @@ func _can_fill(z: Dictionary) -> bool:
 
 
 # Diagonal lines across a polygon, so a slope reads differently from a height.
-func _hatch(poly: PackedVector2Array, col: Color, spacing: float, width: float) -> void:
-	var bb := Rect2(poly[0], Vector2.ZERO)
-	for p in poly:
-		bb = bb.expand(p)
-	var line_col := Color(col.r, col.g, col.b, 0.5)
+func _hatch(id: int, poly: PackedVector2Array, bb: Rect2, col: Color, spacing: float, width: float) -> void:
 	var reach := bb.size.x + bb.size.y
-	var k := 0.0
-	while k < reach:
-		var a := Vector2(bb.position.x + k, bb.position.y)
-		var b := Vector2(bb.position.x + k - bb.size.y, bb.end.y)
-		for seg in Geometry2D.clip_polyline_with_polygon(PackedVector2Array([a, b]), poly):
-			draw_polyline(seg, line_col, width)
-		k += spacing
+	# Cap worst-case clipping on very large, zoomed-in slopes.
+	spacing = maxf(spacing, reach / 2048.0)
+	var saved: Array = _hatches.get(id, [])
+	if saved.is_empty() or saved[0] != poly or saved[1] != spacing:
+		var segments: Array = []
+		var k := 0.0
+		while k < reach:
+			var a := Vector2(bb.position.x + k, bb.position.y)
+			var b := Vector2(bb.position.x + k - bb.size.y, bb.end.y)
+			segments.append_array(Geometry2D.clip_polyline_with_polygon(PackedVector2Array([a, b]), poly))
+			k += spacing
+		saved = [poly, spacing, segments]
+		_hatches[id] = saved
+	var line_col := Color(col.r, col.g, col.b, 0.5)
+	for seg: PackedVector2Array in saved[2]:
+		draw_polyline(seg, line_col, width)
 
 
 func _zone_centre(z: Dictionary) -> Vector2:
@@ -1276,6 +1443,7 @@ func _zone_centre(z: Dictionary) -> Vector2:
 
 func _draw_zones() -> void:
 	var z := _zoom()
+	var view := Rect2(s2w(Vector2.ZERO), get_viewport_rect().size / z).grow(40.0 / z)
 	for zn: Dictionary in Game.state["zones"]:
 		var poly: PackedVector2Array = zn["poly"]
 		if poly.size() < 3:
@@ -1283,6 +1451,8 @@ func _draw_zones() -> void:
 		var bb := Rect2(poly[0], Vector2.ZERO)
 		for p: Vector2 in poly:
 			bb = bb.expand(p)
+		if not view.intersects(bb):
+			continue
 		# A shape that covers a couple of screen pixels is not worth drawing.
 		var span := maxf(bb.size.x, bb.size.y) * z
 		if span < 3.0:
@@ -1293,7 +1463,7 @@ func _draw_zones() -> void:
 		if _can_fill(zn):
 			draw_colored_polygon(poly, fill)
 		if zn["type"] == "slope":
-			_hatch(poly, col, 14.0 / z, 1.0 / z)
+			_hatch(zn["id"], poly, bb, col, 14.0 / z, 1.0 / z)
 		var selected: bool = (zn["id"] in sel_zones) and mode == "terrain"
 		var primary: bool = selected and zn["id"] == sel_zone
 		var line := col.lightened(0.2)
@@ -1496,7 +1666,7 @@ func move_dot(uid: int) -> String:
 	if Game.state["phase"] != "plot" or not _units().has(uid):
 		return ""
 	var u: Dictionary = _units()[uid]
-	if Defs.is_routing(u):
+	if Defs.is_routing(u) or Sim.is_square(u):
 		return ""
 	if not (Game.is_gm() or str(u["team"]) == Game.role):
 		return ""
@@ -1639,7 +1809,7 @@ func _draw_overlays() -> void:
 		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
 		draw_rect(r, Color(1.0, 0.75, 0.2, 0.15))
 		draw_rect(r, Color(1.0, 0.85, 0.3), false, 2.0 / z)
-	elif _drag == "box":
+	elif _drag in ["box", "shoot_box"]:
 		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
 		draw_rect(r, Color(0.6, 0.8, 1.0, 0.12))
 		draw_rect(r, Color(0.7, 0.85, 1.0, 0.9), false, 1.5 / z)
@@ -1656,6 +1826,12 @@ func _draw_overlays() -> void:
 			draw_line(from, to, Color(1.0, 0.9, 0.4, 0.8 * (1.0 - age / 0.45)), 2.0 / z, true)
 
 	if st["phase"] == "missile":
+		for uid: int in Game.pending_shooters():
+			var u: Dictionary = _units()[uid]
+			var poly := Sim.form_poly(u["pos"], u["rot"], u["w"] * ppm + 6.0 / z, u["d"] * ppm + 6.0 / z, u)
+			var tint := Color("52ebff") if uid in selected_shooters else Color("ffbb36")
+			_outline(poly, Color(tint, 0.3), 11.0 / z)
+			_outline(poly, tint, 3.0 / z)
 		for row: Dictionary in st["missile_report"]:
 			if _units().has(row["s"]) and _units().has(row["t"]):
 				var from: Vector2 = _units()[row["s"]]["pos"]
@@ -1664,14 +1840,62 @@ func _draw_overlays() -> void:
 				draw_circle(to, 5.0 / z, Color(1.0, 0.8, 0.3))
 
 	if st["phase"] == "melee":
-		var engs: Array = st["engagements"]
-		var idx: int = st["eng_index"]
-		if idx < engs.size():
-			var pulse := 0.7 + 0.3 * sin(Time.get_ticks_msec() / 180.0)
-			for key: String in ["a", "b"]:
-				var uid: int = engs[idx][key]
-				if not _units().has(uid):
-					continue
-				var u: Dictionary = _units()[uid]
-				var poly := Sim.form_poly(u["pos"], float(u["rot"]), float(u["w"]) * ppm + 8.0 / z, float(u["d"]) * ppm + 8.0 / z, u)
-				_outline(poly, Color(1, 1, 1, pulse), 4.0 / z)
+		_draw_melees(ppm, z)
+
+
+# Use the same screen-sized targets for drawing and picking crowded fights.
+func _fight_markers(pending: Array) -> Array[Vector2]:
+	var points: Array[Vector2] = []
+	var gap := 32.0 / _zoom()
+	for e: Dictionary in pending:
+		var p: Vector2 = (_units()[e["a"]]["pos"] + _units()[e["b"]]["pos"]) * 0.5
+		var i := 0
+		while i < points.size():
+			if points[i].distance_to(p) < gap - 0.001:
+				p.y += gap
+				i = 0
+			else:
+				i += 1
+		points.append(p)
+	return points
+
+
+func _choose_fight(wp: Vector2) -> bool:
+	var pending := Game.pending_melees()
+	var points := _fight_markers(pending)
+	var uid := unit_at(wp)
+	var nearest := INF
+	var pick := -1
+	for i in pending.size():
+		var dist := wp.distance_to(points[i]) * _zoom()
+		if dist < nearest and (dist <= 15.0 or uid in [pending[i]["a"], pending[i]["b"]]):
+			nearest = dist
+			pick = i
+	if pick < 0:
+		return false
+	Game.select_melee(pending[pick]["ruling_id"])
+	return true
+
+
+func _draw_melees(ppm: float, z: float) -> void:
+	var pending := Game.pending_melees()
+	var points := _fight_markers(pending)
+	var pulse := 0.82 + 0.18 * sin(Time.get_ticks_msec() / 240.0)
+	var drawn := {}
+	for i in pending.size():
+		var e: Dictionary = pending[i]
+		for uid: int in [e["a"], e["b"]]:
+			var u: Dictionary = _units()[uid]
+			draw_line(u["pos"], points[i], Color(1, 0.12, 0.16, 0.65), 2.0 / z, true)
+			if drawn.has(uid):
+				continue
+			drawn[uid] = true
+			var poly := Sim.form_poly(u["pos"], u["rot"], u["w"] * ppm + 6.0 / z, u["d"] * ppm + 6.0 / z, u)
+			_outline(poly, Color(1, 0, 0, 0.13 * pulse), 16.0 / z)
+			_outline(poly, Color(1, 0, 0, 0.32 * pulse), 9.0 / z)
+			_outline(poly, Color(1, 0.09, 0.13, pulse), 3.0 / z)
+	for i in pending.size():
+		var active: bool = pending[i]["ruling_id"] == Game.state.get("selected_melee", -1)
+		draw_circle(points[i], 15.0 / z, Color.GOLD if active else Color.WHITE, true, -1, true)
+		draw_circle(points[i], 12.5 / z, Color("b51226"), true, -1, true)
+		_text(points[i], str(i + 1), 14, Color.WHITE)

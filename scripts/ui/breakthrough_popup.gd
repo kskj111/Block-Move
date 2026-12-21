@@ -120,9 +120,7 @@ func _spin(key: String) -> SpinBox:
 
 
 static func _num(v: float) -> String:
-	if absf(v - roundf(v)) < 0.005:
-		return str(int(roundf(v)))
-	return "%.1f" % v
+	return Defs.fmt_num(v)
 
 
 func _ask() -> Dictionary:
@@ -153,10 +151,10 @@ func refresh() -> void:
 		var u: Dictionary = a if key == "a" else b
 		_prev[key].set_unit(u)
 		var weight := float(ask["%s_weight" % key])
-		_info[key]["label"].text = "%s\n%s\nOrg %d/%d   Morale %d/%d   Stamina %d/%d\nDensity %s   weight %s" % [
+		_info[key]["label"].text = "%s\n%s\nOrg %s/%s   Morale %s/%s   Stamina %s/%s\nDensity %s   weight %s" % [
 			u["name"], Defs.unit_class(u).capitalize(),
-			int(u["org"]), int(u["org_max"]), int(u["morale"]), int(u["morale_max"]),
-			int(u["stamina"]), int(u["stamina_max"]),
+			_num(float(u["org"])), _num(float(u["org_max"])), _num(float(u["morale"])), _num(float(u["morale_max"])),
+			_num(float(u["stamina"])), _num(float(u["stamina_max"])),
 			_num(float(u.get("density", 0.0))), _num(weight)]
 		_info[key]["row"].text = "%s deals" % u["name"]
 
@@ -179,7 +177,7 @@ func refresh() -> void:
 	_through.disabled = not gm
 
 	# Only reset the Game Master's choices when a different breakthrough comes up.
-	var key_now := "%d:%d" % [int(st["turn"]), int(ask["a"])]
+	var key_now := str(ask["ruling_id"])
 	if key_now != _key:
 		_key = key_now
 		_loading = true
@@ -196,6 +194,8 @@ func _apply(skip: bool) -> void:
 		return
 	var d := {"through": _through.button_pressed, "skip": skip}
 	for key: String in ["a", "b"]:
+		_org[key].apply()
+		_mor[key].apply()
 		d[key + "_org"] = _org[key].value if not skip else 0.0
 		d[key + "_mor"] = _mor[key].value if not skip else 0.0
 	Game.apply_breakthrough(d)

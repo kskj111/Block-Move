@@ -21,6 +21,8 @@ extends RefCounted
 # This is a reading of a painting, not a survey, so it is a first pass: it is
 # meant to be looked at and corrected, not trusted blindly.
 
+const Defs = preload("res://scripts/defs.gd")
+
 const WORK_MAX := 1200
 # The smallest traced shape worth keeping, in working pixels. Below this it is
 # texture, not terrain.
@@ -65,11 +67,12 @@ static func classify(c: Color) -> int:
 	if s < 0.16 and v > 0.70:
 		return PALE
 	# Canopy: green, from the dark leaves under the trees to the lit ones. A
-	# map's grass sits at hue 50-65, so the band starts above it.
-	if h >= 68.0 and h <= 155.0 and s >= 0.22 and v < 0.75:
+	# map's grass sits at hue 50-65, so the band starts above it and stops
+	# cleanly before pale blue water.
+	if h >= 68.0 and h < 145.0 and s >= 0.22 and v < 0.75:
 		return WOOD
 	# Water: pale and blue, and never dark.
-	if h >= 130.0 and h <= 215.0 and s < 0.34 and v >= 0.42:
+	if h >= 145.0 and h <= 215.0 and s < 0.34 and v >= 0.42:
 		return WATER
 	# Roofs and timber: warm red-brown, well saturated. The ground is a yellower
 	# brown (hue 40-65), so the band has to stop short of it.
@@ -79,7 +82,7 @@ static func classify(c: Color) -> int:
 	# open ground is a darker khaki, so the band sits above it; paper is too
 	# washed out for this and stone too grey. A broad wash becomes one rough
 	# area, while the specks painted on it are filtered away by size.
-	if h >= 30.0 and h <= 75.0 and s >= 0.20 and v >= 0.62 and v < 0.95:
+	if h >= 30.0 and h < 68.0 and s >= 0.20 and v >= 0.62 and v < 0.95:
 		return FIELD
 	# Grey stone: almost no colour left, and cool rather than warm.
 	if s < 0.20 and v >= 0.28 and (h < 40.0 or h > 175.0):
@@ -237,21 +240,35 @@ static func _close(mask: PackedByteArray, w: int, h: int) -> PackedByteArray:
 	return _erode_y(_erode_x(_dilate_y(_dilate_x(mask, w, h), w, h), w, h), w, h)
 
 
-# Traces a mask into polygons in map coordinates.
+# Traces a mask into outer polygons (holes dropped) in scaled coordinates.
 static func _trace(mask: PackedByteArray, w: int, h: int, sx: float, sy: float,
 		epsilon: float, min_area: float) -> Array:
 	var out: Array = []
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, mask)
 	var bm := BitMap.new()
 	bm.create_from_image_alpha(img, 0.5)
+	var raw: Array = []
 	for poly: PackedVector2Array in bm.opaque_to_polygons(Rect2i(0, 0, w, h), epsilon):
-		if poly.size() < 3 or _area(poly) < min_area:
+		if poly.size() >= 3:
+			raw.append(poly)
+	for i in raw.size():
+		if not Defs.is_outer_contour(raw, i):
 			continue
-		var scaled := PackedVector2Array()
-		for p: Vector2 in poly:
-			scaled.append(Vector2(p.x * sx, p.y * sy))
-		out.append(scaled)
+		var poly: PackedVector2Array = raw[i]
+		if _area(poly) < min_area:
+			continue
+		if sx == 1.0 and sy == 1.0:
+			out.append(poly)
+		else:
+			out.append(_scale_poly(poly, sx, sy))
 	return out
+
+
+static func _scale_poly(poly: PackedVector2Array, sx: float, sy: float) -> PackedVector2Array:
+	var scaled := PackedVector2Array()
+	for p: Vector2 in poly:
+		scaled.append(Vector2(p.x * sx, p.y * sy))
+	return scaled
 
 
 # Reads the map and returns {"zones": [...], "counts": {...}, "size": Vector2}
@@ -324,7 +341,8 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 2.5) -> Dictio
 		field = _grow(_close(flags[FIELD], w, h), w, h, 1)
 	if flags.has(ROOF):
 		var roof := _close(flags[ROOF], w, h)
-		for poly: PackedVector2Array in _trace(_mask_of(roof, w, h), w, h, 1.0, 1.0, epsilon, MIN_AREA):
+		var roof_min := minf(MIN_AREA, float(w * h) * BUILDING_MIN_SHARE)
+		for poly: PackedVector2Array in _trace(_mask_of(roof, w, h), w, h, 1.0, 1.0, epsilon, roof_min):
 			var share := _area(poly) / float(w * h)
 			if share < BUILDING_MIN_SHARE:
 				# Too small to be anything: a speck of texture.
@@ -339,10 +357,12 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 2.5) -> Dictio
 				continue
 			_fill(kept, poly, w, h)
 	if flags.has(FIELD) or flags.has(ROOF):
-		for poly: PackedVector2Array in _trace(_mask_of(_close(field, w, h), w, h), w, h, sx, sy, epsilon, MIN_FIELD):
+		# Evaluate _slim in working-image space so non-uniform sx/sy cannot
+		# distort the area/perimeter^2 ratio.
+		for poly: PackedVector2Array in _trace(_mask_of(_close(field, w, h), w, h), w, h, 1.0, 1.0, epsilon, MIN_FIELD):
 			if _slim(poly):
 				continue
-			zones.append({"type": "rough", "poly": poly})
+			zones.append({"type": "rough", "poly": _scale_poly(poly, sx, sy)})
 			counts["rough"] = int(counts.get("rough", 0)) + 1
 
 	# Buildings: the roof, grown so the stone walls come with it rather than
@@ -364,11 +384,12 @@ static func build(img: Image, map_size: Vector2, epsilon: float = 2.5) -> Dictio
 			if flags[STONE][p] != 0 and building[p] == 0:
 				stone[p] = 1
 		var big := float(w * h) * ROCK_MAX_SHARE
-		for poly: PackedVector2Array in _trace(_mask_of(_close(stone, w, h), w, h), w, h, sx, sy, epsilon, MIN_AREA):
+		# Keep poly in working-image coordinates until after _centre_on checks.
+		for poly: PackedVector2Array in _trace(_mask_of(_close(stone, w, h), w, h), w, h, 1.0, 1.0, epsilon, MIN_AREA):
 			if _centre_on(wood, w, h, poly) or _centre_on(field, w, h, poly):
 				continue
-			var t := "impassable" if _area(poly) < big * (sx * sy) else "rough"
-			zones.append({"type": t, "poly": poly})
+			var t := "impassable" if _area(poly) < big else "rough"
+			zones.append({"type": t, "poly": _scale_poly(poly, sx, sy)})
 			counts[t] = int(counts.get(t, 0)) + 1
 	# The building footprints themselves.
 	if flags.has(ROOF):
