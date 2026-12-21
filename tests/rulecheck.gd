@@ -166,6 +166,35 @@ func _go() -> void:
 	check("a wagon in range refills the shooter's ammo as the turn begins", units[shooter]["ammo"] == 5.0, str(units[shooter]["ammo"]))
 	check("and spends 1 surplus", units[wagon]["surplus"] == 5.0, str(units[wagon]["surplus"]))
 
+	print("A shooter annihilated by return fire")
+	# Two missile blocks that can kill each other. The doomed block's shot is
+	# applied first, then the return fire annihilates it; it must not be asked
+	# for ammo afterwards, or for anything else.
+	Game.set_orders(shooter, {"steps": [], "fire": {"mode": "none"}})
+	var doomed := _unit("red", Vector2(1400, 200), 0.0)
+	var slayer := _unit("blue", Vector2(1500, 200), PI)
+	units[doomed]["role"] = "missile"
+	units[slayer]["role"] = "missile"
+	units[doomed]["magnitude"] = 1
+	units[doomed]["org"] = 1.0
+	units[doomed]["morale"] = 1.0
+	Game.set_orders(doomed, {"steps": [], "fire": {"mode": "target", "target": slayer}})
+	Game.set_orders(slayer, {"steps": [], "fire": {"mode": "target", "target": doomed}})
+	Game.resolve_turn()
+	var exchanged: bool = await _until(func() -> bool: return Game.state["phase"] == "missile", 20.0)
+	check("both blocks fire", exchanged and Game.state["missile_report"].size() == 2, str(Game.state["missile_report"].size()))
+	var shots: Array = Game.state["missile_report"].duplicate()
+	# Make sure the doomed block's shot is the one applied first.
+	shots.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["s"]) == doomed)
+	Game.apply_missile(shots)
+	check("a shooter annihilated by the return shot is skipped quietly",
+		not units.has(doomed) and Game.state["phase"] in ["melee", "recover", "plot"],
+		"%s %s" % [units.has(doomed), Game.state["phase"]])
+	if Game.state["phase"] == "melee":
+		Game.apply_melee({"skip": true})
+	if Game.state["phase"] == "recover":
+		Game.apply_recovery([])
+
 	print("Routing fights")
 	# The shooter keeps its fire order from turn to turn, as the rules say; the
 	# section below is about routing, so have it hold fire first.

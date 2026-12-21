@@ -1006,7 +1006,7 @@ func apply_breakthrough(from_id: int, d: Dictionary) -> void:
 	# A wedge broken by what it took holds the ground it reached, locked with
 	# the block, rather than being run back to where it started the move and
 	# sent off from there. It still flees in the pursuit step.
-	if Defs.is_routing(units[a]):
+	if units.has(a) and Defs.is_routing(units[a]):
 		state["stopped"][a] = true
 	state["ask"] = {}
 	commit()
@@ -1082,6 +1082,10 @@ func movement_finished() -> void:
 
 
 func _damage(uid: int, org: float, mor: float) -> void:
+	# A casualty can take a block out of the game on the spot, so it may already
+	# be gone by the time a later blow lands.
+	if not state["units"].has(uid):
+		return
 	var u: Dictionary = state["units"][uid]
 	var had_org := float(u["org"]) > 0.0
 	var had_mor := float(u["morale"]) > 0.0
@@ -1095,7 +1099,7 @@ func _damage(uid: int, org: float, mor: float) -> void:
 		_log("  %s has no organization left: %s goes straight to morale." % [u["name"], _num(over)])
 	if had_org and float(u["org"]) <= 0.0:
 		_take_casualty(uid, "organization gone")
-	if had_mor and float(u["morale"]) <= 0.0:
+	if state["units"].has(uid) and had_mor and float(u["morale"]) <= 0.0:
 		_log("  %s breaks and routs." % u["name"])
 		_take_casualty(uid, "morale gone")
 
@@ -1103,6 +1107,9 @@ func _damage(uid: int, org: float, mor: float) -> void:
 # A casualty marker is a lasting dent in a block: it takes one when its
 # organization is broken, when its morale is broken, and every time it is made
 # to fight while routing. Enough of them and the block is cut down in size.
+# Its magnitude falls by one with each reduction, so the next one is needed a
+# marker sooner, and a block reduced to nothing at all is annihilated on the
+# spot - the same as the Game Master ticking "Unit annihilated?".
 func _take_casualty(uid: int, reason: String) -> void:
 	if not state["units"].has(uid):
 		return
@@ -1113,13 +1120,19 @@ func _take_casualty(uid: int, reason: String) -> void:
 	_log("  %s takes a casualty marker (%s): %d of %d." % [u["name"], reason, n, mag])
 	if n < mag:
 		return
-	u["casualties"] = n - mag
 	var w := float(u["w"])
 	var d := float(u["d"])
+	u["casualties"] = n - mag
+	u["magnitude"] = mag - 1
 	u["w"] = w * 0.75
 	u["d"] = d * 0.75
-	_log("  %s is cut down in size: %s x %s MU becomes %s x %s MU." % [
-		u["name"], _num(w), _num(d), _num(float(u["w"])), _num(float(u["d"]))])
+	if mag <= 1:
+		_log("  %s is cut down in size one last time: %s x %s MU becomes %s x %s MU, and it is annihilated." % [
+			u["name"], _num(w), _num(d), _num(float(u["w"])), _num(float(u["d"]))])
+		_remove_unit(uid)
+		return
+	_log("  %s is cut down in size: %s x %s MU becomes %s x %s MU, and its magnitude falls to %d." % [
+		u["name"], _num(w), _num(d), _num(float(u["w"])), _num(float(u["d"])), mag - 1])
 
 
 func apply_missile(from_id: int, rows: Array) -> void:
@@ -1139,9 +1152,13 @@ func apply_missile(from_id: int, rows: Array) -> void:
 			units[row["s"]]["name"], units[row["t"]]["name"], str(row.get("band", "?")), _num(org), _num(mor)])
 		_damage(row["t"], org, mor)
 	# Firing costs a point of ammo for the turn, however many targets it hit.
+	# A shooter on the list may have been annihilated by return fire, and it
+	# spends nothing.
 	var spent: Array = fired.keys()
 	spent.sort()
 	for sid: int in spent:
+		if not units.has(sid):
+			continue
 		var u: Dictionary = units[sid]
 		if float(u.get("ammo", 0.0)) <= 0.0:
 			continue
@@ -1305,10 +1322,13 @@ func apply_melee(from_id: int, d: Dictionary) -> void:
 			if d.get("skip", false):
 				_log("Melee %s vs %s: no damage." % [an, bn])
 			else:
-				_log("Melee: %s dealt %s org, %s morale to %s (%s)." % [
-					an, _num(d["a_org"]), _num(d["a_mor"]), bn, d["a_lvl"]])
-				_damage(e["b"], float(d["a_org"]), float(d["a_mor"]))
-				if e["mutual"]:
+				# The marker for fighting while routing can annihilate a block
+				# outright, so each side strikes only while it is still there.
+				if units.has(e["a"]) and units.has(e["b"]):
+					_log("Melee: %s dealt %s org, %s morale to %s (%s)." % [
+						an, _num(d["a_org"]), _num(d["a_mor"]), bn, d["a_lvl"]])
+					_damage(e["b"], float(d["a_org"]), float(d["a_mor"]))
+				if e["mutual"] and units.has(e["b"]) and units.has(e["a"]):
 					_log("Melee: %s dealt %s org, %s morale to %s (%s)." % [
 						bn, _num(d["b_org"]), _num(d["b_mor"]), an, d["b_lvl"]])
 					_damage(e["a"], float(d["b_org"]), float(d["b_mor"]))

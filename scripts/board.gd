@@ -1180,6 +1180,8 @@ func _draw() -> void:
 		_draw_all_orders()
 	_draw_units()
 	_draw_groups()
+	if st["phase"] == "plot":
+		_draw_ghost_tops()
 	_draw_overlays()
 
 
@@ -1325,7 +1327,9 @@ func _draw_zones() -> void:
 		draw_dashed_line(_zone_pts[_zone_pts.size() - 1], _zone_pts[0], Color(1, 1, 1, 0.6), 1.5 / z, 8.0 / z)
 
 
-func _draw_all_orders() -> void:
+# Every block whose orders are drawn on the map: blocks with plotted steps,
+# the selection, and blocks a group or a weld plans legs for.
+func _drawn_order_ids() -> Array:
 	var ids := {}
 	for uid: int in Game.state["orders"]:
 		ids[uid] = true
@@ -1336,7 +1340,11 @@ func _draw_all_orders() -> void:
 		ids[uid] = true
 	var drawn: Array = ids.keys()
 	drawn.sort()
-	for uid: int in drawn:
+	return drawn
+
+
+func _draw_all_orders() -> void:
+	for uid: int in _drawn_order_ids():
 		if _units().has(uid) and not Defs.is_routing(_units()[uid]):
 			_draw_orders(uid)
 	var uids: Array = _units().keys()
@@ -1344,6 +1352,37 @@ func _draw_all_orders() -> void:
 	for uid: int in uids:
 		if Defs.is_routing(_units()[uid]):
 			_draw_rout(uid)
+
+
+# The final ghost of each plotted route, drawn after the blocks. Keeping the
+# transparent indicator above the block makes the way it is turning - and the
+# way it will end up facing - easy to read, where underneath it was lost.
+func _draw_ghost_tops() -> void:
+	var z := _zoom()
+	var ppm := _ppm()
+	for uid: int in _drawn_order_ids():
+		if not _units().has(uid) or Defs.is_routing(_units()[uid]):
+			continue
+		var steps := _steps_of(uid)
+		if steps.is_empty():
+			continue
+		var u: Dictionary = _units()[uid]
+		var gh: Array = _walk(uid, steps)["ghosts"]
+		if gh.is_empty():
+			continue
+		var fp := Sim.span(u)
+		var w := fp.x * ppm
+		var d := fp.y * ppm
+		var col: Color = Defs.TEAM_COLORS[u["team"]].lightened(0.55)
+		var gp: Vector2 = gh[gh.size() - 1][0]
+		var grot: float = gh[gh.size() - 1][1]
+		draw_set_transform(gp, grot + PI * 0.5, Vector2.ONE)
+		IconDraw.draw_icon(self, u, w, d, 0.45)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		_outline(Sim.form_poly(gp, grot, w, d, u), col, 2.5 / z)
+		var nose := gp + Sim.fwd(grot) * (maxf(w, d) * 0.5 if (Sim.is_wedge(u) or Sim.is_square(u)) else d * 0.5)
+		draw_line(gp, nose, col, 2.0 / z, true)
+		draw_circle(gp, 3.5 / z, col)
 
 
 # Where a block with no morale will run next turn.
@@ -1402,16 +1441,16 @@ func _draw_orders(uid: int) -> void:
 			var back: bool = i < steps.size() and steps[i]["back"]
 			if gp.distance_to(prev) > 0.5:
 				_route_band(prev, gp, w, col, back, z)
-			var last := i == gh.size() - 1
-			if last:
-				draw_set_transform(gp, grot + PI * 0.5, Vector2.ONE)
-				IconDraw.draw_icon(self, u, w, d, 0.45)
-				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-			_outline(Sim.form_poly(gp, grot, w, d, u), col, (2.5 if last else 1.5) / z)
+			prev = gp
+			if i == gh.size() - 1:
+				# The final ghost - the one that shows where the block ends
+				# up facing - is drawn by _draw_ghost_tops() after the blocks,
+				# so it is not hidden under the block itself.
+				continue
+			_outline(Sim.form_poly(gp, grot, w, d, u), col, 1.5 / z)
 			var nose := gp + Sim.fwd(grot) * (maxf(w, d) * 0.5 if (Sim.is_wedge(u) or Sim.is_square(u)) else d * 0.5)
 			draw_line(gp, nose, col, 2.0 / z, true)
 			draw_circle(gp, 3.5 / z, col)
-			prev = gp
 		if is_selected(uid) or _previews.has(uid):
 			var left := float(res["budget"]) * float(u["move"])
 			var label := "%.1f MU left" % left
@@ -1449,6 +1488,40 @@ func _draw_orders(uid: int) -> void:
 				draw_arc(upos, far, TAU * i / dashes, TAU * (i + 1) / dashes, 4, fcol, 2.0 / z, true)
 
 
+# What the movement circle shows for a block: "green" while its whole allowance
+# is still there, "red" once its plotted route has spent it all, and "" in
+# between. Only orders this machine can read are counted - the Game Master sees
+# every side's, a player only their own - and a routing block takes no orders.
+func move_dot(uid: int) -> String:
+	if Game.state["phase"] != "plot" or not _units().has(uid):
+		return ""
+	var u: Dictionary = _units()[uid]
+	if Defs.is_routing(u):
+		return ""
+	if not (Game.is_gm() or str(u["team"]) == Game.role):
+		return ""
+	var budget := float(_walk(uid, _steps_of(uid))["budget"])
+	if budget >= 0.999:
+		return "green"
+	if budget <= 0.001:
+		return "red"
+	return ""
+
+
+# The movement circle sits inside the block, in its left corner on the screen.
+func _draw_move_dot(u: Dictionary, pos: Vector2, rot: float, w: float, d: float, z: float, tone: String) -> void:
+	var poly := Sim.form_poly(pos, rot, w, d, u)
+	var corner: Vector2 = poly[0]
+	for p: Vector2 in poly:
+		if p.x - corner.x < -0.5 / z or (absf(p.x - corner.x) <= 0.5 / z and p.y < corner.y):
+			corner = p
+	var rr := clampf(minf(w, d) * 0.22, 3.0 / z, 6.0 / z)
+	var t := minf(rr * 1.9 + 1.5 / z, corner.distance_to(pos) * 0.45)
+	var at := corner + (pos - corner).normalized() * t
+	draw_circle(at, rr + 1.0 / z, Color(0, 0, 0, 0.75))
+	draw_circle(at, rr, Color(0.9, 0.18, 0.18) if tone == "red" else Color(0.16, 0.82, 0.26))
+
+
 func _draw_units() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
@@ -1472,6 +1545,10 @@ func _draw_units() -> void:
 			draw_line(hull[0] + out, hull[1] + out, shield, 4.0 / z)
 			if Sim.is_wedge(u):
 				draw_line(hull[0] + out, hull[2] + out, shield, 4.0 / z)
+		# The movement circle, inside the block.
+		var dot := move_dot(uid)
+		if dot != "":
+			_draw_move_dot(u, pos, rot, w, d, z, dot)
 		if is_selected(uid):
 			var primary := uid == sel_unit or sel_ids.size() == 1
 			var sel_hull := Sim.form_poly(pos, rot, w + 6.0 / z, d + 6.0 / z, u)

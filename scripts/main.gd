@@ -671,7 +671,7 @@ func _unit_text(uid: int) -> String:
 	var mag := maxi(int(u.get("magnitude", 3)), 1)
 	var cas_col := "#ff6666" if cas >= mag - 1 else "#c8b070"
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
-	t += " (at %d it is cut down 25%%)\n" % mag
+	t += " (at %d it is cut down 25%% and its magnitude falls)\n" % mag
 	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
 	var is_wagon := str(u.get("role", "melee")) == "wagon"
 	if is_wagon or bool(u.get("supply", false)):

@@ -673,12 +673,47 @@ func _go() -> void:
 		"%s x %s -> %s x %s" % [cas_w, cas_d, units[victim]["w"], units[victim]["d"]])
 	check("and the tally starts again from nothing",
 		int(units[victim]["casualties"]) == 0, str(units[victim]["casualties"]))
+	check("and the magnitude falls with the size, so the next one comes sooner",
+		int(units[victim]["magnitude"]) == 2, str(units[victim]["magnitude"]))
+	Server._take_casualty(victim, "made to fight while routing")
+	Server._take_casualty(victim, "made to fight while routing")
+	check("a block at magnitude two is cut down again after two markers",
+		int(units[victim]["magnitude"]) == 1 and int(units[victim]["casualties"]) == 0,
+		"%s markers, magnitude %s" % [units[victim]["casualties"], units[victim]["magnitude"]])
+	# The last step of the cascade: a block already down to magnitude one is
+	# annihilated by its next marker. A fresh block is used so the checks above
+	# are not disturbed - the victim may be the same block as the hitter.
+	var doomed := _unit("red", Vector2(760, 500), 0.0)
+	units[doomed]["magnitude"] = 1
+	Server._take_casualty(doomed, "made to fight while routing")
+	check("and a block reduced to magnitude nothing is annihilated on the spot",
+		not units.has(doomed), "still there" if units.has(doomed) else "")
+	check("and the log says so", "annihilated" in "\n".join(Game.state["log"]), str(Game.state["log"].back()))
+	var sample := _unit("red", Vector2(760, 640), 0.0)
 	check("the magnitude is editable, and defaults to three",
-		int(units[hitter].get("magnitude", 0)) == 3, str(units[hitter].get("magnitude")))
+		int(units[sample].get("magnitude", 0)) == 3, str(units[sample].get("magnitude")))
 	check("quality sits alongside it, and defaults to three",
-		int(units[hitter].get("quality", 0)) == 3, str(units[hitter].get("quality")))
-	Server.set_unit_field(1, hitter, "quality", 5)
-	check("and the Game Master can set it", int(units[hitter]["quality"]) == 5, str(units[hitter]["quality"]))
+		int(units[sample].get("quality", 0)) == 3, str(units[sample].get("quality")))
+	Server.set_unit_field(1, sample, "quality", 5)
+	check("and the Game Master can set it", int(units[sample]["quality"]) == 5, str(units[sample]["quality"]))
+
+	print("Movement circles")
+	_to_plot()
+	_wipe()
+	var idle := _unit("red", Vector2(500, 400), 0.0)
+	var part := _unit("red", Vector2(500, 600), 0.0)
+	var spent := _unit("red", Vector2(500, 800), 0.0)
+	check("a block with nothing plotted carries the green circle",
+		main.board.move_dot(idle) == "green", main.board.move_dot(idle))
+	_order(part, Vector2(640, 600))
+	check("a block with only part of its move plotted carries neither",
+		main.board.move_dot(part) == "", main.board.move_dot(part))
+	_order(spent, Vector2(980, 800))
+	check("a block whose plot uses its whole move carries the red circle",
+		main.board.move_dot(spent) == "red", main.board.move_dot(spent))
+	Game.set_orders(spent, {"steps": [], "fire": {"mode": "none"}})
+	check("and giving the move back brings the green circle back",
+		main.board.move_dot(spent) == "green", main.board.move_dot(spent))
 
 	print("Solo server")
 	check("a game on one PC runs a server inside the window", Game.is_solo(), str(Game.is_solo()))
