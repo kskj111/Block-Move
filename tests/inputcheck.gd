@@ -113,6 +113,18 @@ func _go() -> void:
 	await _tap(KEY_BACKSPACE)
 	check("Backspace removes the checkpoint", _steps(pike).is_empty(), str(_steps(pike)))
 
+	var enemy := w2s(units[blue[0]]["pos"])
+	await _move(enemy)
+	await _button(enemy, MOUSE_BUTTON_RIGHT, true)
+	await _button(enemy, MOUSE_BUTTON_RIGHT, false)
+	check("right click enemy offers charge", board._alter_menu.visible and board._alter_menu.get_item_text(0) == "Charge enemy unit")
+	board._alter_menu.id_pressed.emit(board.CHARGE)
+	board._alter_menu.hide()
+	await _frames()
+	check("charge keeps attacker selected and previews route", board.sel_unit == pike and Game.get_orders(pike).get("charge") == blue[0] and not board._steps_of(pike).is_empty())
+	await _tap(KEY_BACKSPACE)
+	check("undo cancels charge", not Game.get_orders(pike).has("charge"))
+
 	await _drag(s0, s0 + Vector2(40, 0))
 	var want := start + Vector2(40.0 / z, 0)
 	check("short drag lands where released", _steps(pike).size() == 1 and _steps(pike)[0]["p"].distance_to(want) < 1.0, str(_steps(pike)))

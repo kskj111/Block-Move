@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Defs = preload("res://scripts/defs.gd")
+const Charge = preload("res://scripts/simulation/charge.gd")
 const ScenarioData = preload("res://scripts/core/scenario_data.gd")
 
 
@@ -66,6 +67,9 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			st["orders"].erase(uid)
 			continue
 		var fo: Dictionary = st["orders"][uid].get("fire", {})
+		var target: Variant = st["orders"][uid].get("charge")
+		if not target is int or not Charge.eligible(st, uid, target):
+			st["orders"][uid].erase("charge")
 		if fo.get("mode") == "target" and not st["units"].has(fo.get("target")):
 			st["orders"][uid]["fire"] = {"mode": "none"}
 	st["next_id"] = maxi(int(st.get("next_id", 1)), max_id + 1)

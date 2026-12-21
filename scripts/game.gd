@@ -818,6 +818,8 @@ func get_orders(uid: int) -> Dictionary:
 				if not copied:
 					current = current.duplicate(false)
 					copied = true
+				if edits[uid].has("steps"):
+					current.erase("charge")
 				current.merge(edits[uid], true)
 	return current
 

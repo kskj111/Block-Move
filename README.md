@@ -22,7 +22,7 @@ Anyone can press **Pause** during movement or pursuit. The server stops the boar
 
 In Play, the GM selects a connected player under **Number of Adjustments**, enters a limit, and presses **Set per turn**. Players start at zero on joining. Each turn refills their allowance. The GM has unlimited adjustments on all sides.
 
-During a pause with movement available, left-click your unit and choose **Alter orders**. This spends one adjustment immediately and cancels its future route and fire order. Plot the replacement normally. Edits to that unit are free until the GM resumes. Spent movement, stamina and shots stay spent. Routing units cannot receive orders. After movement ends there is no route to change.
+During a pause with movement available, right-click your unit and choose **Alter orders**. This spends one adjustment immediately and cancels its future route and fire order. Plot the replacement normally. Edits to that unit are free until the GM resumes. Spent movement, stamina and shots stay spent. Routing units cannot receive orders. After movement ends there is no route to change.
 
 ## Loading a multiplayer playtest
 
@@ -85,6 +85,7 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 | Plot a move | Drag from the block, or from its last ghost. A selected group moves together |
 | Move backwards | Hold Shift while dragging |
 | Set facing at the last checkpoint | Right-drag (Ctrl snaps to 15 degrees). A group all faces the same way. In a Ctrl+G group, the block you turn is the pivot and the rest swing round it |
+| Charge an enemy | Select melee blocks, right-click a visible enemy and choose **Charge enemy unit**. Backspace or Delete cancels the charge. |
 | Undo last step / clear move | Backspace / Delete (applies to the whole selection) |
 | Target a unit / fire at will / overwatch an area / hold fire | T / V / O / H (every selected missile block) |
 | Pick several terrain areas / combine them | In the Terrain tab: Ctrl-click each area, or drag a box over them; Ctrl+M combines them into one (they must all touch) |
@@ -195,6 +196,14 @@ chmod +x BlockMove BlockMoveServer
 
 The server builds carry the `dedicated_server` feature, so they always start headless and go straight into serving.
 
+## Charging a moving enemy
+
+A charge replaces the selected melee blocks' routes for this turn. Each block plots its own path. Squares, routing blocks, welded blocks and non-melee units cannot charge. Use a normal group move to keep a formation together.
+
+The preview uses the enemy's current position. During movement the charger checks the target every 0.2 seconds of simulation time. If the enemy disappears from sight, the charger continues toward the last known position. Drawing a manual route replaces the charge.
+
+The planner compares travel and turning time along routes around terrain corners, allowing for the block's footprint and terrain speed changes. If it finds no clear route when you issue the order, it keeps the previous orders. Other blocks can still stop the charge. Normal movement allowance, stamina, collision and GM combat rules apply.
+
 ## Code organisation
 
 Existing callers can keep using `Defs` and `Sim`. Edit the implementations in the following files and run `tests/test_sim.gd` to exercise the original entry points.
@@ -215,6 +224,7 @@ Existing callers can keep using `Defs` and `Sim`. Edit the implementations in th
 | `scripts/simulation/shooting.gd` | Range, armour, shot sampling and missile reports |
 | `scripts/simulation/melee.gd` | Contact faces, engagement construction and initiative order |
 | `scripts/simulation/movement.gd` | Route previews, step calculations, collision, routing, clusters and settling |
+| `scripts/simulation/charge.gd` | Melee target eligibility, route planning and visible target tracking |
 | `scripts/simulation/turn_resolution.gd` | Movement and pursuit simulation, checkpoints, interruptions and results |
 | `scripts/server/scenario_manager.gd` | Server scenario decoding and upgrades for older saves |
 | `scripts/server/state_sync.gd` | Role-specific views, including fog of war and paused orders |

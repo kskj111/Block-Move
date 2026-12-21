@@ -15,6 +15,8 @@ class Mover:
 	var d := 0.0
 	var rad := 0.0
 	var steps: Array = []
+	var charge := -1
+	var charge_goal := Vector2.INF
 	var si := 0
 	var stage := 0
 	var budget := 1.0
@@ -52,6 +54,7 @@ class Mover:
 
 class World:
 	extends RefCounted
+	var spot_mu := 0.0
 	var ppm := 1.0
 	var rect := Rect2()
 	var zones: Array = []

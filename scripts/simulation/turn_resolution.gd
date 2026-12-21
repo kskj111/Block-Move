@@ -7,6 +7,7 @@ const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
 const Shooting = preload("res://scripts/simulation/shooting.gd")
 const Melee = preload("res://scripts/simulation/melee.gd")
 const Movement = preload("res://scripts/simulation/movement.gd")
+const Charge = preload("res://scripts/simulation/charge.gd")
 const World = Types.World
 const Mover = Types.Mover
 const MoveCtx = Types.MoveCtx
@@ -48,6 +49,10 @@ static func start_move(state: Dictionary) -> MoveCtx:
 		ctx.movers.append(m)
 		ctx.by_id[uid] = m
 	ctx.overlapped = Movement._overlapping_pairs(ctx.movers)
+	for m: Mover in ctx.movers:
+		var order: Dictionary = ctx.orders.get(m.id, {})
+		if order.has("charge"):
+			Charge.assign(ctx, m, state, order["charge"])
 	ctx.clusters = Movement.make_clusters(ctx.movers, state.get("welds", []))
 	Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, 0.0, true)
 	return ctx
@@ -90,6 +95,8 @@ static func checkpoint(ctx: MoveCtx) -> Dictionary:
 	var saved := {}
 	for m: Mover in ctx.movers:
 		var data := {"paid": m.paid.duplicate(), "marks": m.marks.duplicate(), "frames": m.frames.duplicate()}
+		if m.charge >= 0:
+			data.merge({"steps":m.steps, "charge":m.charge, "charge_goal":m.charge_goal})
 		for field: String in MOTION_FIELDS:
 			data[field] = m.get(field)
 		saved[m.id] = data
@@ -128,6 +135,8 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 		var active := false
 		for m: Mover in ctx.movers:
 			m.acted = false
+			if m.charge >= 0 and not m.done and not m.halted and ctx.tick % 6 == 0:
+				Charge.refresh(ctx, m)
 			m.progressed = false
 			m.pre_pos = m.pos
 			m.pre_rot = m.rot
@@ -231,6 +240,8 @@ static func start_pursuit(state: Dictionary, leftover: Dictionary, fled: Diction
 		elif leftover.has(uid):
 			m = Movement.make_mover(wd, u, leftover[uid]["steps"])
 			m.budget = float(leftover[uid]["budget"])
+			m.charge = leftover[uid].get("charge", -1)
+			m.charge_goal = leftover[uid].get("charge_goal", Vector2.INF)
 		else:
 			m = Movement.make_mover(wd, u, [])
 		movers.append(m)
@@ -268,6 +279,8 @@ static func _leftover(movers: Array) -> Dictionary:
 		if m.si >= m.steps.size() or m.budget < 0.02:
 			continue
 		out[m.id] = {"steps": m.steps.slice(m.si), "budget": m.budget}
+		if m.charge >= 0:
+			out[m.id].merge({"charge":m.charge, "charge_goal":m.charge_goal})
 	return out
 
 

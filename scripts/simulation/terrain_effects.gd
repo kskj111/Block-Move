@@ -11,6 +11,7 @@ const Mover = Types.Mover
 static func make_world(state: Dictionary) -> World:
 	var wd := World.new()
 	var mp: Dictionary = state["map"]
+	wd.spot_mu = float(mp.get("spot_mu", 0.0))
 	wd.rect = Rect2(0.0, 0.0, float(mp["w"]), float(mp["h"]))
 	wd.ppm = float(mp["w"]) / maxf(float(mp["width_mu"]), 0.001)
 	wd.rulings = state.get("breakthroughs", {})

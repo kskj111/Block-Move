@@ -5,6 +5,7 @@ extends Node2D
 
 const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
+const Charge = preload("res://scripts/simulation/charge.gd")
 const IconDraw = preload("res://scripts/icon_draw.gd")
 
 signal selection_changed
@@ -56,6 +57,9 @@ var _tl := {}
 var _tl_t := 0.0
 var _tl_idx := {}
 var _last_focus := ""
+const ALTER := 0
+const CHARGE := 1
+var _charge_paths := {}
 var _alter_menu: PopupMenu
 var _alter_uid := -1
 var _alter_pause := -1
@@ -66,9 +70,7 @@ var _focus_tween: Tween
 func _ready() -> void:
 	_alter_menu = PopupMenu.new()
 	add_child(_alter_menu)
-	_alter_menu.id_pressed.connect(func(_id: int) -> void:
-		if Game.state["phase"] == "paused" and _alter_pause == Game.state["pause_id"]:
-			Game.pause_action("alter", _alter_uid))
+	_alter_menu.id_pressed.connect(_order_action)
 	_font = ThemeDB.fallback_font
 	cam = Camera2D.new()
 	add_child(cam)
@@ -101,6 +103,7 @@ func _get_world() -> Sim.World:
 	if _world == null or _world_rev != Game.rev:
 		_world = Sim.make_world(Game.state)
 		_world_rev = Game.rev
+		_charge_paths.clear()
 		_walks.clear()
 		_rout_walks.clear()
 	return _world
@@ -124,7 +127,15 @@ func _walk(uid: int, steps: Array) -> Dictionary:
 func _steps_of(uid: int) -> Array:
 	if _previews.has(uid):
 		return _previews[uid]
-	return Game.get_orders(uid)["steps"]
+	var order := Game.get_orders(uid)
+	var target: int = order.get("charge", -1)
+	if target >= 0 and Charge.eligible(Game.state, uid, target):
+		var wd := _get_world()
+		if not _charge_paths.has(uid):
+			var mover := Sim.make_mover(wd, _units()[uid], [])
+			_charge_paths[uid] = Charge.route(wd, mover, _units()[target]["pos"])
+		return _charge_paths[uid]
+	return order["steps"]
 
 
 func _pose(uid: int) -> Array:
@@ -469,7 +480,7 @@ func _on_state() -> void:
 		if not (sel_zone in kept_zones):
 			sel_zone = kept_zones[0] if not kept_zones.is_empty() else -1
 		selection_changed.emit()
-	if st["phase"] != "paused":
+	if st["phase"] not in ["plot", "paused"]:
 		_alter_menu.hide()
 	if st["phase"] not in ["plot", "paused"]:
 		fire_pick = ""
@@ -651,16 +662,6 @@ func _left_press(sp: Vector2) -> void:
 		var target := unit_at(wp)
 		if target >= 0 and not Game.can_control(target):
 			select(target)
-			if Game.is_gm() or Game.role == _units()[target]["team"]:
-				_alter_uid = target
-				_alter_pause = Game.state["pause_id"]
-				_alter_menu.clear()
-				_alter_menu.add_item("Alter orders")
-				var available: bool = (Game.is_gm() or Game.my_adjustments() > 0) and Game.state["budgets"].has(target) and (Game.is_gm() or not Game.state["editing"].has(target))
-				_alter_menu.set_item_disabled(0, not available)
-				_alter_menu.set_item_tooltip(0, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
-				_alter_menu.position = Vector2i(sp if _alter_menu.is_embedded() else get_viewport().get_screen_transform() * sp)
-				_alter_menu.popup()
 			return
 	if Game.is_gm() and Game.state["phase"] == "missile":
 		if not reviewing_shots:
@@ -774,7 +775,57 @@ func _start_box(wp: Vector2, additive: bool) -> void:
 	_rect_b = wp
 
 
+func _chargers(target: int) -> Array:
+	return group().filter(func(uid: int) -> bool:
+		return Charge.eligible(Game.state, uid, target) and _budget(uid) > 0.0)
+
+
+func _order_menu(sp: Vector2) -> bool:
+	var target := unit_at(s2w(sp))
+	if target < 0 or fire_pick != "" or mode != "orders":
+		return false
+	var paused: bool = Game.state["phase"] == "paused"
+	_alter_uid = target
+	_alter_pause = Game.state["pause_id"] if paused else -1
+	_alter_menu.clear()
+	if paused and not Game.can_control(target) and (Game.is_gm() or Game.role == _units()[target]["team"]):
+		_alter_menu.add_item("Alter orders", ALTER)
+		var available: bool = (Game.is_gm() or Game.my_adjustments() > 0) and Game.state["budgets"].has(target) and (Game.is_gm() or not Game.state["editing"].has(target))
+		_alter_menu.set_item_disabled(0, not available)
+		_alter_menu.set_item_tooltip(0, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
+	if not _chargers(target).is_empty():
+		_alter_menu.add_item("Charge enemy unit", CHARGE)
+		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Replace the route and follow this enemy during movement.")
+	if _alter_menu.item_count == 0:
+		return false
+	_alter_menu.position = Vector2i(sp if _alter_menu.is_embedded() else get_viewport().get_screen_transform() * sp)
+	_alter_menu.popup()
+	return true
+
+
+func _order_action(action: int) -> void:
+	var paused: bool = Game.state["phase"] == "paused"
+	if _alter_pause != (Game.state["pause_id"] if paused else -1) or not _units().has(_alter_uid):
+		return
+	if action == ALTER and paused:
+		select(_alter_uid)
+		Game.pause_action("alter", _alter_uid)
+	elif action == CHARGE:
+		var edits := {}
+		var wd := _get_world()
+		for uid: int in _chargers(_alter_uid):
+			var m := Sim.make_mover(wd, _units()[uid], [])
+			if Charge.route(wd, m, _units()[_alter_uid]["pos"]).is_empty():
+				Game.notice.emit("No clear charge route for %s." % _units()[uid]["name"])
+				continue
+			edits[uid] = {"steps":[], "charge":_alter_uid}
+		Game.edit_orders(edits)
+		selection_changed.emit()
+
+
 func _right_press(sp: Vector2) -> void:
+	if group().is_empty() and Game.state["phase"] == "paused" and _order_menu(sp):
+		return
 	if mode == "orders" and not group().is_empty() and fire_pick == "":
 		# Turning a formation pivots it about the block the drag starts on.
 		var wp := s2w(sp)
@@ -997,6 +1048,8 @@ func _drag_end() -> void:
 		"leg", "face":
 			if not _previews.is_empty():
 				_commit_group(_previews)
+			elif d == "face":
+				_order_menu(_press_screen)
 		"box":
 			var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
 			if r.size.x > 6.0 / _zoom() or r.size.y > 6.0 / _zoom():
@@ -1277,6 +1330,9 @@ func undo_step() -> void:
 	var edits := {}
 	for uid: int in _move_group():
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
+		if Game.get_orders(uid).has("charge"):
+			edits[uid] = {"steps":[]}
+			continue
 		if steps.is_empty():
 			continue
 		var last: Dictionary = steps[steps.size() - 1]
@@ -1659,6 +1715,13 @@ func _draw_orders(uid: int) -> void:
 				label += "  ·  -%.0f stamina" % float(res["stam"])
 			var end_pos: Vector2 = res["end_pos"]
 			_text(end_pos + Vector2(0, -(d * 0.5 + w * 0.5) * 0.75 - 16.0 / z), label, 13, Color(1, 1, 0.8))
+
+	var target: int = Game.get_orders(uid).get("charge", -1)
+	if _units().has(target) and not steps.is_empty() and not _previews.has(uid):
+		var end: Vector2 = _units()[target]["pos"]
+		var accent := Color(1.0, 0.48, 0.15)
+		draw_arc(end, 16.0 / z, 0.0, TAU, 32, accent, 2.5 / z, true)
+		_text(end + Vector2(20, -15) / z, "Charge", 13, accent)
 
 	var fire: Dictionary = Game.get_orders(uid).get("fire", {})
 	var fcol := Color(1.0, 0.75, 0.2, 0.9)

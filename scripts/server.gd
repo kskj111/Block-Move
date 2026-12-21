@@ -16,6 +16,7 @@ const ScenarioManager = preload("res://scripts/server/scenario_manager.gd")
 const Contours = preload("res://scripts/simulation/contours.gd")
 const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
+const Charge = preload("res://scripts/simulation/charge.gd")
 
 const Sync = preload("res://scripts/net_sync.gd")
 var _current_playback := {}
@@ -802,6 +803,7 @@ func _resume_game() -> void:
 		m.blocked = false
 		m.halted = false
 		m.done = m.steps.is_empty() or m.budget <= 0.0
+		Charge.assign(_move_ctx, m, state, get_orders(uid).get("charge"))
 	var next := _continuation
 	_continuation = ""
 	state["editing"] = {}
@@ -847,9 +849,22 @@ func _can_edit_order(from_id: int, uid: int) -> bool:
 	return not Defs.is_routing(u) and (r == "gm" or (r in Defs.TEAMS and r == u["team"] and not state["locked"][r]))
 
 
+func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
+	var clean := _clean_orders(o)
+	if o.has("charge"):
+		var target: Variant = o["charge"]
+		if not target is int or not Charge.eligible(state, uid, target):
+			return
+		if not _is_gm(from_id) and not _visible_units(peers[from_id]["role"]).has(target):
+			return
+		clean["charge"] = target
+		clean["steps"] = []
+	state["orders"][uid] = clean
+
+
 func set_orders(from_id: int, uid: int, o: Dictionary) -> void:
 	if _can_edit_order(from_id, uid):
-		state["orders"][uid] = _clean_orders(o)
+		_store_order(from_id, uid, o)
 		if state["phase"] == "paused":
 			commit()
 		else:
@@ -866,10 +881,12 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 		var merged := get_orders(uid).duplicate(false)
 		if change.has("steps") and change["steps"] is Array:
 			merged["steps"] = change["steps"]
+			merged.erase("charge")
+		if change.has("charge"):
+			merged["charge"] = change["charge"]
 		if change.has("fire") and change["fire"] is Dictionary:
 			merged["fire"] = change["fire"]
-		var clean := _clean_orders(merged)
-		state["orders"][uid] = clean
+		_store_order(from_id, uid, merged)
 	if local:
 		_echo(from_id)
 		return
@@ -1040,6 +1057,8 @@ func _apply_toggle_weld(ids: Array) -> void:
 		commit()
 		return
 	state["welds"].append(want)
+	for uid: int in want:
+		get_orders(uid).erase("charge")
 	_log("Weld of %d blocks formed; they turn as one body." % want.size(), want, team)
 	commit()
 
@@ -1084,6 +1103,8 @@ func _apply_formation(uid: int, f: String) -> void:
 	if str(u["formation"]) == f:
 		return
 	u["formation"] = f
+	if f == "square":
+		get_orders(uid).erase("charge")
 	_log("%s is in %s formation." % [u["name"], "square" if f == "square" else ("wedge" if f == "wedge" else "line")], [uid])
 	commit()
 
@@ -1498,6 +1519,7 @@ func movement_finished() -> void:
 		return
 	for uid: int in state["orders"]:
 		state["orders"][uid]["steps"] = []
+		state["orders"][uid].erase("charge")
 	var report: Array = []
 	var touched: Dictionary = state["touched"].duplicate()
 	touched.merge(_break_touched)
@@ -1987,6 +2009,7 @@ func _next_turn() -> void:
 			continue
 		var o: Dictionary = orders[uid]
 		o["steps"] = []
+		o.erase("charge")
 		var fire: Dictionary = o.get("fire", {"mode": "none"})
 		if fire.get("mode") == "target" and not units.has(fire.get("target")):
 			o["fire"] = {"mode": "none"}
@@ -2129,6 +2152,8 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 	var old_team: String = u["team"]
 	var old_role: String = u["role"]
 	Defs.apply_unit_field(u, key, v)
+	if key in ["team", "role", "formation", "morale"]:
+		_prune_charges()
 	if key == "team" and String(v) != old_team:
 		_drop_from_groups([uid])
 		_drop_from_welds([uid])
@@ -2211,6 +2236,13 @@ func set_auto_resolve(from_id: int, on: bool) -> void:
 # The Game Master allies two sides, or breaks them apart again. This can be
 # done at any time, which is the whole point: sides can switch about between
 # turns, or band together against a third.
+func _prune_charges() -> void:
+	for uid: int in state["orders"]:
+		var order := get_orders(uid)
+		if order.has("charge") and not Charge.eligible(state, uid, order["charge"]):
+			order.erase("charge")
+
+
 func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
 	if not _is_gm(from_id) or not (a in Defs.TEAMS) or not (b in Defs.TEAMS) or a == b:
 		return
@@ -2222,6 +2254,7 @@ func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
 			had = i
 	if on and had < 0:
 		allies.append([a, b])
+		_prune_charges()
 	elif not on and had >= 0:
 		allies.remove_at(had)
 	else:
@@ -2308,6 +2341,8 @@ func _remove_unit(uid: int) -> void:
 	state["units"].erase(uid)
 	state["orders"].erase(uid)
 	for other: int in state["orders"]:
+		if state["orders"][other].get("charge") == uid:
+			state["orders"][other].erase("charge")
 		var fire: Dictionary = state["orders"][other].get("fire", {})
 		if fire.get("mode") == "target" and fire.get("target") == uid:
 			state["orders"][other]["fire"] = {"mode": "none"}

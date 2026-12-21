@@ -24,6 +24,7 @@ const HELP_ORDERS := """Orders
  - Ctrl+L welds the selected blocks into one body. They must all be touching; from then on, drag any one of them and the whole cluster moves and turns as one, keeping its shape.
  - Drag from a block, or from its last ghost, to plot a move. The block turns to face the way it travels. A selected group moves together and keeps its shape, stopping short if any block cannot make the full distance.
  - Hold Shift while dragging to back up instead.
+ - Select melee blocks and right-click an enemy to charge. Right-click your block while paused to alter orders.
  - Right-drag to set the facing at the last checkpoint. Hold Ctrl to snap to 15 degrees. A group all faces the same way.
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
  - Backspace undoes the last step. Delete clears the move.
@@ -767,6 +768,11 @@ func _unit_text(uid: int) -> String:
 		t += "[color=#7ff0ff]Wedge: it drives into the block in front of it, as far as that block's back.[/color]\n"
 	elif Game.can_control(uid) or (Game.is_gm() and st["phase"] == "plot"):
 		var s := board.order_summary(uid)
+		var charge: int = Game.get_orders(uid).get("charge", -1)
+		if charge >= 0:
+			t += "Charge: %s\n" % (st["units"][charge]["name"] if st["units"].has(charge) else "target out of sight")
+		elif u["role"] == "melee" and Game.weld_members(uid).is_empty():
+			t += "Right-click an enemy to charge.\n"
 		if int(s.get("checkpoints", 0)) > 0:
 			t += "Plotted: %d checkpoint(s), %s MU left" % [int(s["checkpoints"]), _num(s["move_left"])]
 			if float(s["stam"]) > 0.05:
@@ -897,7 +903,7 @@ func _banner_text() -> String:
 		"paused":
 			if st["budgets"].is_empty():
 				return "Paused  |  Movement complete  |  Waiting for GM"
-			return "Paused  |  Click a unit to alter orders  |  Unlimited adjustments" if Game.is_gm() else "Paused  |  Click a unit to alter orders  |  %d left" % Game.my_adjustments()
+			return "Paused  |  Right-click a unit to alter orders  |  Unlimited adjustments" if Game.is_gm() else "Paused  |  Right-click a unit to alter orders  |  %d left" % Game.my_adjustments()
 		"plot":
 			if Game.is_gm():
 				var played := {}

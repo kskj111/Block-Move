@@ -306,7 +306,78 @@ func check_filtered_views() -> void:
 	check("GM view preserves authoritative state", Views.state_for(st, meta, "gm") == original and st == original)
 
 
+func check_charges() -> void:
+	var st := fresh()
+	var a := Defs.new_unit(1, "red", Vector2(300, 500))
+	var b := Defs.new_unit(2, "blue", Vector2(850, 500))
+	st["units"] = {1:a, 2:b}
+	a["move"] = 60.0
+	a["speed"] = 8.0
+	a["turn_speed"] = 180.0
+	st["orders"][1] = {"steps":[], "charge":2, "fire":{"mode":"none"}}
+	var ctx := Sim.start_move(st)
+	check("open charge goes straight to the enemy", ctx.by_id[1].steps.size() == 1)
+	var wall := Defs.new_zone(1, "impassable", rect_poly(Rect2(500, 420, 60, 250)))
+	st["zones"] = [wall]
+	ctx = Sim.start_move(st)
+	var path: Array = ctx.by_id[1].steps
+	check("charge takes shorter side around wall", path.size() >= 3 and path[0]["p"].y < 420, str(path))
+	var result := Sim.step_move(ctx)
+	var end: Vector2 = result["final"][1]["pos"]
+	check("detour reaches target without passing through it", end.x > 750 and end.x < 850 and result["final"][1]["halted"], str(end))
+	var frames: PackedFloat32Array = result["frames"][1]
+	var clear := true
+	for i in range(0, frames.size(), 4):
+		if Sim.hits_impassable(ctx.wd, Vector2(frames[i+1], frames[i+2]), frames[i+3], 60, 40):
+			clear = false
+	check("charge footprint stays clear of wall", clear)
+	wall["poly"] = rect_poly(Rect2(500, 0, 60, 1400))
+	check("sealed route holds position", Sim.run(st)["final"][1]["pos"] == a["pos"])
+	var mud := Defs.new_zone(3, "rough", rect_poly(Rect2(400, 440, 320, 120)))
+	mud["pen_light"] = 90.0
+	st["zones"] = [mud]
+	ctx = Sim.start_move(st)
+	check("fast detour beats crossing slow ground", ctx.by_id[1].steps.size() > 1)
+	mud["pen_light"] = 1.0
+	check("slight slowdown does not warrant detour", Sim.start_move(st).by_id[1].steps.size() == 1)
+	st["zones"] = [Defs.new_zone(4, "impassable", rect_poly(Rect2(872, 300, 50, 350)))]
+	a["d"] = 5.0
+	check("larger attacker can reach enemy against a wall", Sim.run(st)["final"][1]["halted"])
+	a["d"] = 2.0
+	st["zones"] = []
+	a["move"] = 4.0
+	result = Sim.run(st)
+	check("charge respects movement allowance", absf(result["final"][1]["moved"] - 4.0) < 0.01)
+	a["move"] = 60.0
+	st["map"]["spot_mu"] = 28.0
+	ctx = Sim.start_move(st)
+	ctx.by_id[2].pos = Vector2(1200, 900)
+	Sim.step_move(ctx, false, 0.5)
+	check("charge does not track a concealed target", ctx.by_id[1].charge_goal == Vector2(850, 500))
+	st["map"]["spot_mu"] = 0.0
+	b["rot"] = PI / 2
+	order(st, b, [step(Vector2(850, 600))])
+	ctx = Sim.start_move(st)
+	var saved := Sim.checkpoint(ctx)
+	Sim.step_move(ctx, false, 1.0)
+	check("charge tracks lateral movement", ctx.by_id[1].charge_goal.y > 530)
+	var ahead: Vector2 = ctx.by_id[1].pos
+	Sim.rewind_to(ctx, saved, 1.0)
+	check("charge rewind reproduces moving target", ctx.by_id[1].pos.is_equal_approx(ahead))
+	result = Sim.step_move(ctx)
+	check("moving enemy intercepted", result["final"][1]["halted"] and result["final"][1]["pos"].y > 565, str(result["final"][1]))
+	st["allies"] = [["red", "blue"]]
+	check("new alliance invalidates charge", Sim.start_move(st).by_id[1].done)
+	st["allies"] = []
+	a["formation"] = "square"
+	check("square cannot charge", Sim.start_move(st).by_id[1].done)
+	a["formation"] = "line"
+	a["role"] = "missile"
+	check("missile cannot charge", Sim.start_move(st).by_id[1].done)
+
+
 func _init() -> void:
+	check_charges()
 	check_filtered_views()
 	check_turn_resolution()
 	check_movement_preview()
