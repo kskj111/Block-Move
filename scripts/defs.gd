@@ -160,6 +160,13 @@ static func branch_move(branch: String) -> Vector2:
 	return UnitData.branch_move(branch)
 
 
+# Movement stats in the editor and save files always remain at full strength.
+static func stamina_factor(u: Dictionary) -> float:
+	var maximum := float(u.stamina_max)
+	if maximum<=0.0: return 0.5
+	return 0.5+0.5*clampf(float(u.stamina)/maximum,0.0,1.0)
+
+
 static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 	return UnitData.new_unit(id, team, pos)
 

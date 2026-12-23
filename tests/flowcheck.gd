@@ -208,77 +208,6 @@ func _go() -> void:
 	Game.delete_unit(b2)
 	check("deleting a block drops it from its group", Game.state["groups"].is_empty(), str(Game.state["groups"]))
 
-	print("Welds")
-	_to_plot()
-	_wipe()
-	var w1 := _unit("red", Vector2(500, 500), 0.0)
-	var w2 := _unit("red", Vector2(500, 600), 0.0)
-	var w3 := _unit("red", Vector2(500, 700), 0.0)
-	var apart := _unit("red", Vector2(1400, 500), 0.0)
-	for uid: int in [w1, w2, w3]:
-		Game.state["units"][uid]["move"] = 40.0
-	main.board.select_many([w1, w2, w3], false)
-	main.board.toggle_weld()
-	check("Ctrl+L welds touching blocks", Game.state["welds"].size() == 1 and Game.state["welds"][0].size() == 3, str(Game.state["welds"]))
-	check("the blocks are one mass", Sim.all_touching(Sim.make_world(Game.state), Game.state["units"], Game.state["welds"][0]))
-	main.board.select(w1)
-	var weld: Array = Game.weld_members(w1)
-	check("dragging any member finds the weld", weld.size() == 3, str(weld))
-	var wplans: Dictionary = main.board._build_weld(weld, PI / 2.0)
-	check("the weld plans a leg for every member and they can all make it",
-		wplans.size() == 3 and main.board._all_complete(wplans), str(wplans.keys()))
-	var centre := Vector2.ZERO
-	for uid: int in weld:
-		centre += Game.state["units"][uid]["pos"]
-	centre /= weld.size()
-	check("the cluster turns about its own centre", centre.distance_to(Game.state["units"][w2]["pos"]) < 0.01, str(centre))
-	var swung := true
-	for uid: int in weld:
-		var want_pos: Vector2 = centre + (Game.state["units"][uid]["pos"] - centre).rotated(PI / 2.0)
-		var res: Dictionary = Sim.walk(Sim.make_world(Game.state), Game.state["units"][uid], wplans[uid])
-		if res["end_pos"].distance_to(want_pos) > 0.5 or absf(angle_difference(res["end_rot"], PI / 2.0)) > 0.02:
-			swung = false
-	check("each block swings to its rotated place and turns with the cluster", swung, str(wplans))
-	# A weld moves as one body too, whichever block you take hold of.
-	var wlegs: Dictionary = main.board._build_leg(main.board._end_pos(w1) + Vector2(120, 0), false)
-	check("dragging one welded block gives every member a leg", wlegs.size() == 3, str(wlegs.keys()))
-	var woffs: Array = []
-	for uid: int in wlegs:
-		woffs.append(wlegs[uid][wlegs[uid].size() - 1]["p"] - Game.state["units"][uid]["pos"])
-	var wsame := true
-	for o: Vector2 in woffs:
-		if o.distance_to(woffs[0]) > 0.01:
-			wsame = false
-	check("and the whole cluster moves by one shared offset", wsame, str(woffs))
-	main.board.toggle_weld()
-	check("Ctrl+L again breaks the weld up", Game.state["welds"].is_empty(), str(Game.state["welds"]))
-	main.board.select_many([w1, apart], false)
-	main.board.toggle_weld()
-	check("blocks that are not touching cannot be welded", Game.state["welds"].is_empty(), str(Game.state["welds"]))
-	check("and the log says why", "not all touching" in "\n".join(Game.state["log"]), str(Game.state["log"].back()))
-	main.board.select_many([w1, w2, w3], false)
-	main.board.toggle_weld()
-	# A weld holds after movement has spread the blocks about.
-	Game.state["units"][w3]["pos"] = Vector2(Game.state["units"][w3]["pos"]) + Vector2(0, 600)
-	Game.touch()
-	main.board.select(w1)
-	var spread: Dictionary = main.board._build_leg(main.board._end_pos(w1) + Vector2(120, 0), false)
-	check("a weld spread apart by movement still moves as one body", spread.size() == 3, str(spread.keys()))
-	Game.state["units"][w3]["pos"] = Vector2(Game.state["units"][w3]["pos"]) - Vector2(0, 600)
-	# A block of the weld that is routing cannot be ordered, so it is left out.
-	Game.state["units"][w2]["morale"] = 0.0
-	main.board.select(w1)
-	var with_rout: Dictionary = main.board._build_leg(main.board._end_pos(w1) + Vector2(120, 0), false)
-	check("a routing block of the weld is left out and the rest still move as one",
-		with_rout.size() == 2 and not with_rout.has(w2), str(with_rout.keys()))
-	Game.state["units"][w2]["morale"] = 100.0
-	Game.delete_unit(w2)
-	check("deleting a block drops it from its weld",
-		Game.state["welds"].size() == 1 and not (w2 in Game.state["welds"][0]) and Game.state["welds"][0].size() == 2,
-		str(Game.state["welds"]))
-	Game.delete_unit(w1)
-	check("and a weld left with one block is dropped", Game.state["welds"].is_empty(), str(Game.state["welds"]))
-
 	print("Stamina over a long fight")
 	_to_plot()
 	_wipe()
@@ -318,7 +247,8 @@ func _go() -> void:
 	_wipe()
 	var rider := _unit("red", Vector2(400, 500), 0.0)
 	Game.state["units"][rider]["branch"] = "cavalry"
-	Game.state["units"][rider]["move"] = 45.0
+	# Leave room for the pass penalty while riding through the broken blocks.
+	Game.state["units"][rider]["move"] = 65.0
 	Game.state["units"][rider]["speed"] = 6.0
 	for i in 3:
 		var victim := _unit("blue", Vector2(700 + 250 * i, 500), PI)
@@ -338,6 +268,18 @@ func _go() -> void:
 	check("the rider engaged again after each block broke", rounds >= 3, str(rounds))
 	check("and rode on until its movement was gone",
 		float(Game.state["units"][rider]["pos"].x) > 1150.0, str(Game.state["units"][rider]["pos"]))
+
+	print("Ride by across an enemy front")
+	_to_plot()
+	_wipe()
+	var skirmisher := _unit("red", Vector2(300, 500), 0.0)
+	var guard := _unit("blue", Vector2(500, 592), -PI / 2.0)
+	Game.state.units[skirmisher].merge({"branch":"cavalry", "speed":20.0, "move":35.0, "ride_by":2.0}, true)
+	Game.state.units[guard].ride_by_retaliation = 3.0
+	_order(skirmisher, Vector2(700, 500))
+	Game.resolve_turn()
+	var passed := await _until(func() -> bool: return Game.state.units[guard].org < 100.0, 8.0)
+	check("ride by and retaliation apply once to organization", passed and Game.state.units[guard].org == 98.0 and Game.state.units[skirmisher].org == 97.0)
 
 	print("Terrain markers")
 	_to_plot()
@@ -532,6 +474,21 @@ func _go() -> void:
 	_resolve_first({"a_org": 1.0, "a_mor": 0.0, "b_org": 1.0, "b_mor": 0.0})
 	check("both blocks can be annihilated in the same fight", not units.has(mutual_a) and not units.has(mutual_b))
 
+	print("Charge against a wedge base")
+	_to_plot()
+	_wipe()
+	var defending_wedge := _unit("blue", Vector2(700, 500), 0.0)
+	Game.state.units[defending_wedge].formation = "wedge"
+	var rear_charger := _unit("red", Vector2(500, 500), 0.0)
+	Game.edit_orders({rear_charger:{"steps":[], "charge":defending_wedge}})
+	Game.resolve_turn()
+	var rear_contact := await _until(func() -> bool: return Game.state.phase == "melee", 10.0)
+	var base_fights: Array = Game.state.engagements
+	check("charge at the base shows the wedge receiving a one-sided rear attack",
+		rear_contact and base_fights.size() == 1 and base_fights[0].a == rear_charger
+		and base_fights[0].b == defending_wedge and base_fights[0].kind == "rear"
+		and not base_fights[0].mutual and not base_fights[0].get("overrun", false), str(base_fights))
+
 	print("A wedge that pierces a rear")
 	_to_plot()
 	_wipe()
@@ -597,11 +554,13 @@ func _go() -> void:
 	Game.state["units"][breach]["move"] = 30.0
 	var wall := _unit("blue", Vector2(700, 500), PI)
 	Game.state["units"][wall]["density"] = 9.0
+	Game.state["units"][wall]["heavy"] = true
 	_order(breach, Vector2(1200, 500))
 	Game.resolve_turn()
 	var asked: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
 	check("the movement stops and asks the Game Master", asked, Game.state["phase"])
 	var ask: Dictionary = Game.state.get("ask", {})
+	check("heavy infantry doubles full defensive weight after density bonus", ask.get("doubled", false) and ask.b_weight == 636.0 and ask.cost == 636.0 - ask.a_weight, str(ask))
 	check("and the question names both blocks, with what it will cost",
 		not ask.is_empty() and int(ask.get("a", -1)) == breach and int(ask.get("b", -1)) == wall
 			and float(ask.get("cost", 0.0)) > 0.0, str(ask))
@@ -629,6 +588,8 @@ func _go() -> void:
 	Game.state["units"][charger]["move"] = 30.0
 	Game.state["units"][charger]["speed"] = 6.0
 	var obstacle := _unit("blue", Vector2(700, 500), PI)
+	# Keep this traversal test independent of the infantry front bonus.
+	Game.state["units"][obstacle]["branch"] = "cavalry"
 	_order(charger, Vector2(1300, 500))
 	Game.resolve_turn()
 	asked = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)

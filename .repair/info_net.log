@@ -1,6 +1,0 @@
-Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
-
-ERROR: Failed to read the root certificate store.
-   at: get_system_ca_certificates (platform/windows/os_windows.cpp:2582)
-["NOTIFICATION_POSTINITIALIZE", "NOTIFICATION_PREDELETE", "NOTIFICATION_EXTENSION_RELOADED", "CONNECT_DEFERRED", "CONNECT_PERSIST", "CONNECT_ONE_SHOT", "CONNECT_REFERENCE_COUNTED", "CONNECT_APPEND_SOURCE_OBJECT", "COMPRESS_NONE", "COMPRESS_RANGE_CODER", "COMPRESS_FASTLZ", "COMPRESS_ZLIB", "COMPRESS_ZSTD", "EVENT_ERROR", "EVENT_NONE", "EVENT_CONNECT", "EVENT_DISCONNECT", "EVENT_RECEIVE", "HOST_TOTAL_SENT_DATA", "HOST_TOTAL_SENT_PACKETS", "HOST_TOTAL_RECEIVED_DATA", "HOST_TOTAL_RECEIVED_PACKETS"]
-[{ "name": "host", "class_name": &"ENetConnection", "type": 24, "hint": 17, "hint_string": "ENetConnection", "usage": 0 }]

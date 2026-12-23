@@ -82,6 +82,10 @@ func _ready() -> void:
 	solo_btn.text = "Start a local game as Game Master"
 	solo_btn.pressed.connect(_on_solo)
 	vb.add_child(solo_btn)
+	var ranks := Button.new()
+	ranks.text = "Play the soldier collision demo"
+	ranks.pressed.connect(func(): set_status(Game.start_solo(_player_name(),true)))
+	vb.add_child(ranks)
 	var shint := Label.new()
 	shint.text = "Runs a server inside this window for a game on one PC: the Game Master can plot for any side. Nothing is opened to the network."
 	shint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

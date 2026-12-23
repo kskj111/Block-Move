@@ -27,6 +27,8 @@ var playing := false
 
 var _drag := ""
 var _press_screen := Vector2.ZERO
+var _front_start := Vector2.ZERO
+var break_ranks := false
 var _previews := {}
 var _collapse_to := -1
 var _box_add := false
@@ -59,7 +61,10 @@ var _tl_idx := {}
 var _last_focus := ""
 const ALTER := 0
 const CHARGE := 1
+const ATTACH := 2
+const DETACH := 3
 var _charge_paths := {}
+var _charge_lanes := {}
 var _alter_menu: PopupMenu
 var _alter_uid := -1
 var _alter_pause := -1
@@ -104,6 +109,7 @@ func _get_world() -> Sim.World:
 		_world = Sim.make_world(Game.state)
 		_world_rev = Game.rev
 		_charge_paths.clear()
+		_charge_lanes.clear()
 		_walks.clear()
 		_rout_walks.clear()
 	return _world
@@ -115,11 +121,12 @@ func _budget(uid: int) -> float:
 
 func _walk(uid: int, steps: Array) -> Dictionary:
 	var wd := _get_world()
-	var key := hash(steps)
+	var charging := not _previews.has(uid) and (Game.get_orders(uid).has("charge") or Game.get_orders(uid).has("attach"))
+	var key := hash([steps, charging])
 	var c: Variant = _walks.get(uid)
 	if c != null and c["key"] == key:
 		return c["res"]
-	var res := Sim.walk(wd, _units()[uid], steps, _budget(uid))
+	var res := Sim.walk(wd, _units()[uid], steps, _budget(uid), charging)
 	_walks[uid] = {"key": key, "res": res}
 	return res
 
@@ -128,12 +135,19 @@ func _steps_of(uid: int) -> Array:
 	if _previews.has(uid):
 		return _previews[uid]
 	var order := Game.get_orders(uid)
-	var target: int = order.get("charge", -1)
-	if target >= 0 and Charge.eligible(Game.state, uid, target):
+	var target: int = order.get("charge", order.get("attach",-1))
+	if target >= 0 and (Charge.eligible(Game.state, uid, target) or Server.Commanders.eligible(Game.state,uid,target)):
 		var wd := _get_world()
 		if not _charge_paths.has(uid):
 			var mover := Sim.make_mover(wd, _units()[uid], [])
-			_charge_paths[uid] = Charge.route(wd, mover, _units()[target]["pos"])
+			if order.has("charge"):
+				var key := "%s:%d" % [mover.team,target]
+				if not _charge_lanes.has(key):
+					var orders := {}
+					for id in _units(): orders[id] = Game.get_orders(id)
+					_charge_lanes[key] = Charge.reservations(wd,Game.state,orders,mover.team,target)
+				mover.frontage = _charge_lanes[key].get(uid,{})
+			_charge_paths[uid] = Charge.preview(wd, mover, target, _units())
 		return _charge_paths[uid]
 	return order["steps"]
 
@@ -290,39 +304,14 @@ func toggle_group() -> void:
 	Game.toggle_group(ids)
 
 
-# Welds the selected blocks into one body for moving and turning, or breaks
-# the weld. One block on its own lets that block out of the weld it is in.
-func toggle_weld() -> void:
-	if mode != "orders" and mode != "units":
-		return
-	var ids := group()
-	if ids.is_empty():
-		return
-	Game.toggle_weld(ids)
+func planned_unit(uid: int) -> Dictionary:
+	var u: Dictionary = _units()[uid]
+	return Server.Soldiers.planned(u,Game.get_orders(uid).steps,_ppm())
 
 
-# The welded cluster a block belongs to. A weld is made on blocks that touch,
-# and holds from then on: it is one body until you break it up, however the
-# blocks are later spread about.
-func _weld_ids(uid: int) -> Array:
-	var w: Array = Game.weld_members(uid)
-	return w if w.size() >= 2 else [uid]
-
-
-# The blocks of the weld that can take an order now, for plotting a move.
-func _weld_group(grp: Array) -> Array:
-	if grp.is_empty():
-		return []
-	var mine: Array = _weld_ids(_group_ref(grp)).filter(func(uid: int) -> bool: return Game.can_control(uid))
-	return mine if mine.size() >= 2 else []
-
-
-# The blocks a move or a turn applies to: a welded cluster acts as one body,
-# whichever of its blocks you take hold of. A square holds its ground.
 func _move_group() -> Array:
 	var grp := group()
-	var weld := _weld_group(grp)
-	var out: Array = (weld if not weld.is_empty() else grp).filter(func(uid: int) -> bool: return not Sim.is_square(_units()[uid]))
+	var out: Array = grp.filter(func(uid: int) -> bool: return not Sim.is_square(planned_unit(uid)))
 	return out
 
 
@@ -332,15 +321,14 @@ func set_formation(f: String) -> void:
 		Game.set_formation(uid, f)
 
 
-# True when two blocks are in the same formation or the same weld.
+# True when two blocks are in the same formation.
 func _same_body(a: int, b: int) -> bool:
 	if a == b:
 		return true
 	var g: Array = Game.group_members(a)
 	if not g.is_empty() and b in g:
 		return true
-	var w: Array = Game.weld_members(a)
-	return not w.is_empty() and b in w
+	return false
 
 
 func _group_ref(grp: Array) -> int:
@@ -402,6 +390,29 @@ func set_mode(m: String) -> void:
 
 func unit_at(wp: Vector2) -> int:
 	var ppm := _ppm()
+	var badge := -1
+	var closest := maxf(6.0/_zoom(),0.25*ppm)
+	for id: int in _units():
+		if _units()[id].role!="commander": continue
+		var distance := wp.distance_to(_pose(id)[0])
+		if distance<=closest:
+			badge = id
+			closest = distance
+	# After interpenetration the block hulls can coincide. A figure still
+	# selects its own formation, including one outside its nominal outline.
+	var frame := rank_frame()
+	for id: int in _units():
+		if frame.has(id):
+			for point in frame[id].p:
+				if wp.distance_to(point)<=frame[id].r: return id
+		elif _rank_positions().has(id):
+			var u: Dictionary = _units()[id]
+			var saved: Dictionary = _rank_positions()[id]
+			var g := Server.Soldiers.layout(u,ppm)
+			if saved.slots!=g.spots or g.r!=saved.r: continue
+			var local := (wp-Vector2(u.pos)).rotated(-float(u.rot))
+			for offset in saved.offsets:
+				if local.distance_to(offset)<=saved.r: return id
 	var found := -1
 	var ids: Array = _units().keys()
 	ids.sort()
@@ -411,7 +422,7 @@ func unit_at(wp: Vector2) -> int:
 		var fp := Sim.span(u)
 		if Sim.point_in_unit(wp, ps[0], ps[1], fp.x * ppm, fp.y * ppm):
 			found = uid
-	return found
+	return found if found>=0 else badge
 
 
 func zone_at(wp: Vector2) -> int:
@@ -437,8 +448,7 @@ func order_summary(uid: int) -> Dictionary:
 		return {}
 	var steps := _steps_of(uid)
 	var res := _walk(uid, steps)
-	var u: Dictionary = _units()[uid]
-	return {"checkpoints": steps.size(), "move_left": float(res["budget"]) * float(u["move"]), "stam": float(res["stam"])}
+	return {"checkpoints": steps.size(), "move_left": res.move_left, "stam": float(res["stam"])}
 
 
 # ------------------------------------------------------------ state hooks
@@ -466,8 +476,9 @@ func _on_state() -> void:
 		selected_shooters = selected_shooters.filter(func(uid: int) -> bool: return uid in pending)
 	if _drag in ["unit_move", "unit_rot"] and (not _can_edit() or not _units().has(sel_unit)):
 		_cancel_drag()
-	if playing and not (st["phase"] in ["move", "pursue", "breakthrough"]):
+	if st.phase not in ["move","pursue"]:
 		playing = false
+		_tl = {}
 	var kept: Array = sel_ids.filter(func(i: int) -> bool: return _units().has(i))
 	if kept.size() != sel_ids.size() or (sel_unit >= 0 and not _units().has(sel_unit)):
 		sel_ids = kept
@@ -484,7 +495,7 @@ func _on_state() -> void:
 		_alter_menu.hide()
 	if st["phase"] not in ["plot", "paused"]:
 		fire_pick = ""
-		if _drag in ["leg", "leg_wait", "shift_wait", "face", "area"]:
+		if _drag in ["leg", "leg_wait", "shift_wait", "face", "reform", "area"]:
 			_cancel_drag()
 	var e := Game.selected_melee()
 	if e.is_empty():
@@ -507,14 +518,7 @@ func _on_state() -> void:
 
 
 func _on_timeline(tl: Dictionary) -> void:
-	if bool(tl.get("append", false)) and playing:
-		# The movement has been held at a breakthrough and has now been run on
-		# further. The new frames are a superset of the ones already playing,
-		# so swapping them in keeps the animation going from where it is.
-		_tl["frames"] = tl.get("frames", {})
-		_tl["shots"] = tl.get("shots", [])
-		_tl["duration"] = tl.get("duration", _tl.get("duration", 0.0))
-		return
+	# A segment has its own frame indices, even on a continuous clock.
 	_tl = tl
 	# A reconnecting player may have missed the original segment.
 	_tl_t = float(tl.get("offset", 0.0))
@@ -553,8 +557,15 @@ func _input(ev: InputEvent) -> void:
 	if ev is InputEventMouse:
 		var me: InputEventMouse = ev
 		_mouse = me.position
-		if _drag == "shoot_box" and me is InputEventMouseButton and me.button_index == MOUSE_BUTTON_LEFT and not me.pressed:
+		if _drag == "reform" and me is InputEventMouseButton and me.button_index == MOUSE_BUTTON_RIGHT and not me.pressed:
+			_drag_update(me.position)
+			_drag_end()
+		elif _drag == "shoot_box" and me is InputEventMouseButton and me.button_index == MOUSE_BUTTON_LEFT and not me.pressed:
 			_rect_b = s2w(me.position)
+			_drag_end()
+		elif _drag in ["leg_wait", "leg", "shift_wait"] and me is InputEventMouseButton and me.button_index == MOUSE_BUTTON_LEFT and not me.pressed:
+			# A fast drag can pass the blocker between the last frame and release.
+			_drag_update(me.position)
 			_drag_end()
 
 
@@ -568,9 +579,9 @@ func _process(delta: float) -> void:
 		else:
 			_panning = false
 	if _drag != "":
-		var btn := MOUSE_BUTTON_RIGHT if _drag in ["face", "unit_rot"] else MOUSE_BUTTON_LEFT
+		var btn := MOUSE_BUTTON_RIGHT if _drag in ["face", "unit_rot", "reform"] else MOUSE_BUTTON_LEFT
 		if Input.is_mouse_button_pressed(btn):
-			if _drag in ["leg", "face"]:
+			if _drag in ["leg", "face", "reform"]:
 				var preview_key := [_drag, s2w(ms), _zoom(), Game.rev,
 					Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL)]
 				if preview_key != _drag_preview_key:
@@ -583,12 +594,7 @@ func _process(delta: float) -> void:
 	if playing:
 		var dur := float(_tl.get("duration", 0.0))
 		_tl_t += delta
-		if String(Game.state.get("phase", "")) == "breakthrough":
-			# Held at a breakthrough. Keep the last frame where it is and hold
-			# the clock there too, so when the Game Master's ruling comes back
-			# the movement carries on from this spot rather than starting over.
-			_tl_t = minf(_tl_t, dur)
-		elif _tl_t >= dur + 2.0:
+		if _tl_t >= dur + 2.0:
 			# The server ends the movement phase itself, a moment after the
 			# timeline it sent has played; this is only a local safety net.
 			playing = false
@@ -634,7 +640,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			MOUSE_BUTTON_LEFT:
 				_left_press(mb.position)
 			MOUSE_BUTTON_RIGHT:
-				_right_press(mb.position)
+				_right_press(mb.position, mb.ctrl_pressed)
 	elif ev is InputEventKey and ev.pressed and not ev.echo:
 		var kev: InputEventKey = ev
 		_key(kev.keycode)
@@ -653,7 +659,7 @@ func _start_pan(sp: Vector2) -> void:
 
 
 func _can_edit() -> bool:
-	return Game.is_gm() and not Game.state.get("movement_paused", false) and not (Game.state["phase"] in ["move", "breakthrough", "pursue"])
+	return Game.is_gm() and Game.state.phase == "plot"
 
 
 func _left_press(sp: Vector2) -> void:
@@ -717,7 +723,7 @@ func _left_press(sp: Vector2) -> void:
 					_drag = "leg_wait"
 				return
 			select(hit)
-			if hit >= 0 and Game.can_control(hit) and not Sim.is_square(_units()[hit]):
+			if hit >= 0 and Game.can_control(hit) and not Sim.is_square(planned_unit(hit)):
 				_drag = "leg_wait"
 			elif hit < 0:
 				_start_box(wp, false)
@@ -788,6 +794,11 @@ func _order_menu(sp: Vector2) -> bool:
 	_alter_uid = target
 	_alter_pause = Game.state["pause_id"] if paused else -1
 	_alter_menu.clear()
+	if Game.state.phase=="plot" and Game.can_control(target) and _units()[target].has("commander") and (is_selected(target) or group().is_empty()):
+		var pending: bool = Game.get_orders(target).get("detach",false)
+		_alter_menu.add_item("Cancel detach commander" if pending else "Detach commander",DETACH)
+	if group().size()==1 and Server.Commanders.eligible(Game.state,sel_unit,target):
+		_alter_menu.add_item("Attach to %s" % _units()[target].name, ATTACH)
 	if paused and not Game.can_control(target) and (Game.is_gm() or Game.role == _units()[target]["team"]):
 		_alter_menu.add_item("Alter orders", ALTER)
 		var available: bool = (Game.is_gm() or Game.my_adjustments() > 0) and Game.state["budgets"].has(target) and (Game.is_gm() or not Game.state["editing"].has(target))
@@ -795,7 +806,7 @@ func _order_menu(sp: Vector2) -> bool:
 		_alter_menu.set_item_tooltip(0, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
 	if not _chargers(target).is_empty():
 		_alter_menu.add_item("Charge enemy unit", CHARGE)
-		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Replace the route and follow this enemy during movement.")
+		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Charge this enemy. Units share available frontage and approach open flanks.")
 	if _alter_menu.item_count == 0:
 		return false
 	_alter_menu.position = Vector2i(sp if _alter_menu.is_embedded() else get_viewport().get_screen_transform() * sp)
@@ -807,26 +818,34 @@ func _order_action(action: int) -> void:
 	var paused: bool = Game.state["phase"] == "paused"
 	if _alter_pause != (Game.state["pause_id"] if paused else -1) or not _units().has(_alter_uid):
 		return
-	if action == ALTER and paused:
+	if action==DETACH and Game.state.phase=="plot" and Game.can_control(_alter_uid) and _units()[_alter_uid].has("commander"):
+		Game.edit_orders({_alter_uid:{"detach":not Game.get_orders(_alter_uid).get("detach",false)}})
+		selection_changed.emit()
+	elif action==ATTACH and Game.can_control(sel_unit) and Server.Commanders.eligible(Game.state,sel_unit,_alter_uid):
+		Game.edit_orders({sel_unit:{"steps":[],"attach":_alter_uid}})
+		selection_changed.emit()
+	elif action == ALTER and paused:
 		select(_alter_uid)
 		Game.pause_action("alter", _alter_uid)
 	elif action == CHARGE:
 		var edits := {}
-		var wd := _get_world()
 		for uid: int in _chargers(_alter_uid):
-			var m := Sim.make_mover(wd, _units()[uid], [])
-			if Charge.route(wd, m, _units()[_alter_uid]["pos"]).is_empty():
-				Game.notice.emit("No clear charge route for %s." % _units()[uid]["name"])
-				continue
 			edits[uid] = {"steps":[], "charge":_alter_uid}
 		Game.edit_orders(edits)
 		selection_changed.emit()
 
 
-func _right_press(sp: Vector2) -> void:
+func _right_press(sp: Vector2, ctrl := false) -> void:
+	if group().is_empty() and Game.state.phase=="plot" and _order_menu(sp):
+		return
 	if group().is_empty() and Game.state["phase"] == "paused" and _order_menu(sp):
 		return
 	if mode == "orders" and not group().is_empty() and fire_pick == "":
+		if ctrl and group().size()==1 and _units()[group()[0]].role!="commander":
+			_drag = "reform"
+			_press_screen = sp
+			_front_start = s2w(sp)
+			return
 		# Turning a formation pivots it about the block the drag starts on.
 		var wp := s2w(sp)
 		var hit := unit_at(wp)
@@ -874,9 +893,6 @@ func _key(code: int) -> void:
 		KEY_G:
 			if Input.is_key_pressed(KEY_CTRL):
 				toggle_group()
-		KEY_L:
-			if Input.is_key_pressed(KEY_CTRL):
-				toggle_weld()
 		KEY_M:
 			if Input.is_key_pressed(KEY_CTRL):
 				merge_zones()
@@ -892,7 +908,7 @@ func _ghost_at(wp: Vector2) -> int:
 		if steps.is_empty():
 			continue
 		var res := _walk(uid, steps)
-		var u: Dictionary = _units()[uid]
+		var u := planned_unit(uid)
 		var fp := Sim.span(u)
 		if Sim.point_in_unit(wp, res["end_pos"], res["end_rot"], fp.x * ppm, fp.y * ppm):
 			return uid
@@ -901,11 +917,10 @@ func _ghost_at(wp: Vector2) -> int:
 
 func _capture_unit_edit() -> void:
 	_edit_poses.clear()
-	for selected: int in sel_ids:
-		for uid: int in _weld_ids(selected):
-			if _units().has(uid) and not _edit_poses.has(uid):
-				var u: Dictionary = _units()[uid]
-				_edit_poses[uid] = [u["pos"], u["rot"]]
+	for uid: int in sel_ids:
+		if _units().has(uid) and not _edit_poses.has(uid):
+			var u: Dictionary = _units()[uid]
+			_edit_poses[uid] = [u["pos"], u["rot"]]
 
 
 func _cancel_drag() -> void:
@@ -948,8 +963,11 @@ func _drag_update(ms: Vector2) -> void:
 		"leg_wait":
 			if ms.distance_to(_press_screen) > DRAG_THRESHOLD:
 				_drag = "leg"
+				_previews = _build_leg(wp, Input.is_key_pressed(KEY_SHIFT))
 		"leg":
 			_previews = _build_leg(wp, Input.is_key_pressed(KEY_SHIFT))
+		"reform":
+			_previews = _build_reform(wp)
 		"face":
 			if ms.distance_to(_press_screen) > DRAG_THRESHOLD or not _previews.is_empty():
 				_previews = _build_face(wp, Input.is_key_pressed(KEY_CTRL))
@@ -970,7 +988,7 @@ func _drag_update(ms: Vector2) -> void:
 					var ang := to.angle()
 					if Input.is_key_pressed(KEY_CTRL):
 						ang = snappedf(ang, PI / 12.0)
-					_rotate_weld(sel_unit, angle_difference(float(pose[1]), ang))
+					_rotate_selection(sel_unit, angle_difference(float(pose[1]), ang))
 		"zone_rect", "zone_box", "area":
 			_rect_b = wp
 		"zone_free":
@@ -978,7 +996,7 @@ func _drag_update(ms: Vector2) -> void:
 				_zone_pts.append(wp)
 
 
-# Clamp a whole edit preview to the map without squashing the weld.
+# Clamp a whole edit preview to the map while preserving spacing.
 func _shift_edit_poses(delta: Vector2) -> bool:
 	var mp: Dictionary = Game.state["map"]
 	var lo := Vector2(-INF, -INF)
@@ -995,8 +1013,8 @@ func _shift_edit_poses(delta: Vector2) -> bool:
 	return true
 
 
-# Turns a block, or a welded cluster whole, about the cluster's own centre.
-func _rotate_weld(uid: int, turn: float) -> void:
+# Turns the selection about the cluster's own centre.
+func _rotate_selection(uid: int, turn: float) -> void:
 	if _edit_poses.size() < 2:
 		_edit_poses[uid][1] += turn
 		return
@@ -1045,7 +1063,7 @@ func _drag_end() -> void:
 		"leg_wait":
 			if _collapse_to >= 0:
 				select(_collapse_to)
-		"leg", "face":
+		"leg", "face", "reform":
 			if not _previews.is_empty():
 				_commit_group(_previews)
 			elif d == "face":
@@ -1138,9 +1156,12 @@ func _legs(grp: Array, delta: Vector2, back: bool) -> Dictionary:
 	return out
 
 
-func _all_complete(legs: Dictionary) -> bool:
+func _all_complete(legs: Dictionary, allow_detours := false) -> bool:
 	for uid: int in legs:
-		if not Sim.walk(_get_world(), _units()[uid], legs[uid], _budget(uid))["complete"]:
+		var res := Sim.walk(_get_world(), _units()[uid], legs[uid], _budget(uid))
+		if allow_detours and (res["route_pending"] or res["detoured"]):
+			continue
+		if not res["complete"]:
 			return false
 	return true
 
@@ -1155,21 +1176,49 @@ func _build_leg(wp: Vector2, back: bool) -> Dictionary:
 		var uid: int = grp[0]
 		var steps: Array = legs[uid]
 		var res := Sim.walk(_get_world(), _units()[uid], steps, _budget(uid))
-		if not res["complete"]:
+		if not res["complete"] and not res["detoured"] and not res["route_pending"]:
 			steps[steps.size() - 1]["p"] = res["end_pos"]
 		return legs
-	if not _all_complete(legs):
+	if not _all_complete(legs, true):
 		# Shorten the shared move until even the slowest block can make it.
 		var lo := 0.0
 		var hi := 1.0
 		for i in 7:
 			var mid := (lo + hi) * 0.5
-			if _all_complete(_legs(grp, delta * mid, back)):
+			if _all_complete(_legs(grp, delta * mid, back), true):
 				lo = mid
 			else:
 				hi = mid
 		legs = _legs(grp, delta * lo, back)
 	return legs
+
+
+# Drag along the front edge. The ranks fill back from its midpoint.
+func _build_reform(wp: Vector2) -> Dictionary:
+	var delta := wp-_front_start
+	var grp := group()
+	if delta.length()*_zoom() <= DRAG_THRESHOLD or grp.size()!=1:
+		return {}
+	var uid: int = grp[0]
+	var steps: Array = Game.get_orders(uid).steps.duplicate(true)
+	# A demo route can already spend the entire turn. Replace that endpoint.
+	while not steps.is_empty():
+		var route := _walk(uid,steps)
+		if steps.size()<40 and route.complete and route.budget>0.0001: break
+		if Server.Soldiers.is_change(steps[-1]): return {}
+		steps.pop_back()
+	var u := Server.Soldiers.planned(_units()[uid],steps,_ppm())
+	var shape := Server.Soldiers.layout(u,_ppm())
+	var files := clampi(roundi(delta.length()/shape.pitch),1,shape.spots.size())
+	var form := Server.Soldiers.reformed(u,_ppm(),files)
+	var angle := delta.angle()-PI*0.5
+	var center: Vector2 = (_front_start+wp)*0.5-Sim.fwd(angle)*Sim.span(form).y*_ppm()*0.5
+	if Sim.is_square(u):
+		steps.append({"p":_end_pos(uid),"back":false,"face":angle,"reform":files})
+		return {uid:steps}
+	steps.append({"p":center,"back":false,"face":angle,"reform":files})
+	if break_ranks: steps[-1]["rush"] = true
+	return {uid:steps}
 
 
 # Every selected block ends up facing the same way.
@@ -1183,11 +1232,6 @@ func _build_face(wp: Vector2, snap: bool) -> Dictionary:
 	var ang := to.angle()
 	if snap:
 		ang = snappedf(ang, PI / 12.0)
-	# A welded cluster turns as one body about its own centre, whichever of its
-	# blocks you drag from, so long as they are still all touching.
-	var weld := _weld_group(grp)
-	if not weld.is_empty():
-		return _build_weld(weld, ang)
 	# A standing group swings about the block you turn rather than all turning
 	# on the spot.
 	if _is_formation(grp):
@@ -1196,8 +1240,8 @@ func _build_face(wp: Vector2, snap: bool) -> Dictionary:
 	for uid: int in grp:
 		var u: Dictionary = _units()[uid]
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
-		if steps.is_empty():
-			steps.append({"p": u["pos"], "back": false, "face": ang})
+		if steps.is_empty() or Server.Soldiers.is_change(steps[-1]):
+			steps.append({"p": _end_pos(uid), "back": false, "face": ang})
 		else:
 			steps[steps.size() - 1]["face"] = ang
 		var res := Sim.walk(_get_world(), u, steps, _budget(uid))
@@ -1228,16 +1272,6 @@ func _build_pivot(grp: Array, ang: float) -> Dictionary:
 	var base := _base_poses(grp)
 	var pivot := _group_ref(grp)
 	return _rigid_swing(grp, base[pivot]["p"], pivot, ang, base)
-
-
-# A welded cluster turns as a single body about its own centre, wherever you
-# drag from, so its shape is kept as it swings.
-func _build_weld(ids: Array, ang: float) -> Dictionary:
-	var base := _base_poses(ids)
-	var centre := Vector2.ZERO
-	for uid: int in ids:
-		centre += base[uid]["p"]
-	return _rigid_swing(ids, centre / ids.size(), _group_ref(ids), ang, base)
 
 
 # Where each block sits, and which way it faces, once its plotted route is run.
@@ -1319,7 +1353,7 @@ func _trim_steps(uid: int, steps: Array) -> Array:
 			prev_rot = gh[gh.size() - 2][1]
 		var moved: bool = gh.size() > 0 and gh[gh.size() - 1][0].distance_to(prev_pos) > 1.0
 		var turned: bool = gh.size() > 0 and absf(angle_difference(gh[gh.size() - 1][1], prev_rot)) > 0.01
-		if not moved and not turned and last["face"] == null:
+		if not moved and not turned and last["face"] == null and not Server.Soldiers.is_change(last) and not res["route_pending"] and not res["detoured"]:
 			steps.pop_back()
 	return steps
 
@@ -1328,17 +1362,18 @@ func undo_step() -> void:
 	if mode != "orders":
 		return
 	var edits := {}
-	for uid: int in _move_group():
+	for uid: int in _editable_routes():
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
-		if Game.get_orders(uid).has("charge"):
+		if Game.get_orders(uid).has("charge") or Game.get_orders(uid).has("attach"):
 			edits[uid] = {"steps":[]}
 			continue
 		if steps.is_empty():
+			if Game.get_orders(uid).get("detach",false): edits[uid] = {"detach":false}
 			continue
 		var last: Dictionary = steps[steps.size() - 1]
 		var u: Dictionary = _units()[uid]
 		var first_is_turn_only: bool = steps.size() == 1 and last["p"].distance_to(u["pos"]) < 1.0
-		if last["face"] != null and not first_is_turn_only:
+		if last["face"] != null and not first_is_turn_only and not last.has("reform"):
 			last["face"] = null
 		else:
 			steps.pop_back()
@@ -1347,10 +1382,13 @@ func undo_step() -> void:
 	selection_changed.emit()
 
 
+func _editable_routes() -> Array:
+	return group()
+
 func clear_orders() -> void:
 	var edits := {}
-	for uid: int in _move_group():
-		edits[uid] = {"steps": []}
+	for uid: int in _editable_routes():
+		edits[uid] = {"steps": [],"detach":false}
 	Game.edit_orders(edits)
 	selection_changed.emit()
 
@@ -1432,7 +1470,7 @@ func _draw() -> void:
 	_draw_overlays()
 
 
-# Brackets every block that is part of a formation, and links every welded cluster.
+# Brackets every block that is part of a formation.
 func _draw_groups() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
@@ -1446,21 +1484,6 @@ func _draw_groups() -> void:
 			var w := float(u["w"]) * ppm
 			var d := float(u["d"]) * ppm
 			_outline(Sim.form_poly(ps[0], ps[1], w + 5.0 / z, d + 5.0 / z, u), col, 1.5 / z)
-	var weld_col := Color(0.85, 0.6, 1.0, 0.85)
-	for wl: Array in Game.state["welds"]:
-		var prev := -1
-		for uid: int in wl:
-			if not _units().has(uid):
-				continue
-			var u: Dictionary = _units()[uid]
-			var ps := _pose(uid)
-			var w := float(u["w"]) * ppm
-			var d := float(u["d"]) * ppm
-			_outline(Sim.form_poly(ps[0], ps[1], w + 5.0 / z, d + 5.0 / z, u), weld_col, 2.0 / z)
-			# A bar to the next block of the weld, so the cluster reads as one body.
-			if prev >= 0:
-				draw_line(_pose(prev)[0], ps[0], weld_col, 3.0 / z, true)
-			prev = uid
 
 
 func _text(p: Vector2, s: String, size: int, col: Color) -> void:
@@ -1583,14 +1606,14 @@ func _draw_zones() -> void:
 
 
 # Every block whose orders are drawn on the map: blocks with plotted steps,
-# the selection, and blocks a group or a weld plans legs for.
+# the selection, and blocks a group plans legs for.
 func _drawn_order_ids() -> Array:
 	var ids := {}
 	for uid: int in Game.state["orders"]:
 		ids[uid] = true
 	for uid: int in sel_ids:
 		ids[uid] = true
-	# A weld or a formation plans legs for blocks that may not be selected.
+	# A formation plans legs for blocks that may not be selected.
 	for uid: int in _previews:
 		ids[uid] = true
 	if Game.state["phase"] == "paused":
@@ -1614,6 +1637,38 @@ func _draw_all_orders() -> void:
 # The final ghost of each plotted route, drawn after the blocks. Keeping the
 # transparent indicator above the block makes the way it is turning - and the
 # way it will end up facing - easy to read, where underneath it was lost.
+func _draw_frontage(u: Dictionary, pos: Vector2, angle: float, files: int, route: Dictionary, rush: bool) -> void:
+	var limited: bool = not route.complete
+	var z := _zoom()
+	var shape := Server.Soldiers.layout(u,_ppm())
+	var f := Sim.fwd(angle)
+	var side := Vector2(-f.y,f.x)
+	var span := Sim.span(u)
+	var nose: Vector2 = pos+f*span.y*_ppm()*0.5
+	var tip := nose+f*22/z
+	var col := Color("ffcd73") if limited else (Color("87efff") if rush else Color.WHITE)
+	for index in shape.spots.size():
+		var at: Vector2 = pos+shape.spots[index].rotated(angle)
+		draw_circle(at,shape.r,Color("19212bbb"),true,-1,true)
+		draw_circle(at,shape.r*0.69,col,true,-1,true)
+		if shape.has("angles"): draw_line(at,at+Sim.fwd(angle+shape.angles[index])*shape.r*0.85,Color("19212b"),1.5/z,true)
+	draw_line(nose,tip,col,2/z,true)
+	draw_colored_polygon(PackedVector2Array([tip+f*6/z,tip-f*5/z+side*6/z,tip-f*5/z-side*6/z]),col)
+	var label := "%d across  ·  %d rank%s" % [files,u.rank_depth,"" if u.rank_depth==1 else "s"]
+	if Sim.is_wedge(u): label = "Wedge  ·  %d at base  ·  %d ranks" % [shape.widths.max(),shape.widths.size()]
+	if Sim.is_square(u): label = "Square  ·  2 ranks per face  ·  %.1f MU" % span.x
+	elif files==0: label = "%s  ·  Density %s" % [str(u.formation).capitalize(),Server.Soldiers.density(u)]
+	else: label = ("Break ranks  ·  " if rush else "Reform on arrival  ·  ")+label
+	label += "  ·  Limited move" if limited else "  ·  %.1f MU left" % route.move_left
+	if route.stam>0.05: label += "  ·  -%.0f stamina" % route.stam
+	var h: float = (absf(side.y)*span.x+absf(f.y)*span.y)*_ppm()*0.5
+	var below := pos.y+h+40/z < s2w(get_viewport_rect().size).y
+	var offset := maxf(h+20/z,absf(tip.y-pos.y)+20/z)
+	var half := _font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x*0.5/z
+	var x := clampf(pos.x,s2w(Vector2.ZERO).x+half,s2w(get_viewport_rect().size).x-half)
+	_text(Vector2(x,pos.y+(offset if below else -offset)),label,14,col)
+
+
 func _draw_ghost_tops() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
@@ -1624,19 +1679,41 @@ func _draw_ghost_tops() -> void:
 		if steps.is_empty():
 			continue
 		var u: Dictionary = _units()[uid]
-		var gh: Array = _walk(uid, steps)["ghosts"]
+		var route := _walk(uid,steps)
+		var gh: Array = route.ghosts
 		if gh.is_empty():
 			continue
+		var files := 0
+		var rush := false
+		for step in steps:
+			if step.has("reform"):
+				files = step.reform
+				rush = step.get("rush",false)
+		var settings := steps.any(Server.Soldiers.is_change)
+		if settings:
+			u = Server.Soldiers.planned(u,steps.slice(0,route.finished_steps),ppm)
+			_draw_frontage(u,route.end_pos,route.end_rot,0,route,rush)
+		elif files>0:
+			if not route.complete and steps[-1].has("reform"):
+				var target: Dictionary = steps[-1]
+				var planned := Server.Soldiers.reformed(u,ppm,files)
+				_draw_frontage(planned,target.p,target.face,files,route,rush)
+				var dims := Sim.span(planned)*ppm
+				_outline(Sim.form_poly(target.p,target.face,dims.x,dims.y,planned),Color("ffcd7388"),1.5/z)
+				for index in route.finished_steps:
+					if steps[index].has("reform"): u = Server.Soldiers.reformed(u,ppm,steps[index].reform)
+				if rush: u = planned
+			else:
+				u = Server.Soldiers.reformed(u,ppm,files)
+				_draw_frontage(u,route.end_pos,route.end_rot,files,route,rush)
 		var fp := Sim.span(u)
 		var w := fp.x * ppm
 		var d := fp.y * ppm
 		var col: Color = Defs.TEAM_COLORS[u["team"]].lightened(0.55)
 		var gp: Vector2 = gh[gh.size() - 1][0]
 		var grot: float = gh[gh.size() - 1][1]
-		draw_set_transform(gp, grot + PI * 0.5, Vector2.ONE)
-		IconDraw.draw_icon(self, u, w, d, 0.45)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		_outline(Sim.form_poly(gp, grot, w, d, u), col, 2.5 / z)
+		if files>0 or settings: continue
 		var nose := gp + Sim.fwd(grot) * (maxf(w, d) * 0.5 if (Sim.is_wedge(u) or Sim.is_square(u)) else d * 0.5)
 		draw_line(gp, nose, col, 2.0 / z, true)
 		draw_circle(gp, 3.5 / z, col)
@@ -1687,6 +1764,8 @@ func _draw_orders(uid: int) -> void:
 	var col := base.lightened(0.55)
 	var steps := _steps_of(uid)
 	var upos: Vector2 = u["pos"]
+	if Game.get_orders(uid).get("detach",false):
+		_text(upos+Vector2(0,-d*0.5-26/z),"Detach commander",13,Color("ffd574"))
 
 	if not steps.is_empty():
 		var res := _walk(uid, steps)
@@ -1695,10 +1774,19 @@ func _draw_orders(uid: int) -> void:
 		for i in gh.size():
 			var gp: Vector2 = gh[i][0]
 			var grot: float = gh[i][1]
-			var back: bool = i < steps.size() and steps[i]["back"]
+			var back: bool = res["ghost_back"][i]
+			var march_width := w
+			if not res.detoured and i<steps.size() and (steps[i].has("reform") or Server.Soldiers.is_change(steps[i])):
+				u = Server.Soldiers.planned(u,[steps[i]],ppm)
+				var dims := Sim.span(u)*ppm
+				w = dims.x
+				d = dims.y
+				if steps[i].get("rush",false): march_width = w
 			if gp.distance_to(prev) > 0.5:
-				_route_band(prev, gp, w, col, back, z)
+				_route_band(prev, gp, march_width, col, back, z)
 			prev = gp
+			if i+1<gh.size() and gp.distance_to(gh[i+1][0])<0.01 and steps.any(Server.Soldiers.is_change):
+				continue
 			if i == gh.size() - 1:
 				# The final ghost - the one that shows where the block ends
 				# up facing - is drawn by _draw_ghost_tops() after the blocks,
@@ -1709,7 +1797,21 @@ func _draw_orders(uid: int) -> void:
 			draw_line(gp, nose, col, 2.0 / z, true)
 			draw_circle(gp, 3.5 / z, col)
 		if is_selected(uid) or _previews.has(uid):
-			var left := float(res["budget"]) * float(u["move"])
+			var remaining: PackedVector2Array = res["remaining_path"]
+			if not remaining.is_empty():
+				var from: Vector2 = res["end_pos"]
+				for point in remaining:
+					if from.distance_to(point) > 0.5:
+						draw_dashed_line(from, point, col, 2.0 / z, 7.0 / z)
+					from = point
+				draw_arc(from, 9.0 / z, 0.0, TAU, 24, col, 2.0 / z, true)
+			if res["route_pending"]:
+				var goal: Vector2 = steps[-1]["p"]
+				var amber := Color(1.0, 0.7, 0.2)
+				draw_arc(goal, 10.0 / z, 0.0, TAU, 24, amber, 2.0 / z, true)
+				_text(goal + Vector2(14, -12) / z, "Blocked", 13, amber)
+			if steps.any(func(s): return s.has("reform") or Server.Soldiers.is_change(s)): return
+			var left := float(res.move_left)
 			var label := "%.1f MU left" % left
 			if float(res["stam"]) > 0.05:
 				label += "  ·  -%.0f stamina" % float(res["stam"])
@@ -1717,11 +1819,16 @@ func _draw_orders(uid: int) -> void:
 			_text(end_pos + Vector2(0, -(d * 0.5 + w * 0.5) * 0.75 - 16.0 / z), label, 13, Color(1, 1, 0.8))
 
 	var target: int = Game.get_orders(uid).get("charge", -1)
-	if _units().has(target) and not steps.is_empty() and not _previews.has(uid):
-		var end: Vector2 = _units()[target]["pos"]
+	var host: int = Game.get_orders(uid).get("attach",-1)
+	if _units().has(host) and not _previews.has(uid):
+		var center: Vector2 = _units()[host].pos
+		draw_arc(center,16.0/z,0,TAU,32,Color("ffd574"),2.5/z,true)
+		_text(center+Vector2(20,-15)/z,"Attach",13,Color("ffd574"))
+	if _units().has(target) and not _previews.has(uid):
+		var end: Vector2 = _units()[target]["pos"] if steps.is_empty() else steps[-1].p
 		var accent := Color(1.0, 0.48, 0.15)
 		draw_arc(end, 16.0 / z, 0.0, TAU, 32, accent, 2.5 / z, true)
-		_text(end + Vector2(20, -15) / z, "Charge", 13, accent)
+		_text(end + Vector2(20, -15) / z, "Charge blocked" if steps.is_empty() else "Charge", 13, accent)
 
 	var fire: Dictionary = Game.get_orders(uid).get("fire", {})
 	var fcol := Color(1.0, 0.75, 0.2, 0.9)
@@ -1786,6 +1893,63 @@ func _draw_move_dot(u: Dictionary, pos: Vector2, rot: float, w: float, d: float,
 	draw_circle(at, rr, Color(0.9, 0.18, 0.18) if tone == "red" else Color(0.16, 0.82, 0.26))
 
 
+func _rank_positions() -> Dictionary:
+	return Server.rank_positions if Game.is_solo() else Game.state.get("rank_positions",{})
+
+func rank_frame() -> Dictionary:
+	if not Game.is_solo():
+		if playing and _tl.has("rank_frames"):
+			var frames: Array = _tl.rank_frames
+			if frames.is_empty(): return {}
+			var index := maxi(0,int(_tl_t*30)-int(_tl.get("rank_start",0)))/int(_tl.rank_stride)
+			return frames[mini(index,frames.size()-1)]
+		return Game.state.get("rank_frame",{})
+	if Server.rank_run==null: return {}
+	var history: Array = Server.rank_run.history
+	if history.is_empty(): return {}
+	return history[mini(int(_tl_t*30),history.size()-1) if playing else -1]
+
+func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float, d: float):
+	var data: Dictionary = rank_frame().get(uid,{})
+	var points := PackedVector2Array()
+	var angles := PackedFloat32Array()
+	var r: float
+	var tint: Color = Defs.TEAM_COLORS[u.team].lightened(0.24)
+	if data.is_empty():
+		var g := Server.Soldiers.layout(u,_ppm())
+		var prev: Dictionary = _rank_positions().get(uid,{})
+		var layout: PackedVector2Array = prev.offsets if prev.get("slots",null)==g.spots and prev.get("r",0)==g.r else g.spots
+		for offset in layout: points.append(pos+offset.rotated(rot))
+		r = g.r
+		angles = g.get("angles",angles)
+	else:
+		points = data.p
+		angles = data.get("angles",angles)
+		r = data.r
+		if data.get("loose",false):
+			_text(pos+Vector2(0,-24/_zoom()),"Broken ranks",14,Color("ffcd73"))
+	var hull := Sim.form_poly(pos,rot,w,d,u)
+	if not playing:
+		draw_colored_polygon(hull,Color(tint,0.13))
+		_outline(hull,Color(tint,0.85),1.5/_zoom())
+	for i in points.size():
+		var at := points[i]
+		var fighting: bool = not data.is_empty() and data.sides[i]>=0
+		var ring := Color("151d24")
+		if fighting: ring = Color("ffdb63") if data.depths[i]==1 else Color("73eeff")
+		draw_circle(at,r,ring,true,-1,true)
+		draw_circle(at,r*(0.67 if fighting else 0.82),tint,true,-1,true)
+		var facing := rot+(angles[i] if i<angles.size() else 0.0)
+		draw_line(at,at+Sim.fwd(facing)*r*0.8,Color.WHITE,maxf(1/_zoom(),r*0.24),true)
+	if not data.is_empty():
+		var mouse := s2w(_mouse)
+		for i in points.size():
+			if points[i].distance_to(mouse)<r:
+				var caption: String = ["Front","Left","Right","Rear","Free"][posmod(data.sides[i],5)]
+				if data.depths[i]>0: caption += "  ·  Fighting rank %d" % data.depths[i]
+				_text(mouse+Vector2(0,-22/_zoom()),"%s  ·  %d  ·  %s" % [u.name,i+1,caption],14,Color("ffdf88"))
+				break
+
 func _draw_units() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
@@ -1799,9 +1963,16 @@ func _draw_units() -> void:
 		var fp := Sim.span(u)
 		var w := fp.x * ppm
 		var d := fp.y * ppm
-		draw_set_transform(pos, rot + PI * 0.5, Vector2.ONE)
-		IconDraw.draw_icon(self, u, w, d)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		_draw_soldiers(uid,u,pos,rot,w,d)
+		if u.role=="commander" or u.has("commander"):
+			var outer := maxf(6.0/z,0.25*ppm)
+			var badge := PackedVector2Array()
+			for i in 10:
+				badge.append(pos+Vector2.UP.rotated(i*PI/5)*outer*(1.0 if i%2==0 else 0.48))
+			draw_circle(pos,outer,Color("322311"),true,-1,true)
+			draw_colored_polygon(badge,Color("ffda69"))
+		if playing and not rank_frame().is_empty():
+			continue
 		if u.get("shielded", false):
 			var hull := Sim.form_poly(pos, rot, w, d, u)
 			var out := Sim.fwd(rot) * 3.0 / z
@@ -1853,7 +2024,7 @@ func _draw_units() -> void:
 		if Defs.is_routing(u):
 			_outline(Sim.unit_poly(pos, rot, w, d), Color(1.0, 0.55, 0.15), 2.5 / z)
 			_text(pos, "ROUT", 13, Color(1.0, 0.65, 0.25))
-		if w * z > 30.0:
+		if w * z > 30.0 or u.role=="commander":
 			_text(Vector2(pos.x, pos.y - ext_y - 10.0 / z), u["name"], 12, Color(1, 1, 1))
 
 
@@ -1867,6 +2038,9 @@ func _draw_overlays() -> void:
 		if playing or not _units().has(sid):
 			continue
 		var su: Dictionary = _units()[sid]
+		var officer := Server.Commanders.source(su)
+		if not officer.is_empty() and officer.command_radius>0:
+			draw_arc(su.pos,officer.command_radius*ppm,0,TAU,128,Color("ffd574c0"),2.0/z,true)
 		if not Sim.is_supplier(su):
 			continue
 		var sr := float(su.get("supply_radius", 0.0)) * ppm

@@ -113,6 +113,37 @@ func _go() -> void:
 	await _tap(KEY_BACKSPACE)
 	check("Backspace removes the checkpoint", _steps(pike).is_empty(), str(_steps(pike)))
 
+	Game.gm_set_unit_field(pike, "avoid_friendly", true)
+	await _frames()
+	var occupied: Vector2 = units[red[1]]["pos"]
+	var beyond := start + Vector2(130, 0)
+	for gap in [65, 50, 42, 40]:
+		var between := start + Vector2(gap, 0)
+		Game.gm_place_units([{"id":red[1], "pos":between}])
+		await _frames()
+		if gap == 40:
+			# No motion frame between crossing the friend and releasing.
+			await _move(s0)
+			await _button(s0, MOUSE_BUTTON_LEFT, true)
+			await _move(w2s(between))
+			await _button(w2s(beyond), MOUSE_BUTTON_LEFT, false)
+		else:
+			await _drag(s0, w2s(beyond), MOUSE_BUTTON_LEFT, [w2s(between)])
+		var plotted := _steps(pike)
+		var route: Dictionary = board._walk(pike, plotted)
+		check("drag past friend at %d keeps destination" % gap, plotted.size() == 1 and plotted[0]["p"].distance_to(beyond) < 2.0)
+		check("route bends around friend at %d" % gap, route["detoured"])
+		var remaining: PackedVector2Array = route["remaining_path"]
+		check("preview continues to requested point at %d" % gap, remaining.size() >= 2 and remaining[-1].distance_to(beyond) < 2.0)
+		await _tap(KEY_BACKSPACE)
+	Game.gm_place_units([{"id":red[1], "pos":occupied}])
+	await _frames()
+	await _drag(s0, w2s(occupied))
+	check("drag onto a friend keeps the requested point", _steps(pike).size() == 1 and _steps(pike)[0]["p"].distance_to(occupied) < 2.0, str(_steps(pike)))
+	await _tap(KEY_BACKSPACE)
+	Game.gm_set_unit_field(pike, "avoid_friendly", false)
+	await _frames()
+
 	var enemy := w2s(units[blue[0]]["pos"])
 	await _move(enemy)
 	await _button(enemy, MOUSE_BUTTON_RIGHT, true)
@@ -124,6 +155,22 @@ func _go() -> void:
 	check("charge keeps attacker selected and previews route", board.sel_unit == pike and Game.get_orders(pike).get("charge") == blue[0] and not board._steps_of(pike).is_empty())
 	await _tap(KEY_BACKSPACE)
 	check("undo cancels charge", not Game.get_orders(pike).has("charge"))
+
+	var tp: Vector2 = units[blue[0]]["pos"]
+	var zone := Game.add_zone("impassable", PackedVector2Array([tp + Vector2(-80, -80),
+		tp + Vector2(80, -80), tp + Vector2(80, 80), tp + Vector2(-80, 80)]))
+	await _frames()
+	await _move(enemy)
+	await _button(enemy, MOUSE_BUTTON_RIGHT, true)
+	await _button(enemy, MOUSE_BUTTON_RIGHT, false)
+	board._alter_menu.id_pressed.emit(board.CHARGE)
+	board._alter_menu.hide()
+	await _frames()
+	check("blocked charge is accepted", Game.get_orders(pike).get("charge") == blue[0] and board._steps_of(pike).is_empty())
+	Game.delete_zone(zone)
+	await _frames()
+	check("opening the route restores the charge preview", not board._steps_of(pike).is_empty())
+	await _tap(KEY_BACKSPACE)
 
 	await _drag(s0, s0 + Vector2(40, 0))
 	var want := start + Vector2(40.0 / z, 0)
@@ -421,8 +468,8 @@ func _go() -> void:
 	board.select(red[1])
 	check("and then one block is ordered alone again", board.sel_ids.size() == 1, str(board.sel_ids))
 
-	print("INPUT -- welds")
-	# Nudge two blocks together so they touch, then weld them.
+	print("INPUT -- independent orders")
+	# Nudge two blocks together so they touch, then verify the retired shortcut has no effect.
 	units[red[0]]["pos"] = Vector2(units[red[0]]["pos"].x, units[red[1]]["pos"].y - 70.0)
 	Game.touch()
 	board.select(-1)
@@ -431,123 +478,7 @@ func _go() -> void:
 	await _key(KEY_CTRL, true)
 	await _tap(KEY_L)
 	await _key(KEY_CTRL, false)
-	check("Ctrl+L welds touching blocks", Game.state["welds"].size() == 1 and Game.state["welds"][0].size() == 2, str(Game.state["welds"]))
-	var w_mates: Array = Game.weld_members(red[0])
-	check("the weld holds both blocks", w_mates.size() == 2, str(w_mates))
-	var w_centre := Vector2.ZERO
-	var w_before := {}
-	for gid: int in w_mates:
-		w_before[gid] = units[gid]["pos"]
-		w_centre += units[gid]["pos"]
-	w_centre /= w_mates.size()
-	var w_screen := w2s(w_before[red[0]])
-	await _drag(w_screen + Vector2(0, 5), w_screen + Vector2(0, 125), MOUSE_BUTTON_RIGHT)
-	var w_ends := {}
-	var w_planned := true
-	for gid: int in w_mates:
-		var steps := _steps(gid)
-		if steps.is_empty():
-			w_planned = false
-			continue
-		w_ends[gid] = Sim.walk(wd, units[gid], steps)
-	check("right-dragging a welded block plans a leg for the whole cluster",
-		w_planned and w_ends.size() == 2, str(w_mates.map(func(i: int) -> int: return _steps(i).size())))
-	if w_ends.size() == 2:
-		var w_turned: float = w_ends[red[0]]["end_rot"]
-		check("the cluster turns towards the drag", w_turned > 0.05, str(w_turned))
-		var w_shaped := true
-		for gid: int in w_mates:
-			var w_want: Vector2 = w_centre + (w_before[gid] - w_centre).rotated(w_turned)
-			if w_ends[gid]["end_pos"].distance_to(w_want) > 1.0:
-				w_shaped = false
-		check("every block swings about the cluster's own centre", w_shaped, str(w_ends))
-	# A weld moves as one body too.
-	await _tap(KEY_DELETE)
-	board.select(red[0])
-	await _frames()
-	var m_lead := w2s(units[red[0]]["pos"])
-	await _drag(m_lead, m_lead + Vector2(40, 0))
-	var m_ok := true
-	var m_off: Vector2 = Vector2.ZERO
-	var m_first := true
-	for gid: int in w_mates:
-		var m_steps := _steps(gid)
-		if m_steps.size() != 1:
-			m_ok = false
-			continue
-		var off: Vector2 = m_steps[0]["p"] - units[gid]["pos"]
-		if m_first:
-			m_off = off
-			m_first = false
-		elif off.distance_to(m_off) > 1.0:
-			m_ok = false
-	check("dragging one welded block moves the whole cluster", m_ok and m_off.length() > 10.0,
-		str(w_mates.map(func(i: int) -> int: return _steps(i).size())))
-	await _tap(KEY_DELETE)
-	board.select(red[0])
-	await _frames()
-	await _key(KEY_CTRL, true)
-	await _tap(KEY_L)
-	await _key(KEY_CTRL, false)
-	check("Ctrl+L on one block of a weld lets it out", Game.state["welds"].is_empty(), str(Game.state["welds"]))
-	# Blocks that are not touching cannot be welded.
-	board.select_many([red[0], red[3]], false)
-	await _key(KEY_CTRL, true)
-	await _tap(KEY_L)
-	await _key(KEY_CTRL, false)
-	check("blocks that are not touching cannot be welded", Game.state["welds"].is_empty(), str(Game.state["welds"]))
-
-	print("INPUT -- weld in the Units tab")
-	main.tabs.current_tab = 0
-	await _frames()
-	board.select(-1)
-	await _frames()
-	board.select_many([red[0], red[1]], false)
-	await _key(KEY_CTRL, true)
-	await _tap(KEY_L)
-	await _key(KEY_CTRL, false)
-	check("welded again for the Units tab", Game.state["welds"].size() == 1, str(Game.state["welds"]))
-	main.tabs.current_tab = 1
-	await _frames()
-	board.select(red[0])
-	await _frames()
-	var u_before := {}
-	for gid: int in Game.weld_members(red[0]):
-		u_before[gid] = units[gid]["pos"]
-	var u_lead := w2s(units[red[0]]["pos"])
-	await _drag(u_lead + Vector2(0, 5), u_lead + Vector2(30, 25))
-	var u_ok := true
-	var u_delta: Vector2 = Vector2.ZERO
-	var u_first := true
-	for gid: int in u_before:
-		var d: Vector2 = units[gid]["pos"] - u_before[gid]
-		if u_first:
-			u_delta = d
-			u_first = false
-		elif d.distance_to(u_delta) > 0.5:
-			u_ok = false
-	check("dragging a welded block in the Units tab moves the cluster whole", u_ok and u_delta.length() > 10.0, str(u_delta))
-	var r_before := {}
-	var r_centre := Vector2.ZERO
-	var r_ids: Array = Game.weld_members(red[0])
-	for gid: int in r_ids:
-		r_before[gid] = units[gid]["pos"]
-		r_centre += units[gid]["pos"]
-	r_centre /= r_ids.size()
-	var r_lead := w2s(units[red[0]]["pos"])
-	await _drag(r_lead + Vector2(0, -20), r_lead + Vector2(60, -20), MOUSE_BUTTON_RIGHT)
-	var r_turn := angle_difference(0.0, float(units[red[0]]["rot"]))
-	check("right-dragging in the Units tab turns the cluster whole", absf(r_turn) > 0.2, str(r_turn))
-	var r_ok := true
-	for gid: int in r_before:
-		var want_pos: Vector2 = r_centre + (r_before[gid] - r_centre).rotated(r_turn)
-		if units[gid]["pos"].distance_to(want_pos) > 0.5:
-			r_ok = false
-	check("and the cluster keeps its shape", r_ok, str(units[red[0]]["pos"]))
-	await _key(KEY_CTRL, true)
-	await _tap(KEY_L)
-	await _key(KEY_CTRL, false)
-	check("Ctrl+L unwelds in the Units tab too", Game.state["welds"].is_empty(), str(Game.state["welds"]))
+	check("Ctrl+L no longer binds touching formations", Game.state["welds"].is_empty())
 	main.tabs.current_tab = 0
 	await _frames()
 

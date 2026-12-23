@@ -8,7 +8,7 @@ extends Node
 # When a game is played on one PC ("solo") the server runs inside this process
 # instead, and this is the Game Master's own view of the one shared state.
 
-const ScenarioData = preload("res://scripts/core/scenario_data.gd")
+const ScenarioManager = preload("res://scripts/server/scenario_manager.gd")
 const Defs = preload("res://scripts/defs.gd")
 const TerrainImport = preload("res://scripts/terrain_import.gd")
 const TerrainImportMap = preload("res://scripts/terrain_import_map.gd")
@@ -132,11 +132,11 @@ func connect_to(addr: String, p_port: int, pname: String, want: String, password
 
 # Runs a server inside this window, as the one Game Master, for a game on one
 # PC. There is no network involved: the client and the server share the state.
-func start_solo(pname: String) -> String:
+func start_solo(pname: String, rank_demo := false) -> String:
 	if role != "":
 		return "Already in a game."
 	_cancel_retry()
-	var err := Server.start_local(pname)
+	var err := Server.start_local(pname,rank_demo)
 	if err != "":
 		return err
 	_solo = true
@@ -330,6 +330,11 @@ func s_tl_end() -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
+func s_playback_probe(stamp: int) -> void:
+	Server.rpc_id(1,"c_playback_received",stamp)
+
+
+@rpc("authority", "call_remote", "reliable")
 func s_cached_map() -> void:
 	map_changed.emit()
 
@@ -458,12 +463,34 @@ func edit_orders(edits: Dictionary) -> void:
 
 # Changes a block's formation. A player may do this to their own blocks.
 func set_formation(uid: int, f: String) -> void:
-	if not (f in ["line", "square", "wedge"]):
+	if f in ["line","wedge","square"]:
+		plot_setting(uid,"shape_order",f)
+
+
+func plot_setting(uid: int, key: String, value: Variant) -> void:
+	if not can_control(uid): return
+	if key not in ["shape_order","density_order"]: return
+	var order := get_orders(uid)
+	if order.has("charge"):
+		notice.emit("Clear the charge before plotting formation orders.")
 		return
-	if _solo:
-		Server.set_formation(1, uid, f)
-	elif role != "":
-		_command("c_set_formation", uid, f)
+	var u: Dictionary = state.units[uid]
+	var steps: Array = order.steps.duplicate(true)
+	# Revising a setting at the same waypoint replaces the last choice.
+	if not steps.is_empty() and steps[-1].has(key): steps.pop_back()
+	var wd := Server.Sim.make_world(state)
+	var projected := Server.Soldiers.planned(u,steps,wd.ppm)
+	if key=="density_order": value = clampi(value,0,Server.Soldiers.org_cap(u))
+	var current: Variant = projected.formation if key=="shape_order" else Server.Soldiers.density(projected)
+	if current!=value:
+		var route := Server.Sim.walk(wd,u,steps,state.get("budgets",{}).get(uid,1.0))
+		if steps.size()>=40 or not route.complete or (key=="shape_order" and route.move_left+0.00001<Server.Soldiers.CHANGE_MU):
+			notice.emit("No room at the end of this route. Shorten the move or undo a step. Formation changes cost 1 MU.")
+			return
+		var step := {"p":route.end_pos,"face":null,"back":false}
+		step[key] = value
+		steps.append(step)
+	edit_orders({uid:{"steps":steps}})
 
 
 func toggle_group(ids: Array) -> void:
@@ -471,13 +498,6 @@ func toggle_group(ids: Array) -> void:
 		Server.toggle_group(1, ids)
 	elif role != "":
 		_command("c_toggle_group", ids)
-
-
-func toggle_weld(ids: Array) -> void:
-	if _solo:
-		Server.toggle_weld(1, ids)
-	elif role != "":
-		_command("c_toggle_weld", ids)
 
 
 func set_lock(team: String, on: bool) -> void:
@@ -510,7 +530,7 @@ func _flush_fields() -> void:
 
 
 func gm_set_unit_field(uid: int, key: String, value: Variant) -> void:
-	if state.get("movement_paused", false):
+	if state.phase != "plot":
 		return
 	if role != "gm" or not state["units"].has(uid):
 		return
@@ -547,7 +567,7 @@ func gm_set_zone_field(zid: int, key: String, value: Variant) -> void:
 
 
 func gm_set_map_width(v: float) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.set_map_width(1, v)
@@ -606,7 +626,7 @@ func gm_set_ally(a: String, b: String, on: bool) -> void:
 
 # Places blocks the Game Master has dragged about.
 func gm_place_units(poses: Array) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.place_units(1, poses)
@@ -614,17 +634,17 @@ func gm_place_units(poses: Array) -> void:
 		_command("c_gm_place_units", poses)
 
 
-func add_unit(team: String, pos: Vector2) -> int:
-	if role != "gm":
+func add_unit(team: String, pos: Vector2, profile: Dictionary = {}) -> int:
+	if role != "gm" or state.phase != "plot":
 		return -1
 	if _solo:
-		return Server.add_unit(1, team, pos)
-	_command("c_gm_add_unit", team, pos)
+		return Server.add_unit(1, team, pos, profile)
+	_command("c_gm_add_unit", team, pos, profile)
 	return -1
 
 
 func duplicate_unit(uid: int) -> int:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return -1
 	if _solo:
 		return Server.duplicate_unit(1, uid)
@@ -633,7 +653,7 @@ func duplicate_unit(uid: int) -> int:
 
 
 func delete_unit(uid: int) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.delete_unit(1, uid)
@@ -688,7 +708,7 @@ func erase_zones(shape: PackedVector2Array) -> void:
 
 
 func load_demo() -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.load_demo(1)
@@ -783,16 +803,9 @@ func apply_recovery(rows: Array) -> void:
 		_command("c_gm_recovery", rows)
 
 
-# The Game Master's ruling on a wedge breaking through, made mid-movement.
-func apply_breakthrough(d: Dictionary) -> void:
-	if role != "gm" or state["phase"] != "breakthrough" or state["ask"].is_empty():
-		return
-	d = d.duplicate(false)
-	d["ruling_id"] = state["ask"]["ruling_id"]
-	if _solo:
-		Server.apply_breakthrough(1, d)
-	else:
-		_command("c_gm_breakthrough", d)
+# Compatibility for the retired block-solver test harness.
+func apply_breakthrough(_d: Dictionary) -> void:
+	push_warning("Wedge permission was retired. Rule on soldier contact in melee.")
 
 
 # Marks local state as changed without telling the server, for live drags.
@@ -820,6 +833,7 @@ func get_orders(uid: int) -> Dictionary:
 					copied = true
 				if edits[uid].has("steps"):
 					current.erase("charge")
+					current.erase("attach")
 				current.merge(edits[uid], true)
 	return current
 
@@ -864,13 +878,6 @@ func group_members(uid: int) -> Array:
 	return []
 
 
-func weld_members(uid: int) -> Array:
-	for w: Array in state["welds"]:
-		if uid in w:
-			return w
-	return []
-
-
 func find_zone(zid: int) -> Dictionary:
 	for z: Dictionary in state["zones"]:
 		if z["id"] == zid:
@@ -891,18 +898,11 @@ func _decode_map() -> bool:
 	return false
 
 
-# True when the bytes are an image the game can read, whatever the extension
-# claims.
-static func _is_image(bytes: PackedByteArray, ext: String) -> bool:
-	var img := Image.new()
-	return Defs.decode_image_bytes(img, bytes, ext)
-
-
 # Sends a file the Game Master chose up to the server, in chunks the network
 # can carry.
 # Only queue one window at a time. Progress reflects bytes received by the
 # server, even when the GM is on a slow upstream connection.
-func _upload(kind: String, ext: String, bytes: PackedByteArray, embedded := PackedByteArray()) -> String:
+func _upload(kind: String, ext: String, bytes: PackedByteArray, embedded := PackedByteArray(), original := Vector2i.ZERO) -> String:
 	if not _rx.is_empty():
 		return "Wait for the current map to finish downloading."
 	if not _uploading.is_empty():
@@ -910,7 +910,7 @@ func _upload(kind: String, ext: String, bytes: PackedByteArray, embedded := Pack
 	if bytes.size() > MAX_DOWNLOAD:
 		return "That file exceeds the multiplayer limit of 64 MiB."
 	_uploading = {"kind": kind, "ext": ext, "bytes": bytes, "embedded": embedded, "offset": 0}
-	if _command("c_gm_file_begin", kind, ext, bytes.size()) != OK or not _send_window():
+	if _command("c_gm_file_begin", kind, ext, bytes.size(), original) != OK or not _send_window():
 		_uploading = {}
 		return "Could not send the file to the server."
 	transfer_changed.emit()
@@ -979,8 +979,7 @@ func load_map_image(path: String) -> String:
 	if bytes.is_empty():
 		return "Could not read that file."
 	var ext := path.get_extension().to_lower()
-	if not _is_image(bytes, ext):
-		return "That file is not a PNG, JPG, WebP or BMP image."
+	if state.phase != "plot": return "Change maps during plotting."
 	if _solo:
 		var err := Server.load_map_bytes(bytes, ext)
 		return err if err != "" else "Map loaded."
@@ -988,11 +987,15 @@ func load_map_image(path: String) -> String:
 	# before it goes over the wire: tens of megabytes is minutes on a home
 	# connection, and looks for all the world like a hang. A local game keeps
 	# the picture at full size, since nothing has to carry it.
+	var source := Image.new()
+	if not _load_image_into(source, bytes, ext):
+		return "That file is not a PNG, JPG, WebP or BMP image."
 	var orig_size := bytes.size()
-	var shrunk := _shrink_map(bytes, ext)
+	var original := source.get_size()
+	var shrunk := _shrink_map(bytes, ext, source)
 	bytes = shrunk["bytes"]
 	ext = shrunk["ext"]
-	var err := _upload("map", ext, bytes)
+	var err := _upload("map", ext, bytes, PackedByteArray(), original)
 	if err != "":
 		return err
 	return "Sending %s to the server (was %s)..." % [_size_text(bytes.size()), _size_text(orig_size)]
@@ -1015,9 +1018,8 @@ static func _size_text(n: int) -> String:
 	return "%d KB" % maxi(1, n / 1024)
 
 
-static func _shrink_map(bytes: PackedByteArray, ext: String) -> Dictionary:
-	var img := Image.new()
-	if not _load_image_into(img, bytes, ext):
+static func _shrink_map(bytes: PackedByteArray, ext: String, img := Image.new()) -> Dictionary:
+	if img.is_empty() and not _load_image_into(img, bytes, ext):
 		return {"bytes": bytes, "ext": ext}
 	var w := img.get_width()
 	var h := img.get_height()
@@ -1115,7 +1117,12 @@ func save_scenario(path: String) -> String:
 	var f := FileAccess.open(temp, FileAccess.WRITE)
 	if f == null:
 		return "Could not write to that location."
-	var written := f.store_var({"magic": "BlockMove", "version": 1, "state": state, "map_bytes": map_bytes, "map_ext": map_ext})
+	var snapshot := state.duplicate(false)
+	if _solo:
+		snapshot["log_visibility"] = Server._log_meta
+		if not Server.rank_positions.is_empty():
+			snapshot["rank_positions"] = Server.rank_positions
+	var written := f.store_var({"magic": "BlockMove", "version": 1, "state": snapshot, "map_bytes": map_bytes, "map_ext": map_ext})
 	f.flush()
 	var err := f.get_error()
 	f.close()
@@ -1142,14 +1149,10 @@ func load_scenario(path: String) -> String:
 	var bytes := FileAccess.get_file_as_bytes(path)
 	if bytes.is_empty():
 		return "Could not open that file."
-	var buf := StreamPeerBuffer.new()
-	buf.data_array = bytes
-	var d: Variant = buf.get_var()
-	if not ScenarioData.has_valid_header(d):
-		return "That is not a BlockMove scenario file."
-	if int(d.get("version", 1)) > 1:
-		return "That scenario file is from a newer version of BlockMove."
 	if _solo:
 		var err := Server.load_scenario_bytes(bytes)
 		return err if err != "" else "Scenario loaded."
+	var result := ScenarioManager.decode(bytes)
+	if result.has("error"): return result.error
+	var d: Dictionary = result.scenario
 	return _upload("scenario", d.get("map_ext", ""), bytes, d.get("map_bytes", PackedByteArray()))

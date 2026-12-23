@@ -27,10 +27,17 @@ static func wedge_poly(pos: Vector2, rot: float, w: float, d: float) -> PackedVe
 	return PackedVector2Array([pos + f, pos - f + sd, pos - f - sd])
 
 
+static func fitted_wedge(pos: Vector2, rot: float, w: float, d: float) -> PackedVector2Array:
+	var front := fwd(rot)*d*0.5
+	var flank := side(rot)*w*0.5
+	return PackedVector2Array([pos+front,pos-front+flank,pos-front-flank])
+
+
 # The outline a block is drawn with, which follows its formation: a square in
 # square, a triangle in wedge, otherwise the plain rectangle.
 static func form_poly(pos: Vector2, rot: float, w: float, d: float, u: Dictionary) -> PackedVector2Array:
 	if is_wedge(u):
+		if u.has("soldiers"): return fitted_wedge(pos,rot,w,d)
 		return wedge_poly(pos, rot, w, d)
 	if is_square(u):
 		var s := maxf(w, d)
@@ -45,12 +52,13 @@ static func point_in_unit(p: Vector2, pos: Vector2, rot: float, w: float, d: flo
 
 static func point_in_shape(p: Vector2, pos: Vector2, rot: float, w: float, d: float, u: Dictionary) -> bool:
 	if is_wedge(u):
-		return Geometry2D.is_point_in_polygon(p, wedge_poly(pos, rot, w, d))
+		return Geometry2D.is_point_in_polygon(p, form_poly(pos, rot, w, d,u))
 	return point_in_unit(p, pos, rot, w, d)
 
 
 static func _shape_poly(pos: Vector2, rot: float, w: float, d: float, as_wedge: bool) -> PackedVector2Array:
-	return wedge_poly(pos, rot, w, d) if as_wedge else unit_poly(pos, rot, w, d)
+	# Internal callers already supply the effective footprint from span().
+	return fitted_wedge(pos, rot, w, d) if as_wedge else unit_poly(pos, rot, w, d)
 
 
 static func _poly_area(poly: PackedVector2Array) -> float:
@@ -147,6 +155,36 @@ static func is_wedge(u: Dictionary) -> bool:
 	return str(u.get("formation", "line")) == "wedge"
 
 
+# Trace back along the wedge's axis to the face it entered. This also
+# works after the point has crossed the target's far edge.
+static func entry_face(point: Vector2, heading: Vector2, pos: Vector2, rot: float, w: float, d: float, u: Dictionary) -> String:
+	if is_square(u):
+		return "front"
+	var back := -heading
+	var f := back.dot(fwd(rot))
+	var s := back.dot(side(rot))
+	var rel := point - pos
+	if is_wedge(u):
+		# A diagonal approach can strike the base or a sloping edge.
+		# Follow the axis back to the base and check its actual endpoints.
+		if f < -0.00001:
+			var to_base := (-d * 0.5 - rel.dot(fwd(rot))) / f
+			if absf(rel.dot(side(rot)) + to_base * s) <= w * 0.5 + OVERLAP_EPS:
+				return "rear"
+		var tip := pos + fwd(rot) * d * 0.5
+		return "front" if f > 0.0 and absf((tip - point).cross(heading)) <= minf(2.0, 0.1 * w) else "flank"
+	var tf := (d * 0.5 - signf(f) * rel.dot(fwd(rot))) / absf(f) if absf(f) > 0.00001 else INF
+	var ts := (w * 0.5 - signf(s) * rel.dot(side(rot))) / absf(s) if absf(s) > 0.00001 else INF
+	if ts < tf:
+		return "flank"
+	return "front" if f > 0.0 else "rear"
+
+
+# Two perimeter rings on an N by N grid have 8N - 16 distinct slots.
+static func square_cells(u: Dictionary) -> int:
+	return maxi(maxi(4,ceili(clampi(u.get("soldiers",30),1,120)/8.0)+2),clampi(u.get("rank_depth",0),0,120))
+
+
 # The space a block actually takes up, which follows its formation: a square
 # stands as a square, and a wedge reaches further forward and is narrower at
 # the back. Everything that measures or collides with a block uses this, so the
@@ -154,6 +192,10 @@ static func is_wedge(u: Dictionary) -> bool:
 static func span(u: Dictionary) -> Vector2:
 	var w := float(u["w"])
 	var d := float(u["d"])
+	if is_square(u) and u.get("square_pitch",0.0)>0:
+		return Vector2.ONE*square_cells(u)*float(u.square_pitch)
+	if is_wedge(u) and u.has("soldiers") and u.get("rank_depth",0)>0:
+		return Vector2(w,d)
 	if is_wedge(u) or is_square(u):
 		var s := maxf(w, d)
 		return Vector2(s * WEDGE_BACK, s) if is_wedge(u) else Vector2(s, s)

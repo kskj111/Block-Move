@@ -7,35 +7,64 @@ const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
 const World = Types.World
 
 
-# The face of b that a wedge drove in through: the face its own back is turned
-# to. Empty when the two are not in contact.
+# Only the forward axis can deliver a wedge attack. Include the segment
+# behind the point so a deep penetration retains its original entry face.
 static func _wedge_face(wd: World, a: Dictionary, b: Dictionary) -> String:
 	if not _all_round_contact(wd, a, b):
 		return ""
-	var back := -Geometry.fwd(float(a["rot"]))
-	var bf := Geometry.fwd(float(b["rot"]))
-	var bs := Geometry.side(float(b["rot"]))
-	var f := back.dot(bf)
-	var s := back.dot(bs)
-	if absf(f) >= absf(s):
-		return "front" if f > 0.0 else "rear"
-	return "flank"
+	var heading := Geometry.fwd(a.rot)
+	var centre: Vector2 = a.pos
+	var tip := centre + heading * Geometry.span(a).y * wd.ppm * 0.5
+	var size := Geometry.span(b) * wd.ppm
+	var poly := Geometry.form_poly(b.pos, b.rot, size.x, size.y, b)
+	var tol := minf(2.0, 0.1 * size.y)
+	var touches := Geometry2D.is_point_in_polygon(tip, poly)
+	for i in poly.size():
+		var near := Geometry2D.get_closest_points_between_segments(centre, tip, poly[i], poly[(i + 1) % poly.size()])
+		if near[0].distance_to(near[1]) <= tol:
+			touches = true
+			break
+	if not touches:
+		return ""
+	return Geometry.entry_face(tip, heading, b.pos, b.rot, size.x, size.y, b)
+
+
+# Compare the attacker's actual front segment with the triangle. A hit on
+# the flat base is a rear attack, and the sloping edges are flanks.
+static func _against_wedge(wd: World, a: Dictionary, b: Dictionary) -> String:
+	var size := Geometry.span(a) * wd.ppm
+	var target := Geometry.span(b) * wd.ppm
+	var edge := Geometry.unit_poly(a.pos, a.rot, size.x, size.y)
+	var tri := Geometry.form_poly(b.pos, b.rot, target.x, target.y, b)
+	var tol := minf(2.0, 0.1 * minf(size.y, target.y))
+	if Geometry.is_square(a):
+		for i in edge.size():
+			for j in tri.size():
+				var pair := Geometry2D.get_closest_points_between_segments(edge[i], edge[(i + 1) % 4], tri[j], tri[(j + 1) % 3])
+				if pair[0].distance_to(pair[1]) <= tol:
+					return "front"
+		return ""
+	var alignment := Geometry.fwd(a.rot).dot(Geometry.fwd(b.rot))
+	var nearest := Geometry2D.get_closest_point_to_segment(tri[0], edge[0], edge[1])
+	if alignment < 0.0 and nearest.distance_to(tri[0]) <= tol:
+		return "front"
+	for i: int in [1, 0, 2]:
+		var near := Geometry2D.get_closest_points_between_segments(edge[0], edge[1], tri[i], tri[(i + 1) % 3])
+		if near[0].distance_to(near[1]) <= tol:
+			return "rear" if i == 1 and alignment > 0.0 else "flank"
+	return ""
 
 
 # Does a's front edge touch b? Returns "", "front", "flank" or "rear" for
 # the face of b that is being struck. A square fights on every side, and is
 # struck on every side as a front.
 static func front_contact(wd: World, a: Dictionary, b: Dictionary) -> String:
-	if Geometry.is_square(a) or Geometry.is_square(b):
-		return "front" if _all_round_contact(wd, a, b) else ""
-	# A wedge fights the face it drove in through. Its point ends up deep in
-	# the block, or clean out of the far side, so where the point has got to
-	# is no guide at all: what tells is the way the wedge came at it, which is
-	# the face its own back is turned to. A wedge that punched in through the
-	# front goes on fighting the front, and never steals a rear attack out of
-	# having driven through.
 	if Geometry.is_wedge(a):
 		return _wedge_face(wd, a, b)
+	if Geometry.is_wedge(b):
+		return _against_wedge(wd, a, b)
+	if Geometry.is_square(a) or Geometry.is_square(b):
+		return "front" if _all_round_contact(wd, a, b) else ""
 	var a_pos: Vector2 = a["pos"]
 	var b_pos: Vector2 = b["pos"]
 	var a_fp := Geometry.span(a)

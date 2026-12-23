@@ -1,6 +1,7 @@
 extends RefCounted
 
 const TerrainData = preload("res://scripts/core/terrain_data.gd")
+const Commanders = preload("res://scripts/core/commanders.gd")
 
 const DMG_LEVELS: Array[String] = ["overwhelming", "winning", "neutral", "losing", "negligible"]
 const BANDS: Array[String] = ["short", "medium", "long"]
@@ -17,6 +18,8 @@ const TEAM_NAMES := {"red": "Red", "blue": "Blue", "purple": "Purple", "green": 
 # One edit to a block, with the side effects it carries: changing the type
 # brings its default movement along, unless the GM has already set their own.
 static func apply_unit_field(u: Dictionary, key: String, value: Variant) -> void:
+	if key=="role" and value!=u.role and (value=="commander" or u.role=="commander"):
+		Commanders.change_role(u,value=="commander",new_unit(u.id,u.team,u.pos))
 	if key == "branch":
 		var old := branch_move(u["branch"])
 		if is_equal_approx(float(u["move"]), old.x) and is_equal_approx(float(u["speed"]), old.y):
@@ -48,6 +51,8 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"role": "melee",
 		"formation": "line",
 		"initiative": 0.0,
+		"pass_penalty": 40.0,
+		"ride_by": 1.0, "ride_by_retaliation": 1.0,
 		"pos": pos,
 		"rot": 0.0 if east else PI,
 		"w": 3.0,
@@ -69,6 +74,11 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"speed": mv.y,
 		"turn_cost": 2.0,
 		"turn_speed": 90.0,
+		"avoid_friendly": false,
+		"yield_allies": false,
+		"avoid_enemy": false,
+		"avoid_impassable": true,
+		"avoid_difficult": false,
 		"back": 4.0,
 		"back_speed": 1.5,
 		"dmg_overwhelming_org": 3.0, "dmg_overwhelming_mor": 1.0,
@@ -102,6 +112,7 @@ static func is_routing(u: Dictionary) -> bool:
 
 
 static func unit_class(u: Dictionary) -> String:
+	if u.get("role")=="commander": return "Commander"
 	if str(u.get("role", "melee")) == "wagon":
 		var wagon := "Supply wagon"
 		if u.get("shielded", false):
@@ -125,13 +136,16 @@ static func unit_fields() -> Array:
 		{"t": "enum", "k": "branch", "label": "Type", "opts": [["infantry", "Infantry (X)"], ["cavalry", "Cavalry (diagonal)"], ["other", "Other (bar)"]]},
 		{"t": "bool", "k": "heavy", "label": "Heavy unit (unticked = light)"},
 		{"t": "bool", "k": "shielded", "label": "Shielded (takes armour-damage from shots to its front)"},
-		{"t": "enum", "k": "role", "label": "Role", "opts": [["melee", "Melee (V)"], ["missile", "Missile (T)"], ["wagon", "Supply wagon (+)"]]},
+		{"t": "enum", "k": "role", "label": "Role", "opts": [["melee", "Melee (V)"], ["missile", "Missile (T)"], ["wagon", "Supply wagon (+)"], ["commander","Commander"]]},
 		{"t": "enum", "k": "formation", "label": "Formation", "opts": [
 			["line", "Line (ordinary)"],
 			["square", "Square: cannot move, and fights and is struck on every side as a front"],
 			["wedge", "Wedge: drives into the block in front, up to its back"]]},
 		{"t": "pair", "k": "w", "k2": "d", "label": "Width / depth (MU)", "min": 0.2},
 		{"t": "num", "k": "initiative", "label": "Initiative (suggested fight order)", "step": 1.0, "min": -999},
+		{"t": "num", "k": "pass_penalty", "label": "Cavalry movement penalty through units (%)", "max": 100.0, "step": 1.0},
+		{"t": "num", "k": "ride_by", "label": "Ride by (cavalry, Org)", "step": 0.5},
+		{"t": "num", "k": "ride_by_retaliation", "label": "Ride by Retaliation (front, Org)", "step": 0.5},
 		{"t": "header", "label": "Condition (current / max)"},
 		{"t": "pair", "k": "org", "k2": "org_max", "label": "Organization", "step": 1.0},
 		{"t": "pair", "k": "morale", "k2": "morale_max", "label": "Morale", "step": 1.0},
@@ -150,6 +164,11 @@ static func unit_fields() -> Array:
 		{"t": "num", "k": "turn_speed", "label": "Turn speed (° / second)", "step": 1.0},
 		{"t": "num", "k": "back", "label": "Back move per turn (MU)"},
 		{"t": "num", "k": "back_speed", "label": "Back speed (MU / second)"},
+		{"t": "header", "label": "Route avoidance"},
+		{"t": "bool", "k": "avoid_friendly", "label": "Avoid friendly units"},
+		{"t": "bool", "k": "avoid_enemy", "label": "Avoid Enemy units"},
+		{"t": "bool", "k": "avoid_impassable", "label": "Avoid Impassable Terrain"},
+		{"t": "bool", "k": "avoid_difficult", "label": "Avoid difficult terrain"},
 		{"t": "header", "label": "Melee damage dealt (Org / Morale)"},
 	]
 	for lv in DMG_LEVELS:

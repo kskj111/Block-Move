@@ -102,7 +102,7 @@ func _gm() -> void:
 	var joined: bool = await _until(func() -> bool: return Game.peer_list.size() >= 2, 30.0)
 	check("gm: the player joined", joined, str(Game.peer_list))
 
-	# The Game Master can weld two touching blocks of either side.
+	# The Game Master can reposition either side.
 	var blue := _team_ids("blue")
 	var b0: Dictionary = Game.state["units"][blue[0]]
 	var b1: Dictionary = Game.state["units"][blue[1]]
@@ -111,9 +111,6 @@ func _gm() -> void:
 	Game.gm_place_units([{"id": blue[1], "pos": b1_pos, "rot": float(b1["rot"])}])
 	var moved: bool = await _until(func() -> bool: return Game.state["units"][blue[1]]["pos"].distance_to(b1_pos) < 0.5, 10.0)
 	check("gm: a dragged block was placed by the server", moved, str(Game.state["units"][blue[1]]["pos"]))
-	Game.toggle_weld([blue[0], blue[1]])
-	var welded: bool = await _until(func() -> bool: return Game.state["welds"].size() == 1 and Game.state["welds"][0].size() == 2, 10.0)
-	check("gm: two touching blue blocks welded", welded, str(Game.state["welds"]))
 
 	# Terrain areas go up to the server, combine there, and come back.
 	# Over the network an add returns no id, so take them from the state.
@@ -317,10 +314,6 @@ func _client() -> void:
 	await _wait(0.8)
 	check("client: a forged group for blue was refused", Game.state["groups"].size() == 1, str(Game.state["groups"]))
 
-	# Blocks that are not touching cannot be welded.
-	Game.toggle_weld([red[0], red[1]])
-	await _wait(0.8)
-	check("client: loose blocks refused a weld", Game.state["welds"].is_empty(), str(Game.state["welds"]))
 
 	Game.set_lock("red", true)
 	var locked: bool = await _until(func() -> bool: return Game.state["locked"]["red"], 10.0)
@@ -500,6 +493,10 @@ func _sync_check() -> void:
 		var red: int = _team_ids("red")[0]
 		Game.gm_set_unit_field(red, "name", "First")
 		Game.gm_set_unit_field(red, "speed", 4.5)
+		Game.gm_set_unit_field(red, "avoid_friendly", true)
+		Game.gm_set_unit_field(red, "avoid_enemy", true)
+		Game.gm_set_unit_field(red, "avoid_impassable", false)
+		Game.gm_set_unit_field(red, "avoid_difficult", true)
 		await _wait(0.8)
 		Game.gm_set_spot(1.0)
 		await _wait(0.8)
@@ -516,6 +513,8 @@ func _sync_check() -> void:
 		var blue: int = _team_ids("blue")[0]
 		var edited := await _until(func() -> bool: return Game.state["units"][red]["name"] == "First", 3)
 		check("batched fields arrive together", edited and Game.state["units"][red]["speed"] == 4.5)
+		var prefs: Dictionary = Game.state["units"][red]
+		check("route settings reach the player", prefs["avoid_friendly"] and prefs["avoid_enemy"] and not prefs["avoid_impassable"] and prefs["avoid_difficult"])
 		var hidden := await _until(func() -> bool: return not Game.state["units"].has(blue), 3)
 		check("hidden enemy removed from baseline", hidden and not Game._baseline["units"].has(blue))
 		Game.edit_orders({red:{"charge":blue}})

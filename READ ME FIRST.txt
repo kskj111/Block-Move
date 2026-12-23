@@ -1,3 +1,31 @@
+Dot Move source project
+
+Start the BlockMove lobby with run.bat and the multiplayer server with run-server.bat.
+Everyone needs this version. For a local connection use 127.0.0.1, port 24555.
+See SOLDIER MODE.md for formation orders, multiplayer setup and the collision demo.
+
+GM unit library
+
+During plotting, open Units. Pick a faction on the left and a unit on the
+right, then click Add for the desired side. Blank unit keeps the original
+editor defaults. Picking a template leaves existing blocks alone.
+
+Generic contains the eight playtest units. It uses the Red crossbow values
+and preserves Heavy Cavalry's starting stamina of 5 with a maximum of 3.
+New soldier settings missing from the playtest use Dot Move defaults.
+
+Use New faction to create a roster. Select one block, choose the destination
+faction and click Save selected unit. Reusing a custom name asks before
+replacement. The built-in profiles are protected. A template uses the current
+headcount and dimensions, replenishes spent resources and omits orders,
+casualty markers, attachments, position and facing.
+
+Custom factions and units are saved locally in user://dot_move_units_v1.dat
+under BlockMove's Godot user data. They stay available across scenarios.
+Only the placed unit goes to the server. Update both client and server.
+
+The following notes refer to exported builds.
+
 BlockMove
 =========
 

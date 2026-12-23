@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Defs = preload("res://scripts/defs.gd")
+const Commanders = preload("res://scripts/core/commanders.gd")
 const Geometry = preload("res://scripts/simulation/geometry.gd")
 const Types = preload("res://scripts/simulation/sim_types.gd")
 const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
@@ -17,6 +18,7 @@ class ShotHit:
 	var armoured: bool
 	var uphill: float
 	var reach: float
+	var profile := {}
 
 	func _init(b: int, adj: float, armour: bool, up: float, extra_reach: float) -> void:
 		band = b
@@ -65,12 +67,12 @@ static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dict
 		if dir.dot(Geometry.fwd(m.rot)) < 0.7071:
 			return -1
 	for o: Mover in movers:
-		if o == m or o == c:
+		if o == m or o == c or o.joined:
 			continue
 		# Height lets the shooter fire over a screen, or exposes the target above it.
 		if m.height > o.height or c.height > o.height:
 			continue
-		var blocked := Geometry._seg_hits_poly(m.pos, c.pos, Geometry.wedge_poly(o.pos, o.rot, o.w, o.d)) if Geometry.is_wedge(o.u) \
+		var blocked := Geometry._seg_hits_poly(m.pos, c.pos, Geometry.form_poly(o.pos, o.rot, o.w, o.d, o.u)) if Geometry.is_wedge(o.u) \
 			else Geometry.seg_hits_box(m.pos, c.pos, o.pos, o.rot, o.w, o.d)
 		if blocked:
 			return -1
@@ -121,6 +123,7 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 				if not Types.friends(wd, c, m):
 					cands.append(c)
 		for c: Mover in cands:
+			if c.joined: continue
 			var band := can_shoot(wd, m, c, movers, orders)
 			if band < 0:
 				continue
@@ -145,15 +148,22 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 					cur.armoured = armoured
 					cur.uphill = up
 					cur.reach = reach
+					cur.profile = m.shooting_profile
 				cur.advantage = maxf(cur.advantage, bonus)
 			else:
 				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
+				h[c.id].profile = m.shooting_profile
 			if rec:
 				shots.append([t, m.id, c.id])
 
 
 static func _build_missile_report(ctx: MoveCtx) -> Array:
 	var report: Array = []
+	# A commander can reach a shooter or target before the final volley.
+	# Keep the movement checkpoint independent of the merged unit record.
+	var joined := {}
+	for mover: Mover in ctx.movers:
+		if mover.joined: joined[mover.charge] = {"commander":mover.u}
 	var sids: Array = ctx.hits.keys()
 	sids.sort()
 	for sid: int in sids:
@@ -177,13 +187,16 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 			var cav := Vector2.ZERO
 			if ctx.by_id[tid].u["branch"] == "cavalry":
 				cav = Vector2(float(sm.u.get("mc_%s_org" % b, 0.0)), float(sm.u.get("mc_%s_mor" % b, 0.0)))
+			var scale: float = hit.profile.get("scale",1.0)
 			# Terrain advantage applies to organization damage only, not morale.
+			var adjusted := Commanders.damage(joined.get(sid,sm.u),joined.get(tid,ctx.by_id[tid].u),
+				maxf(0,dmg.x+adv+cav.x)*scale/split,maxf(0,dmg.y+cav.y)*scale/split,split)
 			report.append({
 				"s": sid,
 				"t": tid,
 				"band": b,
-				"org": maxf(0.0, dmg.x + adv + cav.x) / split,
-				"mor": maxf(0.0, dmg.y + cav.y) / split,
+				"org": adjusted.org,
+				"mor": adjusted.mor,
 				"split": split,
 				"adv": adv,
 				"cav": cav,
@@ -191,4 +204,5 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 				"up": up,
 				"armoured": armoured,
 			})
+			if not hit.profile.is_empty(): report[-1]["shooters"] = hit.profile
 	return report

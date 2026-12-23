@@ -11,7 +11,6 @@ const Lobby = preload("res://scripts/ui/lobby.gd")
 const MeleePopup = preload("res://scripts/ui/melee_popup.gd")
 const MissilePopup = preload("res://scripts/ui/missile_popup.gd")
 const RecoveryPopup = preload("res://scripts/ui/recovery_popup.gd")
-const BreakthroughPopup = preload("res://scripts/ui/breakthrough_popup.gd")
 const UiTheme = preload("res://scripts/ui/theme.gd")
 
 const PANEL_W := 350.0
@@ -21,11 +20,11 @@ const HELP_ORDERS := """Orders
  - Click one of your blocks to select it.
  - Several blocks: drag a box over them, or Shift-click or Ctrl-click to add or remove one. Select all picks your whole side.
  - Ctrl+G groups the selected blocks into a formation, and breaks up one they already form. A grouped block is ordered with the rest of its formation: they keep their shape and the whole group stops short together.
- - Ctrl+L welds the selected blocks into one body. They must all be touching; from then on, drag any one of them and the whole cluster moves and turns as one, keeping its shape.
  - Drag from a block, or from its last ghost, to plot a move. The block turns to face the way it travels. A selected group moves together and keeps its shape, stopping short if any block cannot make the full distance.
  - Hold Shift while dragging to back up instead.
  - Select melee blocks and right-click an enemy to charge. Right-click your block while paused to alter orders.
- - Right-drag to set the facing at the last checkpoint. Hold Ctrl to snap to 15 degrees. A group all faces the same way.
+ - Right-drag to set facing. With one unit selected, Ctrl + right-drag draws its new front rank.
+ - Choose Line, Wedge or Square to plot a switch for 1 MU. Density changes cost no MU.
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
  - Backspace undoes the last step. Delete clears the move.
  - T, O, V and H give a target, an overwatch area, fire at will or hold fire to every selected missile block. A missile block spends 1 ammo on any turn it fires, and a supply wagon tops friends back up.
@@ -47,6 +46,8 @@ var btn_lock: Button
 var lock_btns := {}
 var btn_resolve: Button
 var pause_button: Button
+var rank_table: GridContainer
+var rank_stamp := -1
 var adjustments_label: Label
 var pause_after: CheckBox
 var adjustment_player: OptionButton
@@ -63,16 +64,22 @@ var btn_undo: Button
 var btn_clear: Button
 var btn_select_all: Button
 var btn_group: Button
-var btn_weld: Button
 var fire_box: VBoxContainer
 var form_row: HBoxContainer
 var formation_pick: OptionButton
+var density_pick: OptionButton
+var density_row: HBoxContainer
+var order_limits: Label
+var yield_allies: CheckBox
 var cb_auto_resolve: CheckBox
 
+const UnitPicker = preload("res://scripts/ui/unit_picker.gd")
+var unit_picker: UnitPicker
 var unit_form: Form
 var unit_preview: UnitPreview
 var unit_scroll: ScrollContainer
 var unit_hint: Label
+var demo_button: Button
 var btn_dup: Button
 var btn_del: Button
 
@@ -94,7 +101,6 @@ var missile: MissilePopup
 var shooting_bar: PanelContainer
 var review_selected: Button
 var recovery: RecoveryPopup
-var breakthrough: BreakthroughPopup
 var dlg: FileDialog
 var _dlg_action := ""
 var _log_key := ""
@@ -118,6 +124,8 @@ func _ready() -> void:
 	if args.has("quit-after"):
 		get_tree().create_timer(float(args["quit-after"])).timeout.connect(func() -> void: get_tree().quit())
 	board = BoardScript.new()
+	# The contact table reads the playback clock after the board advances it.
+	process_priority = board.process_priority + 1
 	add_child(board)
 	ui = CanvasLayer.new()
 	add_child(ui)
@@ -147,7 +155,8 @@ func _handle_args(args: Dictionary) -> void:
 		lobby.set_status(Game.start_solo(pname))
 	elif args.has("join"):
 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
-	for aid: String in ["showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck"]:
+	if not OS.has_feature("editor"): return
+	for aid: String in ["showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
 		if args.has(aid):
 			var helper: RefCounted = load("res://tests/%s.gd" % aid).new()
 			set_meta(aid, helper)
@@ -173,6 +182,8 @@ func _on_session_ended(reason: String) -> void:
 
 
 func _on_notice(text: String) -> void:
+	if is_instance_valid(order_limits) and order_limits.visible:
+		order_limits.text = text
 	if map_status != null:
 		map_status.text = text
 
@@ -190,7 +201,7 @@ func _update_server_label() -> void:
 	if lbl_server == null:
 		return
 	if Game.is_solo():
-		lbl_server.text = "Local game (no server)"
+		lbl_server.text = "Soldiers Â· Solo"
 	elif Game.server_addr != "":
 		lbl_server.text = "Server: %s:%d" % [Game.server_addr, Game.port]
 	else:
@@ -359,8 +370,7 @@ func _build_hud() -> void:
 	actions.add_child(review_selected)
 	missile.visibility_changed.connect(_refresh_shooting)
 	recovery = RecoveryPopup.new()
-	breakthrough = BreakthroughPopup.new()
-	for p: Control in [melee, missile, recovery, breakthrough]:
+	for p: Control in [melee, missile, recovery]:
 		p.anchor_left = 0.5
 		p.anchor_right = 0.5
 		p.offset_left = -390 - PANEL_W * 0.5
@@ -395,6 +405,20 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(col)
 	vb = col
+	vb.add_child(_wrapped("Ctrl + right-drag to draw a front rank. Reverse to flip facing. Gold rings show direct contact. Cyan rings show support. Both count as fighting."))
+	var rush := CheckBox.new()
+	rush.name = "BreakRanks"
+	rush.text = "Break ranks and reform"
+	rush.button_pressed = board.break_ranks
+	rush.tooltip_text = "Applies to new Ctrl + right-drags. Soldiers run to their slots at 1.5Ã— speed. Until formed, they resist pushes poorly and take +1 suggested organization damage in melee."
+	rush.toggled.connect(func(on: bool): board.break_ranks = on)
+	vb.add_child(rush)
+	rank_table = GridContainer.new()
+	rank_table.columns = 6
+	rank_table.tooltip_text = "Mom. = momentum (0â€“10). Gain acceleration per MU moved. A stationary turn halves momentum."
+	rank_table.add_theme_constant_override("h_separation",9)
+	vb.add_child(rank_table)
+	rank_stamp = -1
 	adjustments_label = Label.new()
 	vb.add_child(adjustments_label)
 	if gm:
@@ -431,8 +455,6 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	row.add_child(btn_select_all)
 	btn_group = _button("Group (Ctrl+G)", func() -> void: board.toggle_group())
 	row.add_child(btn_group)
-	btn_weld = _button("Weld (Ctrl+L)", func() -> void: board.toggle_weld())
-	row.add_child(btn_weld)
 	lbl_allies = _wrapped("")
 	vb.add_child(lbl_allies)
 	fire_box = VBoxContainer.new()
@@ -459,6 +481,32 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 		formation_pick.set_item_metadata(formation_pick.item_count - 1, e[0])
 	formation_pick.item_selected.connect(func(i: int) -> void: board.set_formation(formation_pick.get_item_metadata(i)))
 	form_row.add_child(formation_pick)
+	vb.move_child(form_row,2)
+	density_row = HBoxContainer.new()
+	var dl := Label.new()
+	dl.text = "Density"
+	density_row.add_child(dl)
+	density_pick = OptionButton.new()
+	density_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for n in 11: density_pick.add_item(str(n),n)
+	density_pick.item_selected.connect(func(i: int):
+		var selected := board.group()
+		if selected.size()==1: Game.plot_setting(selected[0],"density_order",i))
+	density_row.add_child(density_pick)
+	vb.add_child(density_row)
+	vb.move_child(density_row,3)
+	order_limits = _wrapped("")
+	vb.add_child(order_limits)
+	vb.move_child(order_limits,4)
+	yield_allies = CheckBox.new()
+	yield_allies.text = "Yield to allied units"
+	yield_allies.tooltip_text = "Let allies pass through. Both units break ranks and risk +1 organization damage in melee until they reform. Stays on until unchecked."
+	yield_allies.toggled.connect(func(on: bool):
+		var edits := {}
+		for id in board.group(): edits[id] = {"yield_allies":on}
+		Game.edit_orders(edits))
+	vb.add_child(yield_allies)
+	vb.move_child(yield_allies,5)
 	if gm:
 		cb_auto_resolve = CheckBox.new()
 		cb_auto_resolve.text = "Resolve as soon as every side in play has locked"
@@ -470,7 +518,41 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb.add_child(_wrapped(HELP_ORDERS))
 
 
+func _process(_delta: float):
+	if not is_instance_valid(rank_table): return
+	var frame: Dictionary = board.rank_frame()
+	var stamp: int = Game.rev*100000 + (int(board._tl_t*30) if board.playing else 0)
+	if stamp==rank_stamp: return
+	rank_stamp = stamp
+	var rows := [["Formation","Front","Left","Right","Rear","Mom."]]
+	var colors := [Color("ffdb76")]
+	for uid in Game.state.units:
+		var u: Dictionary = Game.state.units[uid]
+		var c: Array = frame.get(uid,{}).get("counts",[0,0,0,0])
+		var momentum: float = frame.get(uid,{}).get("momentum",u.momentum)
+		rows.append([str(u.name).left(16)]+c+["%.1f" % momentum])
+		colors.append(Defs.TEAM_COLORS[u.team].lightened(0.55))
+	var index := 0
+	for i in rows.size():
+		for col in rank_table.columns:
+			if rank_table.get_child_count()<=index:
+				var cell := Label.new()
+				cell.add_theme_font_size_override("font_size",14)
+				if col==0:
+					cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					cell.clip_text = true
+				else: cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				rank_table.add_child(cell)
+			var cell: Label = rank_table.get_child(index)
+			cell.visible = true
+			cell.text = str(rows[i][col])
+			cell.add_theme_color_override("font_color",colors[i] if col==0 or i==0 else Color.WHITE)
+			index += 1
+	for i in range(index,rank_table.get_child_count()): rank_table.get_child(i).visible = false
+
 func _build_units(vb: VBoxContainer) -> void:
+	unit_picker = UnitPicker.new()
+	vb.add_child(unit_picker)
 	var row := HFlowContainer.new()
 	vb.add_child(row)
 	for t: String in Defs.TEAMS:
@@ -492,7 +574,17 @@ func _build_units(vb: VBoxContainer) -> void:
 	vb.add_child(unit_scroll)
 	unit_form = Form.new()
 	unit_form.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	unit_form.setup(Defs.unit_fields())
+	var fields := Defs.unit_fields()
+	var command_fields := Server.Commanders.FIELDS.duplicate(true)
+	for field in command_fields: field["command_only"] = true
+	for i in fields.size():
+		if fields[i].get("k")=="role":
+			fields = fields.slice(0,i+1) + command_fields + fields.slice(i+1)
+			break
+	fields = Server.Soldiers.FIELDS + fields.filter(func(f): return f.get("k","")!="density")
+	for field in fields:
+		if field.get("k")=="magnitude": field.label = "Magnitude (edit to reset losses)"
+	unit_form.setup(fields)
 	unit_form.changed.connect(_on_unit_field)
 	unit_scroll.add_child(unit_form)
 
@@ -524,7 +616,7 @@ func _build_terrain(vb: VBoxContainer) -> void:
 	kind.item_selected.connect(func(i: int) -> void: board.zone_type = Defs.ZONE_TYPES[i])
 	kind.select(Defs.ZONE_TYPES.find(board.zone_type))
 	kind_row.add_child(kind)
-	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers — Ctrl-click or drag a box to pick several, and Combine areas to merge them into one (they must all touch). Erase box or Erase freehand pare areas back, and Delete removes the selected areas. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
+	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers â€” Ctrl-click or drag a box to pick several, and Combine areas to merge them into one (they must all touch). Erase box or Erase freehand pare areas back, and Delete removes the selected areas. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
 	zone_scroll = ScrollContainer.new()
 	zone_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	zone_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -604,7 +696,8 @@ func _build_map(vb: VBoxContainer) -> void:
 	btn_save_scenario = _button("Save scenario...", func() -> void: _open_dialog("save"))
 	vb.add_child(btn_save_scenario)
 	vb.add_child(_button("Load scenario...", func() -> void: _open_dialog("load")))
-	vb.add_child(_button("Place demo units", func() -> void: Game.load_demo()))
+	demo_button = _button("Place demo units", func() -> void: Game.load_demo())
+	vb.add_child(demo_button)
 	vb.add_child(_button("Rollback turn, back to plotting", func() -> void: Game.abort_to_plot()))
 	map_status = _wrapped("", false)
 	map_status.add_theme_color_override("font_color", Color(1.0, 0.7, 0.4))
@@ -626,7 +719,7 @@ func _add_unit(team: String) -> void:
 	var p := board.s2w(Vector2((vs.x - PANEL_W) * 0.5, vs.y * 0.5))
 	p = Vector2(clampf(p.x, 0.0, mp["w"]), clampf(p.y, 0.0, mp["h"]))
 	# The new block is selected when the server confirms it, on either path.
-	Game.add_unit(team, p)
+	Game.add_unit(team, p, unit_picker.profile())
 
 
 func _on_unit_field(key: String, value: Variant) -> void:
@@ -686,6 +779,23 @@ func _on_file(path: String) -> void:
 	var status := map_status
 	if not is_instance_valid(status):
 		return
+	if action == "map":
+		if Game.state.phase != "plot":
+			status.text = "Change maps during plotting."
+			return
+		var st := Game.state
+		if st.map.has_image or not st.units.is_empty() or not st.zones.is_empty() or not st.orders.is_empty():
+			var prompt := ConfirmationDialog.new()
+			prompt.title = "Replace map artwork?"
+			prompt.dialog_text = "Keep the %d x %d board, units, orders and terrain?\nThe picture will fit the existing board and may stretch.\nFor a different battlefield, cancel and start a blank game." % [st.map.w,st.map.h]
+			prompt.ok_button_text = "Keep placements"
+			status.add_child(prompt)
+			prompt.canceled.connect(prompt.queue_free)
+			prompt.confirmed.connect(func():
+				prompt.queue_free()
+				status.text = Game.load_map_image(path))
+			prompt.popup_centered()
+			return
 	if action in ["map", "markers", "read_map", "load"]:
 		status.text = "Reading %s..." % path.get_file()
 		await get_tree().process_frame
@@ -727,7 +837,24 @@ func _unit_text(uid: int) -> String:
 	t += "[color=#55dd66]Organization %s / %s[/color]\n" % [_num(u["org"]), _num(u["org_max"])]
 	t += "[color=#6f9bff]Morale %s / %s[/color]\n" % [_num(u["morale"]), _num(u["morale_max"])]
 	t += "[color=#ff6666]Stamina %s / %s[/color]\n" % [_num(u["stamina"]), _num(u["stamina_max"])]
+	var officer := Server.Commanders.source(u)
+	if not officer.is_empty():
+		t += "[color=#ffd574]Command Â· %s MU[/color]\n" % _num(officer.command_radius)
+		if u.has("commander"):
+			t += "Attached: %s\n" % officer.name
+			if Game.get_orders(uid).get("detach",false):
+				t += "Detaching at the start of movement.\n"
+			elif Game.can_control(uid) and st.phase=="plot":
+				t += "Right-click this unit to detach.\n"
+		else:
+			var target: int = Game.get_orders(uid).get("attach",-1)
+			t += ("Joining %s\n" % st.units[target].name) if st.units.has(target) else "Right-click a unit on your side to attach.\n"
+		t += "Rally %s Â· Coordination %s Â· Soothe %s\n" % [_num(officer.rally),_num(officer.coordination),_num(officer.soothe)]
+		t += "Shock %s org / %s morale Â· Hold %s\n" % [_num(officer.shock_org),_num(officer.shock_mor),_num(officer.hold)]
 	if u["role"] == "missile":
+		var shape := Server.Soldiers.layout(u,board._ppm())
+		var volley := Server.Soldiers.volley(u,shape.widths)
+		t += "[color=#8bd8ff]Shooting Â· %s[/color]\n" % volley.summary
 		var ammo := float(u.get("ammo", 0.0))
 		if ammo <= 0.0:
 			t += "[color=#ff8866]Ammo 0 / %s[/color] (out of ammo: it cannot shoot until it is resupplied)\n" % _num(u.get("ammo_max", 0.0))
@@ -738,7 +865,11 @@ func _unit_text(uid: int) -> String:
 	var mag := maxi(int(u.get("magnitude", 3)), 1)
 	var cas_col := "#ff6666" if cas >= mag - 1 else "#c8b070"
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
-	t += " (at %d it is cut down 25%% and its magnitude falls)\n" % mag
+	t += "  Â·  1 soldier\n" if u.soldiers==1 else "  Â·  %d soldiers\n" % u.soldiers
+	t += "Acceleration %s per MU Â· Momentum cap 10\n" % _num(u.acceleration)
+	t += "Magnitude %d  Â·  %d lost  Â·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
+	t += "%s  Â·  Density %s  Â·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
+	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)
 	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
 	var is_wagon := str(u.get("role", "melee")) == "wagon"
 	if is_wagon or bool(u.get("supply", false)):
@@ -750,35 +881,30 @@ func _unit_text(uid: int) -> String:
 	var run_mu := float(u.get("run_mu", 0.0))
 	if run_mu > 0.05:
 		t += "[color=#8fd0ff]Has moved %s MU without stopping[/color] (for judging a charge)\n" % _num(run_mu)
-	t += "Move %s MU, back %s MU, turn costs %s MU per 90 degrees\n" % [_num(u["move"]), _num(u["back"]), _num(u["turn_cost"])]
-	var mates: Array = Game.weld_members(uid)
-	if mates.size() >= 2:
-		t += "[color=#d9a0ff]Welded with %d other block(s): they move and turn as one body.[/color]\n" % (mates.size() - 1)
-		var routing := 0
-		for m: int in mates:
-			if st["units"].has(m) and m != uid and Defs.is_routing(st["units"][m]):
-				routing += 1
-		if routing > 0:
-			t += "[color=#d9a0ff]%d of them is routing, so it cannot be ordered with the rest.[/color]\n" % routing
+	var pace := Defs.stamina_factor(u)
+	t += "Move %s MU Â· Speed %s MU/s\n" % [_num(u.move*pace),_num(u.speed*pace)]
+	t += "Back %s MU Â· %s MU/s Â· Turn %s MU per 90Â°\n" % [_num(u.back*pace),_num(u.back_speed*pace),_num(u.turn_cost)]
+	if pace<1.0:
+		t += "[color=#ffb36b]Stamina penalty: âˆ’%s%% movement and speed[/color]\n" % _num((1.0-pace)*100.0)
 	if Defs.is_routing(u):
 		t += "[color=#ff9944][b]ROUTING[/b]: out of morale. It ignores orders and runs from the enemy next turn.[/color]\n"
 	elif str(u.get("formation", "line")) == "square":
-		t += "[color=#7ff0ff]Square: it holds its ground and cannot move, and fights and is struck on every side as a front.[/color]\n"
+		t += "[color=#7ff0ff]Square holds position. Ctrl + right-drag to resize in place. Two ranks face out on each side.[/color]\n"
 	elif str(u.get("formation", "line")) == "wedge":
-		t += "[color=#7ff0ff]Wedge: it drives into the block in front of it, as far as that block's back.[/color]\n"
+		t += "[color=#7ff0ff]Wedge concentrates the push at its tip. Momentum, density and supporting ranks affect penetration.[/color]\n"
 	elif Game.can_control(uid) or (Game.is_gm() and st["phase"] == "plot"):
 		var s := board.order_summary(uid)
 		var charge: int = Game.get_orders(uid).get("charge", -1)
 		if charge >= 0:
 			t += "Charge: %s\n" % (st["units"][charge]["name"] if st["units"].has(charge) else "target out of sight")
-		elif u["role"] == "melee" and Game.weld_members(uid).is_empty():
+		elif u["role"] == "melee":
 			t += "Right-click an enemy to charge.\n"
 		if int(s.get("checkpoints", 0)) > 0:
 			t += "Plotted: %d checkpoint(s), %s MU left" % [int(s["checkpoints"]), _num(s["move_left"])]
 			if float(s["stam"]) > 0.05:
 				t += ", costs %s stamina" % _num(s["stam"])
 			t += "\n"
-		else:
+		elif charge < 0:
 			t += "No move plotted.\n"
 		if u["role"] == "missile":
 			var fire: Dictionary = Game.get_orders(uid).get("fire", {})
@@ -807,17 +933,6 @@ func _selection_is_one_group() -> bool:
 	return g == ids
 
 
-func _selection_is_one_weld() -> bool:
-	var ids: Array = board.group().duplicate()
-	ids.sort()
-	if ids.size() < 2:
-		# One block on its own: the only thing Ctrl+L can do is let it out.
-		return ids.size() == 1 and Game.weld_members(ids[0]).size() >= 2
-	var w: Array = Game.weld_members(ids[0]).duplicate()
-	w.sort()
-	return w == ids
-
-
 func _group_text() -> String:
 	var st: Dictionary = Game.state
 	var ids: Array = board.sel_ids
@@ -838,8 +953,6 @@ func _group_text() -> String:
 	t += "\n%d of %d have a move plotted." % [plotted, ids.size()]
 	if _selection_is_one_group():
 		t += "\n[color=#7ff0ff]Grouped: they move together and keep their shape. Ctrl+G breaks the group up.[/color]"
-	if _selection_is_one_weld():
-		t += "\n[color=#d9a0ff]Welded: they move and turn as one body. Ctrl+L breaks the weld up.[/color]"
 	if shooters > 0:
 		t += "\n%d missile block(s): T, O, V and H order them all at once." % shooters
 	var locked := board.group().size() < ids.size()
@@ -856,7 +969,7 @@ func _choose_player(index: int) -> void:
 func _refresh_pause() -> void:
 	var phase: String = Game.state["phase"]
 	var paused := phase == "paused"
-	pause_button.visible = Game.is_gm() if paused else (phase in ["move", "pursue", "breakthrough"] or Game.state.get("movement_paused", false))
+	pause_button.visible = Game.is_gm() if paused else (phase in ["move", "pursue"] or Game.state.get("movement_paused", false))
 	pause_button.text = "Resume" if paused else "Pause"
 	if paused and Game.is_gm() and _shown_pause != Game.state["pause_id"]:
 		_shown_pause = Game.state["pause_id"]
@@ -932,8 +1045,6 @@ func _banner_text() -> String:
 			return "All units are moving..."
 		"pursue":
 			return "Pursuit: broken blocks flee and the rest finish their moves..."
-		"breakthrough":
-			return "Review the breakthrough." if Game.is_gm() else "The Game Master is ruling on a breakthrough."
 		"missile":
 			if not Game.is_gm():
 				return "The Game Master is resolving missile fire."
@@ -1007,6 +1118,9 @@ func _refresh() -> void:
 	var who := Defs.allies_text(st.get("allies", []))
 	lbl_allies.text = "Allies: %s" % who if who != "" else "Every side is against every other."
 	var grp: Array = board.group()
+	yield_allies.visible = not grp.is_empty()
+	yield_allies.set_pressed_no_signal(not grp.is_empty() and grp.all(func(id):
+		return Game.get_orders(id).get("yield_allies",st.units[id].get("yield_allies",false))))
 	if board.sel_ids.size() > 1:
 		info.text = _group_text()
 	elif has_unit:
@@ -1018,8 +1132,6 @@ func _refresh() -> void:
 	btn_select_all.disabled = not (Game.state["phase"] == "plot")
 	btn_group.disabled = grp.size() < 2
 	btn_group.text = "Ungroup (Ctrl+G)" if _selection_is_one_group() else "Group (Ctrl+G)"
-	btn_weld.disabled = grp.is_empty() or (grp.size() < 2 and not _selection_is_one_weld())
-	btn_weld.text = "Unweld (Ctrl+L)" if _selection_is_one_weld() else "Weld (Ctrl+L)"
 	var any_missile := false
 	for gid: int in grp:
 		if st["units"][gid]["role"] == "missile":
@@ -1029,24 +1141,70 @@ func _refresh() -> void:
 	formation_pick.disabled = grp.is_empty()
 	if not grp.is_empty():
 		var ref_uid: int = board.sel_unit if board.sel_unit in grp else grp[0]
-		var want: String = str(st["units"][ref_uid].get("formation", "line"))
+		var want: String = str(board.planned_unit(ref_uid).get("formation","line"))
 		for i in formation_pick.item_count:
 			if formation_pick.get_item_metadata(i) == want:
 				formation_pick.select(i)
 				break
+	if is_instance_valid(density_pick):
+		density_row.visible = grp.size()==1
+		order_limits.visible = not grp.is_empty()
+		order_limits.text = "Formation changes cost 1 MU per unit."
+		if grp.size()==1:
+			var id: int = grp[0]
+			var planned := board.planned_unit(id)
+			var cap := Server.Soldiers.org_cap(planned)
+			var summary := board.order_summary(id)
+			for i in 11: density_pick.set_item_disabled(i,i>cap)
+			density_pick.select(roundi(Server.Soldiers.density(planned)))
+			var steps: Array = Game.get_orders(id).steps
+			var room: bool = summary.move_left>=0.99999 or (not steps.is_empty() and steps[-1].has("shape_order"))
+			var restricted: bool = Game.get_orders(id).has("charge")
+			formation_pick.disabled = restricted or not room
+			density_pick.disabled = restricted or not board._walk(id,steps).complete
+			order_limits.text = "1 MU per switch  Â·  %s MU left\nDensity and cohesion limit %d/10" % [_num(summary.move_left),cap]
+			if steps.any(Server.Soldiers.is_change):
+				var sequence := PackedStringArray()
+				for step in steps:
+					if step.has("shape_order"): sequence.append(str(step.shape_order).capitalize())
+					elif step.has("density_order"): sequence.append("Density %d" % step.density_order)
+					elif step.has("reform"): sequence.append("Reform")
+					else: sequence.append("Move" if step.face==null else "Face")
+				order_limits.text += "\n"+" â†’ ".join(sequence)
+			if restricted: order_limits.text += "\nClear charge to change settings."
+			elif not room: order_limits.text += "\nShorten the route to change formation."
+			if st.units[id].role=="commander":
+				form_row.visible = false
+				density_row.visible = false
+				order_limits.text = "Right-click a friendly unit to attach."
+				if Game.get_orders(id).has("attach"):
+					order_limits.text = "Marching to attach Â· Backspace cancels"
 	if cb_auto_resolve != null:
 		var want_auto := bool(st.get("auto_resolve", true))
 		if cb_auto_resolve.button_pressed != want_auto:
 			cb_auto_resolve.set_pressed_no_signal(want_auto)
 
 	if gm:
-		var paused := bool(st.get("movement_paused", false))
-		unit_scroll.visible = has_unit and not paused
+		var editing: bool = st.phase == "plot"
+		unit_picker.set_source(uid if has_unit and grp.size() == 1 and editing else -1, editing)
+		unit_scroll.visible = has_unit and editing
 		unit_preview.visible = has_unit
-		btn_dup.disabled = not has_unit or paused
-		btn_del.disabled = not has_unit or paused or st["phase"] in ["move", "breakthrough", "pursue"]
+		for button: Button in btn_dup.get_parent().get_children():
+			button.disabled = not editing
+		btn_dup.disabled = not editing or not has_unit
+		btn_del.disabled = btn_dup.disabled
+		demo_button.disabled = not editing
+		width_spin.editable = editing
 		if has_unit:
-			unit_form.set_data(st["units"][uid])
+			var display: Dictionary = st.units[uid]
+			if display.formation=="square":
+				display = display.duplicate()
+				display.w = Server.Soldiers.Geometry.span(display).x
+				display.d = display.w
+			if display.has("commander"):
+				display = display.duplicate()
+				for stat in Server.Commanders.DEFAULTS: display[stat] = display.commander[stat]
+			unit_form.set_data(display)
 			unit_preview.set_unit(st["units"][uid])
 		var z := Game.find_zone(board.sel_zone)
 		zone_scroll.visible = not z.is_empty()
@@ -1082,4 +1240,3 @@ func _refresh() -> void:
 	missile.refresh()
 	_refresh_shooting()
 	recovery.refresh()
-	breakthrough.refresh()

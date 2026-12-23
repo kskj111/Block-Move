@@ -181,12 +181,12 @@ static func _break_key(a: int, b: int) -> String:
 	return Movement._break_key(a, b)
 
 
-static func breakthrough_weight(u: Dictionary, other: Dictionary) -> float:
-	return Movement.breakthrough_weight(u, other)
+static func breakthrough_weight(u: Dictionary, other: Dictionary, doubled := false) -> float:
+	return Movement.breakthrough_weight(u, other, doubled)
 
 
-static func breakthrough_cost(wedge: Dictionary, foe: Dictionary) -> float:
-	return Movement.breakthrough_cost(wedge, foe)
+static func breakthrough_cost(wedge: Dictionary, foe: Dictionary, doubled := false) -> float:
+	return Movement.breakthrough_cost(wedge, foe, doubled)
 
 
 static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, rotating: bool = false) -> int:
@@ -221,8 +221,8 @@ static func _act(m: Mover, wd: World, others: Array) -> void:
 	Movement._act(m, wd, others)
 
 
-static func walk(wd: World, u: Dictionary, steps: Array, budget := 1.0) -> Dictionary:
-	return Movement.walk(wd, u, steps, budget)
+static func walk(wd: World, u: Dictionary, steps: Array, budget := 1.0, charge_preview := false) -> Dictionary:
+	return Movement.walk(wd, u, steps, budget, charge_preview)
 
 
 static func walk_rout(wd: World, units: Dictionary, u: Dictionary) -> Dictionary:

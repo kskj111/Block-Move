@@ -7,11 +7,13 @@ signal changed(key: String, value: Variant)
 
 var _ctl := {}
 var _loading := false
+var _command_rows := []
 
 
 func setup(fields: Array) -> void:
 	add_theme_constant_override("separation", 3)
 	for f: Dictionary in fields:
+		var first := get_child_count()
 		var t: String = f["t"]
 		match t:
 			"header":
@@ -76,6 +78,9 @@ func setup(fields: Array) -> void:
 					box.add_child(cb)
 					boxes.append([o[0], cb])
 				_ctl[f["k"]] = boxes
+		if f.get("command_only",false):
+			for index in range(first,get_child_count()):
+				_command_rows.append(get_child(index))
 
 
 func _emit_flags(key: String, boxes: Array) -> void:
@@ -120,6 +125,11 @@ func _emit(key: String, value: Variant) -> void:
 
 func set_data(d: Dictionary) -> void:
 	_loading = true
+	for row in _command_rows:
+		row.visible = d.get("role")=="commander" or d.has("commander")
+	if _ctl.has("soldiers"):
+		for key in ["soldiers","rank_depth","formation"]:
+			_ctl[key].get_parent().visible = d.get("role")!="commander"
 	for k: String in _ctl:
 		if not d.has(k):
 			continue

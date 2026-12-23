@@ -3,13 +3,17 @@ extends RefCounted
 const Defs = preload("res://scripts/defs.gd")
 const Geometry = preload("res://scripts/simulation/geometry.gd")
 const Types = preload("res://scripts/simulation/sim_types.gd")
+const Formation = preload("formation.gd")
 const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
+const Charge = preload("res://scripts/simulation/charge.gd")
+const Planner = preload("res://scripts/simulation/route_planner.gd")
 const World = Types.World
 const Mover = Types.Mover
 const Cluster = Types.Cluster
 
 
 const DT := 1.0 / 30.0
+const RUSH_SPEED := 1.5
 const MAX_TIME := 240.0
 const OVERLAP_EPS := Geometry.OVERLAP_EPS
 
@@ -19,9 +23,9 @@ const LINK_GAP := 0.75
 const SETTLE_TIME := 0.5
 const SETTLE_PASSES := 12
 
-# How far allies may overlap while moving, in MU. A little slack at the edges
+# How far units may overlap while moving, in MU. A little slack at the edges
 # keeps tight formations from jamming; they can never work further in.
-const FRIEND_SLACK := 0.25
+const FRIEND_SLACK := 0.5
 const SLACK_EPS := 0.001
 # A move shorter than this (in pixels) is a block grinding against something
 # rather than getting anywhere, so it does not count as progress.
@@ -41,6 +45,9 @@ static func make_mover(wd: World, u: Dictionary, steps: Array) -> Mover:
 	var m := Mover.new()
 	m.id = int(u["id"])
 	m.u = u
+	# Hold pace through pauses and replots. Terrain costs are committed
+	# at phase end, so only the next phase sees the reduced stamina.
+	m.pace = Defs.stamina_factor(u)
 	m.team = u["team"]
 	m.pos = u["pos"]
 	m.rot = float(u["rot"])
@@ -115,17 +122,42 @@ static func _depth_into(m: Mover, pos: Vector2, rot: float, o: Mover) -> float:
 # neighbour without jamming, and never enough to walk through a friend.
 static func _leeway(m: Mover, pos: Vector2, rot: float, o: Mover, ppm: float) -> bool:
 	var depth := _depth_into(m, pos, rot, o)
-	if depth <= FRIEND_SLACK * ppm + OVERLAP_EPS:
+	# Forced routs have their own shove and settlement distances.
+	var slack := 0.25 if m.rout else FRIEND_SLACK
+	if depth <= slack * ppm + OVERLAP_EPS:
 		return true
 	return depth <= _depth_into(m, m.pos, m.rot, o) + SLACK_EPS
 
 
-# A wedge may drive into an enemy block up to its back, but no further, and
-# not out past the enemy's flank.
+# Project onto the axis across the path. A straight run must clear the
+# enemy's interior for its entire length, even at the first corner contact.
+static func skims(m: Mover, o: Mover, ppm: float) -> bool:
+	if m.done or m.halted or m.rout or m.charge == o.id or Defs.is_routing(o.u) or m.si >= m.steps.size():
+		return false
+	var leg: Dictionary = m.via[0] if not m.via.is_empty() else m.steps[m.si]
+	var to: Vector2 = leg["p"] - m.pos
+	if to.is_zero_approx() or m.stage == 2:
+		return false
+	var axis := to.normalized().orthogonal()
+	if absf(axis.dot(Geometry.fwd(m.rot))) > 0.001:
+		return false
+	var half := (absf(axis.dot(Geometry.fwd(o.rot))) * o.d + absf(axis.dot(Geometry.side(o.rot))) * o.w) * 0.5
+	var margin := minf(FRIEND_SLACK * ppm, minf(half, m.w * 0.5))
+	return absf(axis.dot(o.pos - m.pos)) >= half + m.w * 0.5 - margin - OVERLAP_EPS
+
+
+# A breakthrough starts at the point, never at a sloping edge or the base.
 static func _wedge_may_enter(m: Mover, pos: Vector2, rot: float, o: Mover) -> bool:
 	var point := pos + Geometry.fwd(rot) * (m.d * 0.5)
-	var rel := point - o.pos
-	return rel.dot(Geometry.fwd(o.rot)) >= -(o.d * 0.5) and absf(rel.dot(Geometry.side(o.rot))) <= (o.w + m.w) * 0.5
+	return Geometry.point_in_shape(point, o.pos, o.rot, o.w, o.d, o.u)
+
+
+static func _infantry_holds_front(m: Mover, pos: Vector2, rot: float, o: Mover) -> bool:
+	if o.u["branch"] != "infantry" or o.budget < 0.5 - 0.000001:
+		return false
+	var heading := Geometry.fwd(rot)
+	var tip := pos + heading * (m.d * 0.5)
+	return Geometry.entry_face(tip, heading, o.pos, o.rot, o.w, o.d, o.u) == "front"
 
 
 static func _break_key(a: int, b: int) -> String:
@@ -135,17 +167,18 @@ static func _break_key(a: int, b: int) -> String:
 # How hard a block is to shift: its density, doubled when it is heavy and the
 # other side is light, plus what is left of its stamina, organization and
 # morale.
-static func breakthrough_weight(u: Dictionary, other: Dictionary) -> float:
+static func breakthrough_weight(u: Dictionary, other: Dictionary, doubled := false) -> float:
 	var den := float(u.get("density", 0.0))
 	if bool(u.get("heavy", false)) and not bool(other.get("heavy", false)):
 		den *= 2.0
-	return den + float(u["stamina"]) + float(u["org"]) + float(u["morale"])
+	var total := den + float(u["stamina"]) + float(u["org"]) + float(u["morale"])
+	return total * (2.0 if doubled else 1.0)
 
 
 # What breaking through a block costs the wedge: one MU for every point the
 # block has over it, so a fresh dense block can bog a wedge right down.
-static func breakthrough_cost(wedge: Dictionary, foe: Dictionary) -> float:
-	return maxf(0.0, breakthrough_weight(foe, wedge) - breakthrough_weight(wedge, foe))
+static func breakthrough_cost(wedge: Dictionary, foe: Dictionary, doubled := false) -> float:
+	return maxf(0.0, breakthrough_weight(foe, wedge, doubled) - breakthrough_weight(wedge, foe))
 
 
 # "rotating" is true for a turn on the spot, where a block packed against its
@@ -174,6 +207,8 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 			continue
 		if Types.friends(wd, o, m) and _leeway(m, pos, rot, o, wd.ppm):
 			continue
+		if not rotating and not Types.friends(wd, o, m) and skims(m, o, wd.ppm):
+			continue
 		# A wedge drives into the block in front of it. Ruled through, it passes
 		# right through and out the far side, paying for it in movement; ruled
 		# against, it is stopped like any other block. With nothing ruled on it
@@ -189,21 +224,21 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 			if ruling == "through":
 				if not m.paid.has(key):
 					m.paid[key] = true
-					var cost := float(wd.preset_costs.get(key, breakthrough_cost(m.u, o.u)))
+					var cost := float(wd.preset_costs.get(key, breakthrough_cost(m.u, o.u, _infantry_holds_front(m, pos, rot, o))))
 					if cost > 0.0:
-						m.budget = maxf(m.budget - cost / maxf(float(m.u["move"]), 0.001), 0.0)
+						m.budget = maxf(m.budget - cost / maxf(m.allowance(), 0.001), 0.0)
 						m.broke += cost
 				continue
 			# Allow an already-overlapping wedge to pull out without stalling.
 			if Geometry._shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow) \
 					and _depth_into(m, pos, rot, o) < _depth_into(m, m.pos, m.rot, o) - SLACK_EPS:
 				continue
-			if _wedge_may_enter(m, pos, rot, o) and wd.asks:
-				wd.attempts[key] = {"a": m.id, "b": o.id}
+			if not rotating and (pos - m.pos).dot(Geometry.fwd(rot)) > 0.0 and _wedge_may_enter(m, pos, rot, o) and wd.asks:
+				wd.attempts[key] = {"a": m.id, "b": o.id, "doubled": _infantry_holds_front(m, pos, rot, o)}
 				wd.held_up = true
 				continue
 		# Units that already overlap (placed that way by the GM) may separate.
-		if not Types.friends(wd, o, m) and not mw and Geometry._shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
+		if not Types.friends(wd, o, m) and not mw and Geometry._shapes_overlap(m.pos, m.rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow) and _depth_into(m, pos, rot, o) <= _depth_into(m, m.pos, m.rot, o) + SLACK_EPS:
 			continue
 		if not Types.friends(wd, o, m):
 			wd.hit_other = o
@@ -293,7 +328,7 @@ static func _turn(m: Mover, want: float, time_left: float, wd: World, others: Ar
 	var cost_per_rad := 0.0
 	var tc := float(m.u["turn_cost"])
 	if tc > 0.0:
-		var mv := float(m.u["move"])
+		var mv := m.allowance()
 		if mv <= 0.0:
 			m.done = true
 			return -1.0
@@ -330,8 +365,17 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 		return 0.0
 	var dir := to / rem
 	var mult := 1.0 - float(m.ti["pen"])
-	var spd := float(m.u["back_speed"] if back else m.u["speed"]) * wd.ppm
-	var allow := float(m.u["back"] if back else m.u["move"]) * wd.ppm
+	if _can_overrun(m):
+		for o: Mover in others:
+			if m == o or m.pos.distance_squared_to(o.pos) > (m.rad + o.rad) ** 2:
+				continue
+			if Geometry._shapes_overlap(m.pos, m.rot, m.w, m.d, Geometry.is_wedge(m.u),
+					o.pos, o.rot, o.w, o.d, Geometry.is_wedge(o.u)):
+				mult *= 1.0 - clampf(float(m.u.get("pass_penalty", 40.0)) / 100.0, 0.0, 1.0)
+				break
+	var spd := m.speed(back) * wd.ppm
+	if m.si<m.steps.size() and m.steps[m.si].get("rush",false): spd *= RUSH_SPEED
+	var allow := m.allowance(back) * wd.ppm
 	if spd <= 0.0 or allow <= 0.0:
 		m.done = true
 		return -1.0
@@ -370,9 +414,42 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 
 static func _next_step(m: Mover) -> void:
 	m.marks.append([m.pos, m.rot])
+	m.mark_back.append(m.steps[m.si]["back"])
 	m.si += 1
 	m.stage = 0
 	m.skip_turn = false
+
+
+# Detours are temporary. Never rewrite the player's checkpoint list.
+static func _plan_leg(wd: World, m: Mover, target: Vector2, back: bool) -> void:
+	m.planned_step = m.si
+	m.via = []
+	if m.rout or m.charge >= 0 or m.preview_charge or m.pos.distance_to(target) < 0.01:
+		return
+	var optional: bool = not m.route_blocks.is_empty() or m.u.get("avoid_difficult", false)
+	if not optional and (wd.imp.is_empty() or not m.u.get("avoid_impassable", true)):
+		return
+	if m.u["back_speed" if back else "speed"] <= 0 or m.u["back" if back else "move"] <= 0:
+		return
+	var path := Planner.route(wd, m, target, m.route_blocks, false, back)
+	if path.is_empty():
+		# Route around an obstructed intermediate point to the next one.
+		if m.si + 1 < m.steps.size():
+			m.si += 1
+			m.detoured = true
+			return
+		var stop := Planner.approach(wd, m, target, m.route_blocks, back)
+		m.partial_route = true
+		if stop.distance_to(m.pos) < 0.01:
+			m.waiting_route = true
+			m.done = true
+		else:
+			m.via.append({"p":stop, "back":back})
+		return
+	for i in range(path.size() - 1):
+		m.via.append({"p":path[i]["p"], "back":back or path[i]["back"]})
+	if not m.via.is_empty():
+		m.detoured = true
 
 
 # Each order step is: turn towards the checkpoint, travel to it, then
@@ -381,6 +458,7 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 	if m.done or m.halted:
 		return
 	var time_left := dt
+	var initial_step := m.si
 	var guard := 0
 	while time_left > 1e-6 and not m.done and not m.halted and guard < 16:
 		guard += 1
@@ -388,13 +466,54 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 			m.done = true
 			break
 		var st: Dictionary = m.steps[m.si]
+		# Give the soldier solver a tick boundary to change its slot targets.
+		var changing := Formation.is_change(st)
+		if m.acting and m.si != initial_step and (st.has("reform") or changing):
+			m.progressed = true
+			break
+		if changing:
+			# This checkpoint acts where the previous leg ended. It never
+			# tries to march back to a stale preview coordinate after contact.
+			var cost := Formation.CHANGE_MU if st.has("shape_order") and st.shape_order!=m.u.formation else 0.0
+			var allowance := m.allowance()
+			if cost>0 and (allowance<=0 or m.budget*allowance+0.00001<cost):
+				m.done = true
+				break
+			if cost>0: m.budget = maxf(0,m.budget-cost/allowance)
+			Formation.apply_change(m.u,st)
+			var span := Geometry.span(m.u)*wd.ppm
+			m.w = span.x
+			m.d = span.y
+			m.rad = span.length()*0.5+1.0
+			m.dirty = true
+			m.progressed = true
+			_next_step(m)
+			break
+		if Geometry.is_square(m.u) and m.u.has("square_pitch") and not m.rout and not st.has("reform"):
+			m.done = true
+			break
 		var target: Vector2 = st["p"]
 		var back: bool = st["back"]
+		if m.stage == 0 and m.planned_step != m.si:
+			_plan_leg(wd, m, target, back)
+			if m.done:
+				break
+			if m.planned_step != m.si:
+				# Skipped points consume no time and always advance the index.
+				guard -= 1
+				continue
+		if not m.via.is_empty():
+			target = m.via[0]["p"]
+			back = m.via[0]["back"]
 		var used := 0.0
 		if m.stage == 0:
 			var to := target - m.pos
 			if to.length() < 0.01:
 				m.stage = 2
+				continue
+			if st.get("rush",false):
+				# Individuals can run without first wheeling the whole block.
+				m.stage = 1
 				continue
 			var want := to.angle() + (PI if back else 0.0)
 			used = _turn(m, want, time_left, wd, others)
@@ -409,8 +528,19 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 			if m.pos.distance_to(target) < 0.01:
 				m.stage = 2
 		else:
+			if not m.via.is_empty():
+				if m.partial_route:
+					m.waiting_route = true
+					m.done = true
+					break
+				m.marks.append([m.pos, m.rot])
+				m.mark_back.append(back)
+				m.via.pop_front()
+				m.stage = 0
+				continue
 			if st["face"] == null:
 				_next_step(m)
+				if m.acting and st.has("reform"): break
 				continue
 			var face := float(st["face"])
 			used = _turn(m, face, time_left, wd, others)
@@ -418,6 +548,7 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 				break
 			if absf(angle_difference(m.rot, face)) < 1e-4:
 				_next_step(m)
+				if m.acting and st.has("reform"): break
 		time_left -= used
 	if m.si >= m.steps.size():
 		m.done = true
@@ -432,9 +563,12 @@ static func _act(m: Mover, wd: World, others: Array) -> void:
 
 # Follows one unit's orders with nothing else on the field. Used to draw
 # the plotted route and to clip checkpoints to what the unit can reach.
-static func walk(wd: World, u: Dictionary, steps: Array, budget := 1.0) -> Dictionary:
-	var mover := make_mover(wd, u, steps)
+static func walk(wd: World, u: Dictionary, steps: Array, budget := 1.0, charge_preview := false) -> Dictionary:
+	var mover := make_mover(wd, u.duplicate() if steps.any(Formation.is_change) else u, steps)
 	mover.budget = budget
+	mover.preview_charge = charge_preview
+	if not charge_preview and not steps.is_empty():
+		mover.route_blocks = Charge.preview_blocks(wd, mover, wd.units)
 	return _walk_result(mover, wd)
 
 
@@ -470,7 +604,7 @@ static func make_rout_mover(wd: World, units: Dictionary, u: Dictionary) -> Move
 	if dir == Vector2.ZERO:
 		return make_mover(wd, u, [])
 	var pos: Vector2 = u["pos"]
-	var reach := (float(u["move"]) + 1.0) * wd.ppm * 3.0
+	var reach := (float(u["move"])*Defs.stamina_factor(u) + 1.0) * wd.ppm * 3.0
 	var m := make_mover(wd, u, [{"p": pos + dir * reach, "back": false, "face": null}])
 	m.rout = true
 	m.rout_dir = dir
@@ -488,14 +622,26 @@ static func _walk_result(m: Mover, wd: World) -> Dictionary:
 			break
 	var ghosts: Array = m.marks.duplicate()
 	var complete := m.si >= steps.size()
+	var remaining := PackedVector2Array()
 	if not complete:
 		ghosts.append([m.pos, m.rot])
+		m.mark_back.append(steps[m.si]["back"] if m.via.is_empty() else m.via[0]["back"])
+		if m.detoured and not m.partial_route:
+			for bend: Dictionary in m.via:
+				remaining.append(bend["p"])
+			remaining.append(steps[m.si]["p"])
 	return {
+		"remaining_path": remaining,
 		"ghosts": ghosts,
+		"ghost_back": m.mark_back,
+		"detoured": m.detoured,
+		"route_pending": m.partial_route,
 		"complete": complete,
+		"finished_steps": m.si,
 		"end_pos": m.pos,
 		"end_rot": m.rot,
 		"budget": maxf(m.budget, 0.0),
+		"move_left": maxf(m.budget, 0.0)*m.allowance(),
 		"stam": m.stam,
 		"time": t,
 		"blocked": m.blocked,
@@ -684,6 +830,8 @@ static func _cluster_member_hit(m: Mover, want: Vector2, want_rot: float, wd: Wo
 		if not Geometry._shapes_overlap(want, want_rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
 			continue
 		if Types.friends(wd, o, m) and _leeway(m, want, want_rot, o, wd.ppm):
+			continue
+		if not Types.friends(wd, o, m) and skims(m, o, wd.ppm):
 			continue
 		if not Types.friends(wd, o, m) and not mw and Geometry._shapes_overlap(m.pre_pos, m.pre_rot, m.w, m.d, mw, o.pos, o.rot, o.w, o.d, ow):
 			continue

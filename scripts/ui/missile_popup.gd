@@ -65,10 +65,10 @@ func _cell(text: String, expand: bool = false) -> void:
 	_grid.add_child(l)
 
 
-func _spin(v: float) -> SpinBox:
+func _spin(v: float, precise := false) -> SpinBox:
 	var sb := SpinBox.new()
 	sb.max_value = 9999
-	sb.step = 0.1
+	sb.step = 0.001 if precise else 0.1
 	sb.allow_greater = true
 	sb.custom_minimum_size.x = 84
 	sb.custom_arrow_step = 1.0
@@ -136,8 +136,17 @@ func review(ids: Array) -> void:
 			band += ", firing up -%s MU" % _num(float(row["up"]))
 		if float(row.get("adv", 0.0)) != 0.0:
 			band += ", ground %s%s (org)" % ["+" if float(row["adv"]) > 0.0 else "", _num(float(row["adv"]))]
+		var ranked := row.has("shooters")
+		if ranked:
+			var counts: Dictionary = row.shooters
+			band += "\n%d full · %d half · %d idle" % [counts.full,counts.half,counts.total-counts.full-counts.half]
+			band += "\n%s%% damage" % snappedf(counts.scale*100,0.1)
+			if counts.get("strength",1.0)<1.0:
+				band += "\nIncludes -%d%% from losses" % roundi(100*(1.0-counts.strength))
 		_cell(band)
-		_spins.append([row, _spin(float(row["org"])), _spin(float(row["mor"]))])
+		var org := _spin(float(row["org"]),ranked)
+		var mor := _spin(float(row["mor"]),ranked)
+		_spins.append([row,org,mor,org.value,mor.value])
 		_cell("%s / %s" % [_num(float(units[row["s"]].get("ammo", 0.0))), _num(float(units[row["s"]].get("ammo_max", 0.0)))])
 		_cell("%s/%s" % [_num(float(units[row["t"]]["stamina"])), _num(float(units[row["t"]]["stamina_max"]))])
 	_title.text = "Review shooting  |  Units %d of %d  |  Targets %d  |  Shots %d" % [
@@ -154,5 +163,9 @@ func _on_apply() -> void:
 		var mor: SpinBox = entry[2]
 		org.apply()
 		mor.apply()
-		rows.append({"s": row["s"], "t": row["t"], "org": org.value, "mor": mor.value})
+		# Confirming unchanged preserves exact fractions such as one third.
+		var exact := row.has("shooters")
+		rows.append({"s": row["s"], "t": row["t"],
+			"org": row.org if exact and org.value==entry[3] else org.value,
+			"mor": row.mor if exact and mor.value==entry[4] else mor.value})
 	Game.apply_missile(rows)

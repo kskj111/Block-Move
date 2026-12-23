@@ -1,8 +1,0 @@
-Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
-
-NETCHECK ok    pause peers connected
-NETCHECK ok    red pauses the server during playback
-NETCHECK ok    pause is mid-route
-NETCHECK ok    GM sees replacement orders
-NETCHECK ok    server follows revised route
-PAUSE 0 failed

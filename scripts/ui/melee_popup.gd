@@ -168,11 +168,20 @@ func _fill(key: String) -> void:
 		return
 	var u: Dictionary = Game.state["units"][e[key]]
 	var lv: String = Defs.DMG_LEVELS[idx]
-	var adj := float(e[key + "_adv"]) - float(e[key + "_pen"])
+	var adj := float(e[key + "_adv"]) - float(e[key + "_pen"]) + float(e.get(key+"_exposure",0))
 	_loading = true
 	# Terrain damage modifiers apply to organization only, not morale.
-	row["org"].value = maxf(0.0, float(u["dmg_%s_org" % lv]) + adj)
-	row["mor"].value = maxf(0.0, float(u["dmg_%s_mor" % lv]))
+	var scale := Server._strength(u)
+	# A routing fighter takes its forced-combat marker before striking.
+	if Game.state.routers.has(u.id) and u.casualties+1>=u.magnitude:
+		scale = maxf(0,scale-0.25)
+	for control in [row.org,row.mor]: control.step = 0.001 if scale<1.0 else 0.1
+	var foe: Dictionary = Game.state.units[e["b" if key=="a" else "a"]]
+	var adjusted := Server.Commanders.damage(u,foe,maxf(0.0,float(u["dmg_%s_org" % lv])+adj)*scale,maxf(0.0,float(u["dmg_%s_mor" % lv]))*scale)
+	if u.has("commander") or foe.has("commander"):
+		for control in [row.org,row.mor]: control.step = 0.001
+	row.org.value = adjusted.org
+	row.mor.value = adjusted.mor
 	_loading = false
 
 
@@ -197,11 +206,16 @@ func refresh() -> void:
 			_num(float(u["org"])), _num(float(u["org_max"])), _num(float(u["morale"])), _num(float(u["morale_max"])),
 			_num(float(u["stamina"])), _num(float(u["stamina_max"])), _fight_note(u),
 			_num(float(u.get("initiative", 0.0))), int(u.get("quality", 3))]
+		if e.has("ranks"):
+			var c: Array = e.ranks[u.id]
+			_info[key].text += "\nFront %d      Rear %d\nLeft %d        Right %d" % [c[0],c[3],c[1],c[2]]
+		_info[key].text += "\n%d soldiers · Magnitude %d · %d%% damage" % [u.soldiers,u.magnitude,roundi(Server._strength(u)*100)]
 		var moved: float = float(u.get("run_mu", 0.0))
 		if moved > 0.05:
 			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
 
 	var lines: Array = []
+	if e.has("rank_note"): lines.append(e.rank_note)
 	lines.append("Fight initiative %s. The GM chooses which fight to resolve next." % _num(Sim.fight_initiative(st["units"], e)))
 	if e.get("overrun", false):
 		if str(e.get("by", "cavalry")) == "wedge":
@@ -209,7 +223,7 @@ func refresh() -> void:
 		else:
 			lines.append("Breakthrough: %s rode through the routed %s and strikes it as it passes." % [a["name"], b["name"]])
 	if e["mutual"]:
-		lines.append("Front to front: both sides fight.")
+		lines.append("Both sides fight." if e.has("ranks") else "Front to front: both sides fight.")
 	elif e["kind"] == "rear":
 		lines.append("%s strikes %s in the REAR: one-sided, no reply." % [a["name"], b["name"]])
 	else:
@@ -259,11 +273,11 @@ func refresh() -> void:
 		row["box"].visible = gm and (key == "a" or e["mutual"])
 		row["name"].text = "%s deals" % u["name"]
 		_kill[key].visible = gm
-		var adj := float(e[key + "_adv"]) - float(e[key + "_pen"])
+		var adj := float(e[key + "_adv"]) - float(e[key + "_pen"]) + float(e.get(key+"_exposure",0))
 		if absf(adj) < 0.001:
 			row["note"].text = ""
 		else:
-			row["note"].text = "terrain %s%s" % ["+" if adj > 0.0 else "-", _num(absf(adj))]
+			row["note"].text = "modifier %s%s" % ["+" if adj > 0.0 else "-", _num(absf(adj))]
 	_buttons.visible = gm
 	_waiting.visible = not gm
 

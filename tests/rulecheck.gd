@@ -40,6 +40,8 @@ func _unit(team: String, pos: Vector2, rot: float) -> int:
 	var u: Dictionary = Game.state["units"][id]
 	u["rot"] = rot
 	u["w"] = 6.0
+	u["density"] = 10
+	u["shooting_ranks"] = 120
 	u["d"] = 4.0
 	for k: String in ["org", "org_max", "morale", "morale_max", "stamina", "stamina_max"]:
 		u[k] = 100.0
@@ -70,9 +72,33 @@ func _go() -> void:
 	check("morale cannot go below zero", units[t]["morale"] == 0.0 and Defs.is_routing(units[t]))
 	Game.delete_unit(t)
 
+	print("Rout propagation")
+	var origin := Vector2(500, 500)
+	var mu: float = Server.Sim.make_world(Game.state).ppm
+	var leader := _unit("red", origin, 0.0)
+	var flank := _unit("red", origin + Vector2.RIGHT * 4.0 * mu, 0.0)
+	var rear := _unit("purple", origin + Vector2.RIGHT * 7.0 * mu, 0.0)
+	var outside := _unit("red", origin - Vector2.RIGHT * 4.01 * mu, 0.0)
+	var enemy := _unit("blue", origin + Vector2.UP * mu, 0.0)
+	Game.state.allies.append(["red", "purple"])
+	units[leader].morale_max = 8.0
+	units[leader].morale = 1.0
+	units[flank].morale_max = 2.0
+	units[flank].morale = 2.0
+	units[flank].magnitude = 1
+	Server._damage(leader, 0.0, 1.0)
+	check("8 maximum breaks a 2 morale ally at 4 MU and applies its final marker", not units.has(flank))
+	check("the lost ally passes on 0.5 to an allied team beyond the original radius", units[rear].morale == 99.5)
+	check("enemies and allies outside 4 MU are unaffected", units[enemy].morale == 100.0 and units[outside].morale == 100.0)
+	Server._damage(leader, 0.0, 1.0)
+	check("an existing rout does not spread again", units[leader].casualties == 1 and units[rear].morale == 99.5)
+	Game.state.allies.pop_back()
+	for id in [leader, rear, outside, enemy]:
+		Game.delete_unit(id)
+
 	print("Turn flow")
 	var r1 := _unit("red", Vector2(500, 500), 0.0)
-	var b1 := _unit("blue", Vector2(585, 500), PI)
+	var b1 := _unit("blue", Vector2(574, 500), PI)
 	var r2 := _unit("red", Vector2(300, 1000), 0.0)
 	var b2 := _unit("blue", Vector2(1500, 1000), PI)
 	var r3 := _unit("red", Vector2(300, 200), 0.0)
@@ -86,8 +112,8 @@ func _go() -> void:
 	var r3_start: Vector2 = units[r3]["pos"]
 	Game.resolve_turn()
 	var in_melee: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
-	check("movement pauses for existing melee", in_melee, Game.state["phase"])
-	check("other movers wait for the GM", units[r3]["pos"] == r3_start)
+	check("soldiers report sustained contact", in_melee, Game.state["phase"])
+	check("routing is simultaneous with contact", units[r3]["pos"] != r3_start)
 	check("the two blocks in contact are the only fight", Game.state["engagements"].size() == 1, str(Game.state["engagements"]))
 	_resolve_first({"skip": true})
 	await _until(func() -> bool: return Game.state["phase"] == "recover", 15.0)
@@ -131,6 +157,7 @@ func _go() -> void:
 	var fired: bool = await _until(func() -> bool: return Game.state["phase"] == "missile", 20.0)
 	check("the shot is reported", fired and Game.state["missile_report"].size() == 1, Game.state["phase"])
 	Game.apply_missile(Game.state["missile_report"])
+	await _until(func(): return Game.state.phase!="move",15.0)
 	check("firing spends a point of ammo", units[shooter]["ammo"] == 4.0, str(units[shooter]["ammo"]))
 	check("the turn goes on to recovery", Game.state["phase"] == "recover", Game.state["phase"])
 	ids = []
@@ -153,18 +180,19 @@ func _go() -> void:
 	check("fire at will reports every target in range", at_will and Game.state["missile_report"].size() == 2, str(Game.state["missile_report"].size()))
 	check("and splits the damage between them", Game.state["missile_report"].size() == 2 and Game.state["missile_report"][0]["org"] == 1.0, str(Game.state["missile_report"][0].get("org")))
 	Game.apply_missile(Game.state["missile_report"])
+	await _until(func(): return Game.state.phase!="move",15.0)
 	check("two targets still cost only 1 ammo", units[shooter]["ammo"] == 2.0, str(units[shooter]["ammo"]))
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
+	# A wagon beside it as the next turn begins tops it back up.
+	var wagon := _unit("red", Vector2(1060, 1250), 0.0)
+	units[wagon]["role"] = "wagon"
 	# Fire with nothing left: no shots at all.
 	units[shooter]["ammo"] = 0.0
 	Game.set_orders(shooter, {"steps": [], "fire": {"mode": "at_will"}})
 	Game.resolve_turn()
 	var quiet: bool = await _until(func() -> bool: return Game.state["phase"] == "recover", 20.0)
 	check("a block with no ammo shoots at nothing", quiet and Game.state["missile_report"].is_empty(), Game.state["phase"])
-	# A wagon beside it as the next turn begins tops it back up.
-	var wagon := _unit("red", Vector2(1060, 1250), 0.0)
-	units[wagon]["role"] = "wagon"
 	Game.apply_recovery([])
 	check("a wagon in range refills the shooter's ammo as the turn begins", units[shooter]["ammo"] == 5.0, str(units[shooter]["ammo"]))
 	check("and spends 1 surplus", units[wagon]["surplus"] == 5.0, str(units[wagon]["surplus"]))
@@ -190,6 +218,7 @@ func _go() -> void:
 	# Make sure the doomed block's shot is the one applied first.
 	shots.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["s"]) == doomed)
 	Game.apply_missile(shots)
+	await _until(func(): return Game.state.phase!="move",15.0)
 	check("a shooter annihilated by the return shot is skipped quietly",
 		not units.has(doomed) and Game.state["phase"] in ["melee", "recover", "plot"],
 		"%s %s" % [units.has(doomed), Game.state["phase"]])
@@ -219,6 +248,8 @@ func _go() -> void:
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 	check("the next turn counts it", int(units[trapped]["rout_fights"]) == 1, str(units[trapped]["rout_fights"]))
+	# Close the gap left by missing files after the first casualty marker.
+	Game.set_orders(hunter,{"steps":[{"p":units[trapped].pos,"face":null,"back":false}]})
 	Game.resolve_turn()
 	var fight2: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("it is caught again", fight2 and Game.state["routers"].has(trapped) and trapped in [Game.state["engagements"][Game.state["eng_index"]]["a"], Game.state["engagements"][Game.state["eng_index"]]["b"]], Game.state["phase"])

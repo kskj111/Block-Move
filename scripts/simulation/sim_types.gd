@@ -9,6 +9,7 @@ class Mover:
 	var u: Dictionary
 	var team := ""
 	var fired := false
+	var shooting_profile := {}
 	var pos := Vector2.ZERO
 	var rot := 0.0
 	var w := 0.0
@@ -16,10 +17,21 @@ class Mover:
 	var rad := 0.0
 	var steps: Array = []
 	var charge := -1
+	var frontage := {}
+	var joined := false
 	var charge_goal := Vector2.INF
+	var route_blocks: Array = []
+	var via: Array = []
+	var planned_step := -1
+	var partial_route := false
+	var waiting_route := false
+	var detoured := false
+	var preview_charge := false
+	var mark_back: Array = []
 	var si := 0
 	var stage := 0
 	var budget := 1.0
+	var pace := 1.0
 	var stam := 0.0
 	# Breakthroughs already paid for, MU lost to them, and how far this block
 	# has travelled in one continuous run.
@@ -51,10 +63,18 @@ class Mover:
 	var last_pos := Vector2.ZERO
 	var last_rot := 0.0
 
+	func allowance(back := false) -> float:
+		return float(u.back if back else u.move)*pace
+
+	func speed(back := false) -> float:
+		return float(u.back_speed if back else u.speed)*pace
+
 
 class World:
 	extends RefCounted
 	var spot_mu := 0.0
+	var units: Dictionary = {}
+	var weld_by_unit: Dictionary = {}
 	var ppm := 1.0
 	var rect := Rect2()
 	var zones: Array = []
@@ -83,6 +103,7 @@ class World:
 
 class MoveCtx:
 	extends RefCounted
+	var frontage_state := {}
 	var wd: World
 	var movers: Array = []
 	var by_id := {}
@@ -92,7 +113,9 @@ class MoveCtx:
 	var overlapped := {}
 	var clusters: Array = []
 	var found := {}
+	var rides := {}
 	var fought := {}
+	var ranks: RefCounted
 	var idle_rulings := false
 	var t := 0.0
 	var tick := 0

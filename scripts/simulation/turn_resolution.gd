@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Soldiers = preload("soldiers.gd")
+
 const Defs = preload("res://scripts/defs.gd")
 const Geometry = preload("res://scripts/simulation/geometry.gd")
 const Types = preload("res://scripts/simulation/sim_types.gd")
@@ -20,7 +22,8 @@ const MAX_TIME := Movement.MAX_TIME
 # of each segment so a manual pause can replay just that segment to its clock.
 const MOTION_FIELDS := ["pos", "rot", "si", "stage", "budget", "stam", "broke",
 	"moved", "moved_fwd", "height", "stopped_by", "skip_turn", "ti", "halted",
-	"done", "blocked", "dirty", "last_t", "last_pos", "last_rot", "fired"]
+	"done", "blocked", "dirty", "last_t", "last_pos", "last_rot", "fired",
+	"partial_route", "waiting_route"]
 
 
 # Starts a turn movement simulation that can pause at breakthroughs and resume
@@ -41,7 +44,10 @@ static func start_move(state: Dictionary) -> MoveCtx:
 			else:
 				m = Movement.make_rout_mover(ctx.wd, state["units"], u)
 		elif Geometry.is_square(u):
-			m = Movement.make_mover(ctx.wd, u, [])
+			var square_steps := []
+			if u.has("square_pitch") and state.get("welds",[]).is_empty():
+				square_steps = Soldiers.square_orders(u,ctx.orders.get(uid,{}).get("steps",[]))
+			m = Movement.make_mover(ctx.wd, u, square_steps)
 		else:
 			var o: Dictionary = ctx.orders.get(uid, {})
 			var steps: Array = o.get("steps", [])
@@ -49,10 +55,16 @@ static func start_move(state: Dictionary) -> MoveCtx:
 		ctx.movers.append(m)
 		ctx.by_id[uid] = m
 	ctx.overlapped = Movement._overlapping_pairs(ctx.movers)
+	var reservations := {}
 	for m: Mover in ctx.movers:
 		var order: Dictionary = ctx.orders.get(m.id, {})
-		if order.has("charge"):
-			Charge.assign(ctx, m, state, order["charge"])
+		if order.has("charge") or order.has("attach"):
+			var target: int = order.get("charge",order.get("attach"))
+			var key := "%s:%d" % [m.team,target]
+			if order.has("charge") and not reservations.has(key):
+				reservations[key] = Charge.reservations(ctx.wd,state,ctx.orders,m.team,target)
+			Charge.assign(ctx,m,state,target,reservations.get(key,{}))
+	Charge.update_frontage(ctx,true)
 	ctx.clusters = Movement.make_clusters(ctx.movers, state.get("welds", []))
 	Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, 0.0, true)
 	return ctx
@@ -77,43 +89,63 @@ static func _new_contacts(ctx: MoveCtx) -> Dictionary:
 			var key := Movement._pair_key(a.id, b.id)
 			if ctx.fought.has(key):
 				continue
+			if Movement.skims(a, b, ctx.wd.ppm) or Movement.skims(b, a, ctx.wd.ppm):
+				continue
 			if ctx.wd.asks and (_awaiting_wedge(ctx, a, b) or _awaiting_wedge(ctx, b, a)):
 				continue
 			for m: Mover in [a, b]:
 				if not poses.has(m.id):
-					poses[m.id] = {"pos": m.pos, "rot": m.rot, "w": m.u["w"], "d": m.u["d"], "formation": m.u.get("formation", "line")}
+					poses[m.id] = _pose(m)
 			if not Melee._pair_fight(ctx.wd, poses[a.id], poses[b.id]).is_empty():
 				contacts[key] = true
 	return contacts
 
 
 static func _awaiting_wedge(ctx: MoveCtx, a: Mover, b: Mover) -> bool:
-	return Geometry.is_wedge(a.u) and not a.done and not a.halted and not a.rout and not ctx.wd.rulings.has(Movement._break_key(a.id, b.id))
+	return Geometry.is_wedge(a.u) and not a.done and not a.halted and not a.rout \
+		and not ctx.wd.rulings.has(Movement._break_key(a.id, b.id)) \
+		and not Melee._wedge_face(ctx.wd, _pose(a), _pose(b)).is_empty()
 
 
 static func checkpoint(ctx: MoveCtx) -> Dictionary:
 	var saved := {}
 	for m: Mover in ctx.movers:
 		var data := {"paid": m.paid.duplicate(), "marks": m.marks.duplicate(), "frames": m.frames.duplicate()}
+		data.merge({"planned_step":m.planned_step, "via":m.via.duplicate(),
+			"route_blocks":m.route_blocks, "mark_back":m.mark_back.duplicate()})
+		if ctx.ranks:
+			data.shooting_profile = m.shooting_profile
+			var shape := {}
+			for field in ["w","d","formation","rank_depth","density","square_pitch","prior_depth"]:
+				shape[field] = m.u.get(field)
+			data.merge({"w":m.w,"d":m.d,"rad":m.rad,"shape":shape})
 		if m.charge >= 0:
-			data.merge({"steps":m.steps, "charge":m.charge, "charge_goal":m.charge_goal})
+			data.merge({"steps":m.steps, "charge":m.charge, "charge_goal":m.charge_goal,"joined":m.joined,"frontage":m.frontage})
 		for field: String in MOTION_FIELDS:
 			data[field] = m.get(field)
 		saved[m.id] = data
-	return {"movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(),
-		"hits": ctx.hits.duplicate(true), "shots": ctx.shots.duplicate()}
+	return {"frontage_state":ctx.frontage_state.duplicate(), "ranks":ctx.ranks.snapshot() if ctx.ranks else {}, "movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(),
+		"rides": ctx.rides.duplicate(true), "hits": ctx.hits.duplicate(true), "shots": ctx.shots.duplicate()}
 
 
 static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
+	if ctx.ranks: ctx.ranks.restore(saved.ranks)
+	ctx.frontage_state = saved.frontage_state.duplicate()
 	ctx.t = saved["t"]
 	ctx.tick = saved["tick"]
 	ctx.found = saved["found"]
+	ctx.rides = saved["rides"]
 	ctx.hits = saved["hits"]
 	ctx.shots = saved["shots"]
 	for m: Mover in ctx.movers:
 		var data: Dictionary = saved["movers"][m.id]
 		for field: String in data:
-			m.set(field, data[field])
+			if field == "shape":
+				for k in data.shape:
+					if data.shape[k]==null: m.u.erase(k)
+					else: m.u[k] = data.shape[k]
+			else:
+				m.set(field, data[field])
 		m.u["pos"] = m.pos
 		m.u["rot"] = m.rot
 	step_move(ctx, true, elapsed)
@@ -129,13 +161,20 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 	ctx.wd.held_up = false
 	ctx.wd.attempts = {}
 	var n := ctx.movers.size()
+	var resumed := true
 	while ctx.t < MAX_TIME:
 		if ctx.t + DT > stop_at + 0.000001:
 			return {}
+		if ctx.ranks and (resumed or ctx.tick%6==0):
+			Charge.update_frontage(ctx)
+		resumed = false
 		var active := false
 		for m: Mover in ctx.movers:
 			m.acted = false
-			if m.charge >= 0 and not m.done and not m.halted and ctx.tick % 6 == 0:
+			var refresh := m.waiting_route or (ctx.tick % 6 == 0 and not m.done)
+			if m.charge>=0 and m.u.role=="commander" and not m.joined:
+				refresh = true
+			if refresh and not m.rout and not m.halted and (m.charge >= 0 or Charge.avoids_units(m)):
 				Charge.refresh(ctx, m)
 			m.progressed = false
 			m.pre_pos = m.pos
@@ -145,7 +184,8 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 			m.pre_stam = m.stam
 			if not m.done and not m.halted:
 				active = true
-		if not active and not ctx.idle_rulings:
+		var settling: bool = ctx.ranks!=null and ctx.ranks.settle>0
+		if not active and not settling and not ctx.idle_rulings:
 			break
 		if interruptible and ctx.wd.asks:
 			if ctx.hits.is_empty():
@@ -163,7 +203,7 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 				paused.merge({"fire_pause": true, "duration": ctx.t, "shots": ctx.shots,
 					"missile": volley, "attempts": {}})
 				return paused
-		if interruptible:
+		if interruptible and not ctx.ranks:
 			var contacts := _new_contacts(ctx)
 			if not contacts.is_empty():
 				for mover: Mover in ctx.movers:
@@ -172,12 +212,15 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 				var pause := _collect(ctx.movers)
 				pause.merge({"contacts": contacts, "duration": ctx.t, "shots": ctx.shots, "attempts": {}})
 				return pause
-		if not active:
+		if not active and not settling:
 			break
-		for i in n:
-			var m: Mover = ctx.movers[i if ctx.tick % 2 == 0 else n - 1 - i]
-			if not m.acted:
-				Movement._act(m, ctx.wd, ctx.movers)
+		if ctx.ranks:
+			ctx.ranks.act(ctx,active)
+		else:
+			for i in n:
+				var m: Mover = ctx.movers[i if ctx.tick % 2 == 0 else n - 1 - i]
+				if not m.acted:
+					Movement._act(m, ctx.wd, ctx.movers)
 		if not ctx.clusters.is_empty():
 			Movement.hold_clusters(ctx.clusters, ctx.wd, ctx.movers)
 		ctx.t += DT
@@ -188,7 +231,7 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 				any = true
 			if m.dirty and (ctx.tick % 2 == 0 or not m.progressed):
 				Movement._record(m, ctx.t)
-		_note_pass_throughs(ctx.wd, ctx.movers, ctx.found)
+		if not ctx.ranks: _note_pass_throughs(ctx.wd, ctx.movers, ctx.found, ctx.rides)
 		if ctx.wd.held_up:
 			for m: Mover in ctx.movers:
 				if m.dirty:
@@ -200,18 +243,33 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 				"attempts": ctx.wd.attempts}
 		if not interruptible and ctx.wd.asks and ctx.tick % 3 == 0:
 			Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, ctx.tick % 15 == 0)
-		if not any:
+		if not any and not settling:
 			break
 
 	if is_finite(stop_at):
 		return {}
 	var leftover := _leftover(ctx.movers)
 	# Blocks that cannot shoot on the move now take their shots from where they ended.
-	ctx.t = Movement._finish(ctx.wd, ctx.movers, ctx.overlapped, ctx.t)
+	if ctx.ranks:
+		for mover: Mover in ctx.movers:
+			if mover.dirty: Movement._record(mover,ctx.t)
+	else:
+		ctx.t = Movement._finish(ctx.wd, ctx.movers, ctx.overlapped, ctx.t)
 	Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, true)
 	var collected := _collect(ctx.movers)
 	var report := Shooting._build_missile_report(ctx)
+	var rides := []
+	for hit: Dictionary in ctx.rides.values():
+		var m: Mover = ctx.by_id.get(hit.a)
+		var o: Mover = ctx.by_id.get(hit.b)
+		var key := Movement._pair_key(hit.a, hit.b)
+		if m == null or o == null or ctx.fought.has(key) or ctx.found.has(key):
+			continue
+		if not Geometry._shapes_overlap(m.pos, m.rot, m.w, m.d, Geometry.is_wedge(m.u),
+				o.pos, o.rot, o.w, o.d, Geometry.is_wedge(o.u)) and Melee._pair_fight(ctx.wd, _pose(m), _pose(o)).is_empty():
+			rides.append(hit)
 	return {"held": false, "frames": collected["frames"], "final": collected["final"],
+		"ride_bys": rides,
 		"duration": ctx.t, "shots": ctx.shots, "missile": report,
 		"leftover": leftover, "overruns": ctx.found.values(), "attempts": {}}
 
@@ -241,6 +299,8 @@ static func start_pursuit(state: Dictionary, leftover: Dictionary, fled: Diction
 			m = Movement.make_mover(wd, u, leftover[uid]["steps"])
 			m.budget = float(leftover[uid]["budget"])
 			m.charge = leftover[uid].get("charge", -1)
+			m.frontage = leftover[uid].get("frontage",{})
+			m.waiting_route = m.frontage.has("waiting")
 			m.charge_goal = leftover[uid].get("charge_goal", Vector2.INF)
 		else:
 			m = Movement.make_mover(wd, u, [])
@@ -274,13 +334,13 @@ static func run_pursuit(state: Dictionary, leftover: Dictionary, fled: Dictionar
 static func _leftover(movers: Array) -> Dictionary:
 	var out := {}
 	for m: Mover in movers:
-		if m.rout or Defs.is_routing(m.u) or m.blocked:
+		if m.rout or Defs.is_routing(m.u) or m.blocked or (m.waiting_route and not m.frontage.has("waiting")):
 			continue
-		if m.si >= m.steps.size() or m.budget < 0.02:
+		if (m.si >= m.steps.size() and not m.frontage.has("waiting")) or m.budget < 0.02:
 			continue
 		out[m.id] = {"steps": m.steps.slice(m.si), "budget": m.budget}
 		if m.charge >= 0:
-			out[m.id].merge({"charge":m.charge, "charge_goal":m.charge_goal})
+			out[m.id].merge({"charge":m.charge, "charge_goal":m.charge_goal,"frontage":m.frontage})
 	return out
 
 
@@ -295,11 +355,13 @@ static func _collect(movers: Array) -> Dictionary:
 	return {"frames": frames, "final": final}
 
 
-# Fights that happen on the way through a block rather than by stopping against
-# it: cavalry riding down a routed block, and a wedge punching clean through one
-# it has pierced. The face struck is read exactly as it is for a wedge that
-# stops, so a wedge that goes in at the rear strikes the rear as it passes.
-static func _note_pass_throughs(wd: World, movers: Array, found: Dictionary) -> void:
+static func _pose(m: Mover) -> Dictionary:
+	return {"pos": m.pos, "rot": m.rot, "w": m.u["w"], "d": m.u["d"], "formation": m.u.get("formation", "line")}
+
+
+# Keep edge passes separate from overrun fights. A later melee with the same
+# enemy cancels the pending ride when the movement phase finishes.
+static func _note_pass_throughs(wd: World, movers: Array, found: Dictionary, rides := {}) -> void:
 	for m: Mover in movers:
 		var by := ""
 		if Movement._can_overrun(m):
@@ -311,20 +373,29 @@ static func _note_pass_throughs(wd: World, movers: Array, found: Dictionary) -> 
 		for o: Mover in movers:
 			if Types.friends(wd, o, m):
 				continue
-			if by == "cavalry" and not Defs.is_routing(o.u):
-				continue
 			var key := Movement._pair_key(m.id, o.id)
 			if found.has(key):
 				continue
 			var rr := m.rad + o.rad
 			if m.pos.distance_squared_to(o.pos) > rr * rr:
 				continue
-			var da := {"pos": m.pos, "rot": m.rot, "w": float(m.u["w"]), "d": float(m.u["d"]), "formation": m.u.get("formation", "line")}
-			var db := {"pos": o.pos, "rot": o.rot, "w": float(o.u["w"]), "d": float(o.u["d"]), "formation": o.u.get("formation", "line")}
-			var f := Melee._pair_fight(wd, da, db)
+			if not Defs.is_routing(o.u) and Movement.skims(m, o, wd.ppm):
+				if by == "cavalry" and m.moved > m.pre_moved and Geometry._shapes_overlap(
+						m.pos, m.rot, m.w, m.d, Geometry.is_wedge(m.u), o.pos, o.rot, o.w, o.d, Geometry.is_wedge(o.u)):
+					var normal := (m.pos - m.pre_pos).normalized().orthogonal()
+					if normal.dot(m.pos - o.pos) < 0.0:
+						normal = -normal
+					var front := Geometry.is_square(o.u) or normal.dot(Geometry.fwd(o.rot)) >= sqrt(0.5)
+					rides[Movement._break_key(m.id, o.id)] = {"a": m.id, "b": o.id, "front": front}
+				continue
+			if by == "cavalry" and not Defs.is_routing(o.u):
+				continue
+			var f := Melee._pair_fight(wd, _pose(m), _pose(o))
 			if f.is_empty():
 				continue
 			var a_attacks := bool(f["a_attacks"])
+			if by == "wedge" and not a_attacks:
+				continue
 			found[key] = {
 				"a": m.id if a_attacks else o.id,
 				"b": o.id if a_attacks else m.id,

@@ -3,6 +3,7 @@ extends RefCounted
 # Filter the authoritative state before computing a peer's revision delta.
 # The returned view shares nested data with state until the server snapshots it.
 const Defs = preload("res://scripts/defs.gd")
+const RankSync = preload("rank_sync.gd")
 const Sim = preload("res://scripts/sim.gd")
 
 
@@ -48,18 +49,13 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 		s["orders"] = visible
 	elif r != "gm":
 		s["orders"] = {}
-	# A player only sees their own side's formations, welds, and fog-filtered view.
+	# A player only sees their own side's formations and fog-filtered view.
 	if r in Defs.TEAMS:
 		var mine: Array = []
 		for g: Array in state["groups"]:
 			if not g.is_empty() and state["units"].has(g[0]) and state["units"][g[0]]["team"] == r:
 				mine.append(g)
 		s["groups"] = mine
-		var welds: Array = []
-		for w: Array in state["welds"]:
-			if not w.is_empty() and state["units"].has(w[0]) and state["units"][w[0]]["team"] == r:
-				welds.append(w)
-		s["welds"] = welds
 		var vis := visible_units(state, r)
 		s["units"] = vis
 		if state["phase"] == "paused":
@@ -72,6 +68,17 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 			var engs: Array = state["engagements"]
 			var shown: Array = engs.filter(func(e: Dictionary) -> bool:
 				return vis.has(e.get("a")) and vis.has(e.get("b")))
+			# Supporting formations may be out of sight even if both
+			# principal combatants are visible. Never edit the GM record.
+			for i in shown.size():
+				var fight: Dictionary = shown[i]
+				if not fight.has("ranks"): continue
+				var ranks := RankSync.visible(fight.ranks,vis)
+				if ranks.size()==fight.ranks.size(): continue
+				var filtered := fight.duplicate(false)
+				filtered.ranks = ranks
+				filtered.rank_note = fight.rank_note.get_slice("\n",0)
+				shown[i] = filtered
 			s["engagements"] = shown
 			var cur := int(state["eng_index"])
 			s["eng_index"] = engs.slice(0, cur).filter(func(e: Dictionary) -> bool:

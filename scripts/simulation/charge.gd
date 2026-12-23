@@ -1,11 +1,12 @@
 extends RefCounted
 
 const Defs = preload("res://scripts/defs.gd")
+const Commanders = preload("res://scripts/core/commanders.gd")
 const Geometry = preload("res://scripts/simulation/geometry.gd")
-const TerrainData = preload("res://scripts/core/terrain_data.gd")
-const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
+const Planner = preload("res://scripts/simulation/route_planner.gd")
 const Visibility = preload("res://scripts/simulation/visibility.gd")
 const Types = preload("res://scripts/simulation/sim_types.gd")
+const Frontage = preload("frontage.gd")
 
 
 static func eligible(state: Dictionary, uid: int, target: int) -> bool:
@@ -19,64 +20,6 @@ static func eligible(state: Dictionary, uid: int, target: int) -> bool:
 		if uid in weld:
 			return false
 	return not Defs.allied(state.get("allies", []), u["team"], units[target]["team"])
-
-
-# A leg sweeps the block's whole footprint. Check the turn separately so a
-# clear straight path through a narrow gap does not require room to pivot.
-static func _clear(wd: Types.World, m: Types.Mover, a: Vector2, b: Vector2, facing: float, final_leg := false) -> bool:
-	var angle := (b - a).angle()
-	# At contact only the front of the charger needs to reach the target.
-	# Its centre may never fit at the enemy centre, e.g. beside a cliff.
-	if final_leg:
-		b = b.move_toward(a, m.d * 0.5)
-	var wedge := Geometry.is_wedge(m.u)
-	var turn := angle_difference(facing, angle)
-	var samples := 0
-	var pivot := Rect2(a, Vector2.ZERO).grow(m.rad)
-	if not wd.rect.encloses(pivot) or wd.imp.any(func(e: Dictionary) -> bool: return pivot.intersects(e["bb"])):
-		samples = ceili(absf(turn) / deg_to_rad(5.0))
-	for i in samples:
-		var rot := facing + turn * (i + 1) / samples
-		if not Geometry._shape_in_rect(wd.rect, a, rot, m.w, m.d, wedge) or Terrain.hits_impassable(wd, a, rot, m.w, m.d, wedge):
-			return false
-	if not Geometry._shape_in_rect(wd.rect, b, angle, m.w, m.d, wedge):
-		return false
-	if wd.imp.is_empty():
-		return true
-	var sweep := Geometry._shape_poly(a, angle, m.w, m.d, wedge)
-	sweep.append_array(Geometry._shape_poly(b, angle, m.w, m.d, wedge))
-	sweep = Geometry2D.convex_hull(sweep)
-	sweep.resize(sweep.size() - 1)
-	var bounds := Rect2(a, b - a).abs().grow(m.rad)
-	for obstacle: Dictionary in wd.imp:
-		if bounds.intersects(obstacle["bb"]) and not Geometry2D.intersect_polygons(sweep, obstacle["poly"]).is_empty():
-			return false
-	return true
-
-
-# Integrate travel time between terrain boundaries. Overlapping movement
-# modifiers use exactly the same clamp as normal movement.
-static func _travel(wd: Types.World, m: Types.Mover, a: Vector2, b: Vector2, zones: Array) -> float:
-	var speed := float(m.u["speed"]) * wd.ppm
-	var length := a.distance_to(b)
-	var cuts := [0.0, 1.0]
-	for e: Dictionary in zones:
-		var poly: PackedVector2Array = e["poly"]
-		if not (e["bb"] as Rect2).intersects(Rect2(a, b - a).abs().grow(0.01)):
-			continue
-		for i in poly.size():
-			var p: Variant = Geometry2D.segment_intersects_segment(a, b, poly[i], poly[(i + 1) % poly.size()])
-			if p != null:
-				cuts.append(a.distance_to(p) / length)
-	if zones.is_empty():
-		return length / speed
-	cuts.sort()
-	var seconds := 0.0
-	for i in range(1, cuts.size()):
-		var mid := a.lerp(b, (cuts[i - 1] + cuts[i]) * 0.5)
-		var mult := 1.0 - float(Terrain.terrain_info(wd, mid, m.u)["pen"])
-		seconds += length * (cuts[i] - cuts[i - 1]) / (speed * mult)
-	return seconds
 
 
 static func _visible(ctx: Types.MoveCtx, m: Types.Mover, target: Types.Mover) -> bool:
@@ -95,118 +38,186 @@ static func _visible(ctx: Types.MoveCtx, m: Types.Mover, target: Types.Mover) ->
 	return false
 
 
-static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Variant) -> void:
+static func reservations(wd: Types.World, state: Dictionary, orders: Dictionary, team: String, target: int) -> Dictionary:
+	var ids := []
+	for id in orders:
+		if orders[id].get("charge")==target and eligible(state,id,target) and state.units[id].team==team:
+			ids.append(id)
+	return Frontage.allocate(wd,state.units,ids,target)
+
+
+# Reconsider openings on a change of participants or occupied frontage.
+# Use live poses, not the last board update. Keep soldiers already fighting
+# on their side of the target and never use a concealed enemy's new pose.
+static func update_frontage(ctx: Types.MoveCtx, initial := false) -> void:
+	var groups := {}
+	for m: Types.Mover in ctx.movers:
+		if m.charge<0 or m.u.role=="commander" or m.rout or m.halted or Defs.is_routing(m.u): continue
+		if not ctx.by_id.has(m.charge): continue
+		var key := "%s:%d" % [m.team,m.charge]
+		if not groups.has(key): groups[key] = []
+		groups[key].append(m)
+	for key in groups:
+		var participants: Array = groups[key]
+		var lead: Types.Mover = participants[0]
+		var target: Types.Mover = ctx.by_id[lead.charge]
+		if not _visible(ctx,lead,target): continue
+		var signature := [target.w,target.d]
+		var free := []
+		var nearby := []
+		for other: Types.Mover in ctx.movers:
+			if not Types.friends(ctx.wd,lead,other) or other.rout or Defs.is_routing(other.u): continue
+			var charging: bool = other.team==lead.team and other.charge==target.id and other.u.role!="commander" and not other.halted
+			var close := other.pos.distance_to(target.pos)<=other.rad+target.rad+ctx.wd.ppm and Geometry.obb_overlap(
+				target.pos,target.rot,target.w+ctx.wd.ppm,target.d+ctx.wd.ppm,other.pos,other.rot,other.w,other.d)
+			if not charging and not close: continue
+			nearby.append(other)
+			if charging:
+				signature.append([other.id,other.w,other.d])
+				if other.budget>0 and (not other.done or other.waiting_route) and not (ctx.ranks and ctx.ranks.groups[other.id].get("in_contact",false)):
+					free.append(other.id)
+			else:
+				var local := (other.pos-target.pos).rotated(-target.rot)
+				signature.append([other.id,"occupied",Vector2i((local/maxf(ctx.wd.ppm,other.w*0.5)).round())])
+		if ctx.frontage_state.get(key)==signature: continue
+		ctx.frontage_state[key] = signature
+		if initial or free.is_empty(): continue
+		var poses := {}
+		nearby.append(target)
+		for unit: Types.Mover in nearby:
+			var pose := unit.u.duplicate(false)
+			pose.pos = unit.pos
+			pose.rot = unit.rot
+			poses[unit.id] = pose
+		var lanes := Frontage.allocate(ctx.wd,poses,free,target.id)
+		for id in free:
+			var mover: Types.Mover = ctx.by_id[id]
+			var lane: Dictionary = lanes.get(id,{})
+			if mover.frontage==lane: continue
+			mover.frontage = lane
+			mover.charge_goal = Vector2.INF
+			mover.planned_step = -1
+			mover.via = []
+			mover.si = 0
+			mover.stage = 0
+			refresh(ctx,mover)
+
+
+static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Variant, lanes := {}) -> void:
 	m.charge = -1
+	m.frontage = lanes.get(m.id,{})
+	m.joined = false
 	m.charge_goal = Vector2.INF
-	if id is int and eligible(state, m.id, id) and ctx.by_id.has(id) and not m.rout:
+	m.route_blocks = []
+	m.planned_step = -1
+	m.partial_route = false
+	m.waiting_route = false
+	m.via = []
+	# Attach orders share the moving-target planner and its normal costs.
+	var joining: bool = id is int and ctx.orders.get(m.id,{}).get("attach")==id and Commanders.eligible(state,m.id,id)
+	if id is int and (joining or eligible(state,m.id,id)) and ctx.by_id.has(id) and not m.rout:
 		m.charge = id
 		m.steps = []
 		m.done = false
 		refresh(ctx, m)
+	elif not m.rout and avoids_units(m):
+		m.route_blocks = _live_blocks(ctx, m)
+
+
+static func _avoid(u: Dictionary, friendly: bool) -> bool:
+	return u.get("avoid_friendly" if friendly else "avoid_enemy", false)
+
+
+# Use the same footprint description for the filtered client board and live
+# movers. Never read another player's planned route to anticipate movement.
+static func preview(wd: Types.World, m: Types.Mover, target: int, units: Dictionary) -> Array:
+	var u: Dictionary = units[target]
+	return Frontage.path(wd,m,u.pos,u.rot,Geometry.span(u)*wd.ppm,preview_blocks(wd,m,units,target))
+
+
+static func preview_blocks(wd: Types.World, m: Types.Mover, units: Dictionary, target := -1) -> Array:
+	var blocks := []
+	if not avoids_units(m):
+		return blocks
+	var body: Array = wd.weld_by_unit.get(m.id, [])
+	for id: int in units:
+		if id == m.id or id == target or id in body:
+			continue
+		var other: Dictionary = units[id]
+		var friendly := Defs.allied(wd.allies,m.team,other.team)
+		if friendly and (other.get("yield_allies",false) or (target>=0 and Defs.is_routing(other))): continue
+		if not _avoid(m.u, friendly):
+			continue
+		var size := Geometry.span(other) * wd.ppm
+		blocks.append([other["pos"], other["rot"], size.x, size.y, Geometry.is_wedge(other)])
+	return blocks
+
+
+static func avoids_units(m: Types.Mover) -> bool:
+	return _avoid(m.u, true) or _avoid(m.u, false)
+
+
+static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover) -> Array:
+	var blocks := []
+	if not avoids_units(m):
+		return blocks
+	var body: Array = ctx.wd.weld_by_unit.get(m.id, [])
+	for other: Types.Mover in ctx.movers:
+		if other == m or other.id == m.charge or other.id in body:
+			continue
+		var friendly := Types.friends(ctx.wd, m, other)
+		if friendly and (other.u.get("yield_allies",false) or (m.charge>=0 and Defs.is_routing(other.u))): continue
+		if not _avoid(m.u, friendly) or (not friendly and not _visible(ctx, m, other)):
+			continue
+		blocks.append([other.pos, other.rot, other.w, other.d, Geometry.is_wedge(other.u)])
+	return blocks
 
 
 # Replan from the current pose without refunding the cost of previous legs.
 # The last visible destination remains fixed while the enemy is concealed.
 static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
+	if m.charge < 0:
+		var current := _live_blocks(ctx, m)
+		if current != m.route_blocks:
+			m.route_blocks = current
+			m.planned_step = -1
+			if m.waiting_route:
+				m.done = false
+				m.waiting_route = false
+			if m.stage != 2 or m.partial_route:
+				m.stage = 0
+			m.partial_route = false
+		return
 	var target: Types.Mover = ctx.by_id.get(m.charge)
-	if target == null or Types.friends(ctx.wd, m, target) or m.budget <= 0:
+	var joining: bool = m.u.role=="commander"
+	if target == null or Types.friends(ctx.wd,m,target)!=joining or m.budget<=0 or (joining and Defs.is_routing(target.u)):
 		m.done = true
 		m.charge = -1
 		return
-	if not _visible(ctx, m, target):
-		m.done = m.steps.is_empty()
+	if not joining and not _visible(ctx,m,target):
+		if not m.charge_goal.is_finite(): m.done = true
 		return
-	if m.charge_goal.is_finite() and m.charge_goal.distance_to(target.pos) < 0.5:
+	# Once committed to the last inward leg, keep the line facing into
+	# contact while the defender is being jostled by the other attackers.
+	if m.frontage.has("normal") and m.si>0 and m.si==m.steps.size()-1:
+		var inward: Vector2 = -m.frontage.normal.rotated(target.rot)
+		var drift: Vector2 = target.pos+m.frontage.goal.rotated(target.rot)-m.charge_goal
+		if drift.length()<m.w*0.4 and Geometry.fwd(m.rot).dot(inward)>0.95:
+			return
+	var goal := target.pos
+	if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
+	var blocks := _live_blocks(ctx, m)
+	if m.charge_goal.is_finite() and m.charge_goal.distance_to(goal) < (0.005 if joining else 0.5) and blocks == m.route_blocks:
 		return
-	m.charge_goal = target.pos
-	m.steps = route(ctx.wd, m, target.pos)
+	m.route_blocks = blocks
+	m.charge_goal = goal
+	m.steps = Frontage.path(ctx.wd,m,target.pos,target.rot,Vector2(target.w,target.d),blocks)
 	m.si = 0
 	m.stage = 0
 	m.done = m.steps.is_empty()
+	m.waiting_route = m.done
 
 
-static func _step(p: Vector2) -> Dictionary:
-	return {"p":p, "back":false, "face":null}
-
-
-static func _later(a: Dictionary, b: Dictionary) -> bool:
-	return a["cost"] > b["cost"]
-
-
-# Search corners with enough clearance to rotate. A different arrival
-# heading at the same corner can win once the next turn is included.
+# Compatibility entry point for terrain-only callers.
 static func route(wd: Types.World, m: Types.Mover, goal: Vector2) -> Array:
-	if m.pos.distance_to(goal) < 0.01 or m.u["speed"] <= 0 or m.u["move"] <= 0:
-		return []
-	var zones := []
-	var key := TerrainData.class_key(m.u, "pen")
-	var top_speed := float(m.u["speed"]) * wd.ppm
-	for e: Dictionary in wd.zones:
-		if e["z"]["type"] == "impassable":
-			continue
-		var penalty := float(e["z"][key])
-		if penalty != 0.0:
-			zones.append(e)
-			if penalty < 0:
-				top_speed = float(m.u["speed"]) * wd.ppm * 2.0
-	var spin := deg_to_rad(float(m.u["turn_speed"]))
-	var direct := _clear(wd, m, m.pos, goal, m.rot, true)
-	var direct_time := _travel(wd, m, m.pos, goal, zones) if direct else INF
-	if direct and direct_time <= m.pos.distance_to(goal) / top_speed and (spin > 0 or absf(angle_difference(m.rot, (goal - m.pos).angle())) < 0.0001):
-		return [_step(goal)]
-	var points: Array[Vector2] = [m.pos, goal]
-	var seen := {}
-	for e: Dictionary in wd.imp + zones:
-		var margin := m.rad if e["z"]["type"] == "impassable" else 1.0
-		for ring: PackedVector2Array in Geometry2D.offset_polygon(e["poly"], margin, Geometry2D.JOIN_MITER):
-			for p in ring:
-				if wd.rect.has_point(p) and not seen.has(p):
-					points.append(p)
-					seen[p] = true
-	var queue := [{"at":0, "angle":m.rot, "time":0.0, "cost":0.0, "path":[]}]
-	var best := {}
-	var travel := {}
-	var limit := INF
-	while not queue.is_empty():
-		var cur: Dictionary = queue.pop_back()
-		var at: int = cur["at"]
-		var a := points[at]
-		# Only test swept polygons once an edge can actually improve the route.
-		# Most corners on a detailed map will never reach the front of the queue.
-		if at != 0:
-			var incoming := Vector2i(cur["from"], at)
-			if best.has(incoming):
-				continue
-			if at != 1 and not _clear(wd, m, points[incoming.x], a, cur["facing"]):
-				continue
-			best[incoming] = cur["time"]
-		if at == 1:
-			return cur["path"]
-		for j in range(1, points.size()):
-			var b := points[j]
-			if j == at or a.distance_to(b) < 0.01 or (at == 0 and j == 1 and not direct):
-				continue
-			var edge := Vector2i(at, j)
-			if best.has(edge):
-				continue
-			var angle := (b - a).angle()
-			var turn := absf(angle_difference(cur["angle"], angle))
-			if spin <= 0 and turn >= 0.0001:
-				continue
-			var time := float(cur["time"]) + (turn / spin if spin > 0 else 0.0)
-			var remaining := b.distance_to(goal) / top_speed
-			if time + a.distance_to(b) / top_speed + remaining > limit:
-				continue
-			if not travel.has(edge):
-				travel[edge] = _travel(wd, m, a, b, zones)
-			time += travel[edge]
-			if time + remaining > limit:
-				continue
-			if j == 1:
-				if at != 0 and not _clear(wd, m, a, goal, cur["angle"], true):
-					continue
-				limit = time
-			var candidate := {"at":j, "from":at, "facing":cur["angle"], "angle":angle,
-				"time":time, "cost":time + remaining, "path":cur["path"] + [_step(b)]}
-			queue.insert(queue.bsearch_custom(candidate, _later), candidate)
-	return []
+	return Planner.route(wd, m, goal)

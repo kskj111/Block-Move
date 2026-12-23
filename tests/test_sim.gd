@@ -231,6 +231,15 @@ func check_scenario_upgrade() -> void:
 	var old := {"units":{7:{"team":"blue", "ammo":2.5}}, "phase":"move", "zones":[{"id":12, "poly":rect_poly(Rect2(0, 0, 3, 4)), "blocks_los":true}]}
 	var upgraded := Manager.upgrade(old)
 	check("legacy state retains unit data", upgraded["units"][7]["ammo"] == 2.5 and upgraded["units"][7]["team"] == "blue")
+	var legacy_unit: Dictionary = upgraded["units"][7]
+	check("older scenarios get route avoidance defaults", not legacy_unit["avoid_friendly"] and not legacy_unit["avoid_enemy"]
+		and legacy_unit["avoid_impassable"] and not legacy_unit["avoid_difficult"])
+	legacy_unit["avoid_friendly"] = true
+	legacy_unit["avoid_enemy"] = true
+	legacy_unit["avoid_impassable"] = false
+	legacy_unit["avoid_difficult"] = true
+	var restored := Manager.upgrade(bytes_to_var(var_to_bytes(upgraded)))
+	check("saved avoidance overrides survive upgrade", restored["units"][7] == legacy_unit)
 	check("legacy state resumes in plot with unique ID", upgraded["phase"] == "plot" and upgraded["next_id"] == 13)
 	check("legacy sight flag upgraded", upgraded["zones"][0]["blocks_los"] == ["always"])
 
@@ -376,7 +385,181 @@ func check_charges() -> void:
 	check("missile cannot charge", Sim.start_move(st).by_id[1].done)
 
 
+func check_avoidance() -> void:
+	const Charge = preload("res://scripts/simulation/charge.gd")
+	var st := fresh()
+	var a := Defs.new_unit(1, "red", Vector2(300, 500))
+	var target := Defs.new_unit(2, "blue", Vector2(850, 500))
+	var block := Defs.new_unit(3, "green", Vector2(550, 500))
+	block["rot"] = PI / 4.0
+	st["units"] = {1:a, 2:target, 3:block}
+	st["allies"] = [["red", "green"]]
+	st["orders"][1] = {"steps":[], "charge":2, "fire":{"mode":"none"}}
+	a["move"] = 60.0
+	a["speed"] = 8.0
+	a["turn_speed"] = 180.0
+	for friendly in [true, false]:
+		block["team"] = "green" if friendly else "blue"
+		var key := "avoid_friendly" if friendly else "avoid_enemy"
+		a[key] = false
+		var ctx := Sim.start_move(st)
+		check(key + " off plots straight through", ctx.by_id[1].steps.size() == 1)
+		var result := Sim.step_move(ctx)
+		check(key + " off keeps collision rules", result["final"][1]["pos"].x < 550)
+		a[key] = true
+		ctx = Sim.start_move(st)
+		var preview := Charge.preview(ctx.wd, ctx.by_id[1], 2, st["units"])
+		check(key + " preview matches server detour", preview.size() > 1 and preview == ctx.by_id[1].steps)
+		result = Sim.step_move(ctx)
+		check(key + " gets past blocker to chosen target", result["final"][1]["pos"].x > 750 and result["final"][1]["halted"], str(result["final"][1]))
+	block["pos"] = Vector2(550, 200)
+	var live := Sim.start_move(st)
+	Sim.step_move(live, false, 0.1)
+	live.by_id[3].pos = Vector2(550, 500)
+	Sim.step_move(live, false, 0.3)
+	check("moving obstacle changes charge despite stationary target", live.by_id[1].steps.size() > 1)
+	live.by_id[3].pos = Vector2(550, 200)
+	Sim.step_move(live, false, 0.5)
+	check("cleared lane restores direct charge", live.by_id[1].steps.size() == 1)
+	block["pos"] = Vector2(550, 500)
+	st["map"]["spot_mu"] = 40.0
+	var woods := Defs.new_zone(1, "rough", rect_poly(Rect2(500, 430, 100, 140)))
+	woods["pen_light"] = 0.0
+	st["zones"] = [woods]
+	# The allied spotter sees the target from the far side of the wood.
+	st["units"][4] = Defs.new_unit(4, "green", Vector2(900, 750))
+	check("hidden enemy cannot influence a charge", Sim.start_move(st).by_id[1].steps.size() == 1)
+	st["map"]["spot_mu"] = 0.0
+	st["units"].erase(3)
+	st["units"].erase(4)
+	a["avoid_difficult"] = true
+	check("rough ground avoided even without slowdown", Sim.start_move(st).by_id[1].steps.size() > 1)
+	st["zones"] = [Defs.new_zone(1, "slope", woods["poly"])]
+	check("stamina-cost terrain avoided", Sim.start_move(st).by_id[1].steps.size() > 1)
+	a["avoid_difficult"] = false
+	check("optional difficult ground crossed normally", Sim.start_move(st).by_id[1].steps.size() == 1)
+	st["zones"] = [Defs.new_zone(1, "impassable", woods["poly"])]
+	a["avoid_impassable"] = false
+	var direct := Sim.start_move(st)
+	check("impassable avoidance off removes detour", direct.by_id[1].steps.size() == 1)
+	check("impassable terrain remains solid", Sim.step_move(direct)["final"][1]["pos"].x < 500)
+	a["avoid_impassable"] = true
+	check("impassable avoidance on plots detour", Sim.start_move(st).by_id[1].steps.size() > 1)
+
+
+func check_close_detour() -> void:
+	var st := fresh()
+	var a := Defs.new_unit(1, "red", Vector2(300, 500))
+	var b := Defs.new_unit(2, "red", Vector2(342, 500))
+	st["units"] = {1:a, 2:b}
+	a["avoid_friendly"] = true
+	var goal := Vector2(430, 500)
+	var steps := [step(goal)]
+	order(st, a, steps)
+	var preview := Sim.walk(Sim.make_world(st), a, steps)
+	var result := Sim.run(st)
+	check("tight detour pays for backing up before turning", preview["ghost_back"][0] and preview["ghosts"][0][0].x < 300 and not preview["complete"])
+	check("tight detour matches the server at normal allowance", result["final"][1]["pos"].is_equal_approx(preview["end_pos"]) and result["final"][2]["pos"] == b["pos"])
+	a["move"] = 80.0
+	result = Sim.run(st)
+	check("tight detour reaches the far side with sufficient allowance", result["final"][1]["pos"] == goal and result["final"][2]["pos"] == b["pos"])
+	a["back"] = 0.0
+	check("no free reverse when backing is disabled", not Sim.walk(Sim.make_world(st), a, steps)["detoured"])
+
+
+func check_pending_routes() -> void:
+	var st := fresh()
+	var a := Defs.new_unit(1, "red", Vector2(300, 500))
+	var b := Defs.new_unit(2, "red", Vector2(550, 500))
+	st["units"] = {1:a, 2:b}
+	a["avoid_friendly"] = true
+	a["move"] = 80.0
+	a["speed"] = 8.0
+	var goal: Vector2 = b["pos"]
+	var steps := [step(goal)]
+	order(st, a, steps)
+	var preview := Sim.walk(Sim.make_world(st), a, steps)
+	var ctx := Sim.start_move(st)
+	var end: Vector2 = Sim.step_move(ctx)["final"][1]["pos"]
+	check("occupied destination stays queued with a safe approach", preview["route_pending"] and end == preview["end_pos"]
+		and end.x > a["pos"].x and end.x < goal.x and steps[0]["p"] == goal and ctx.by_id[1].waiting_route)
+	b["move"] = 40.0
+	b["rot"] = PI / 2
+	order(st, b, [step(Vector2(550, 850))])
+	check("manual route resumes when the ally vacates the goal", Sim.run(st)["final"][1]["pos"] == goal)
+	st["zones"] = [Defs.new_zone(1, "rough", rect_poly(Rect2(475, 400, 150, 200)))]
+	a["avoid_difficult"] = true
+	b["team"] = "blue"
+	var beyond := Vector2(850, 500)
+	preview = Sim.walk(Sim.make_world(st), a, [step(goal), step(beyond)])
+	check("a waypoint in avoided ground bends around it to the next point", preview["detoured"] and preview["complete"] and preview["end_pos"] == beyond)
+	st["orders"][1] = {"steps":[], "charge":2, "fire":{"mode":"none"}}
+	ctx = Sim.start_move(st)
+	var saved := Sim.checkpoint(ctx)
+	check("charge waits while its target is in avoided ground", ctx.by_id[1].waiting_route)
+	var result := Sim.step_move(ctx)
+	check("charge replans when the target leaves avoided ground", result["final"][1]["halted"] and result["final"][1]["pos"] != a["pos"])
+	Sim.rewind_to(ctx, saved, saved["t"])
+	check("rewinding a pending charge repeats the interception", Sim.step_move(ctx)["final"] == result["final"])
+
+
+func check_manual_avoidance() -> void:
+	var st := fresh()
+	var a := Defs.new_unit(1, "red", Vector2(300, 500))
+	var b := Defs.new_unit(2, "red", Vector2(550, 500))
+	st["units"] = {1:a, 2:b}
+	check("only impassable terrain checked by default", a["avoid_impassable"] and not a["avoid_friendly"] and not a["avoid_enemy"] and not a["avoid_difficult"])
+	a["move"] = 80.0
+	a["back"] = 80.0
+	a["avoid_friendly"] = true
+	var goal := Vector2(850, 500)
+	var steps := [step(goal), step(Vector2(900, 500))]
+	steps[1]["face"] = PI / 2.0
+	order(st, a, steps)
+	var preview := Sim.walk(Sim.make_world(st), a, steps)
+	check("manual route detours and preserves two checkpoints", preview["detoured"] and preview["complete"] and steps.size() == 2 and preview["ghosts"][-2][0] == goal)
+	var ctx := Sim.start_move(st)
+	Sim.step_move(ctx, false, 0.5)
+	var saved := Sim.checkpoint(ctx)
+	var result := Sim.step_move(ctx)
+	check("manual route ends at requested facing", result["final"][1]["pos"] == steps[1]["p"] and is_equal_approx(result["final"][1]["rot"], PI / 2))
+	Sim.rewind_to(ctx, saved, saved["t"])
+	check("rewound detour keeps remaining checkpoints", Sim.step_move(ctx)["final"] == result["final"])
+	a["pos"] = Vector2(300, 500)
+	a["rot"] = PI
+	b["team"] = "blue"
+	var reverse := [step(goal, true)]
+	order(st, a, reverse)
+	check("friendly setting leaves enemy contact possible", not Sim.walk(Sim.make_world(st), a, reverse)["detoured"])
+	a["avoid_enemy"] = true
+	preview = Sim.walk(Sim.make_world(st), a, reverse)
+	result = Sim.run(st)
+	check("reverse detours keep reverse movement on every leg", preview["detoured"] and not preview["ghost_back"].has(false)
+		and result["final"][1]["pos"] == goal and result["final"][1]["moved_fwd"] == 0.0)
+	st["units"].erase(2)
+	var zone := Defs.new_zone(4, "impassable", rect_poly(Rect2(475, 400, 75, 200)))
+	st["zones"] = [zone]
+	check("manual move avoids wall by default", Sim.run(st)["final"][1]["pos"] == goal)
+	a["avoid_impassable"] = false
+	check("manual move stops against wall with detour disabled", Sim.run(st)["final"][1]["pos"].x < 475)
+	zone["type"] = "rough"
+	a["avoid_difficult"] = true
+	check("manual detour avoids difficult terrain", Sim.walk(Sim.make_world(st), a, reverse)["detoured"])
+	a["avoid_difficult"] = false
+	check("manual move through optional terrain remains straight", not Sim.walk(Sim.make_world(st), a, reverse)["detoured"])
+	st["zones"] = []
+	st["units"][2] = b
+	b["team"] = "red"
+	b["pos"] = a["pos"] + Vector2(40, 0)
+	st["welds"] = [[1, 2]]
+	check("welded members move as one body", Sim.walk(Sim.make_world(st), a, reverse)["complete"])
+
+
 func _init() -> void:
+	check_manual_avoidance()
+	check_pending_routes()
+	check_close_detour()
+	check_avoidance()
 	check_charges()
 	check_filtered_views()
 	check_turn_resolution()
@@ -972,6 +1155,37 @@ func _init() -> void:
 	check("blocks the GM placed overlapping are left where they are",
 		res["final"][a["id"]]["pos"] == Vector2(500, 500) and res["final"][b["id"]]["pos"] == Vector2(540, 500), str(res["final"]))
 
+	print("Edge movement")
+	for facing: float in [-PI / 2.0, PI / 2.0, PI]:
+		st = fresh()
+		a = add(st, "red", Vector2(300, 500), 0.0)
+		a["branch"] = "cavalry"
+		a["move"] = 30.0
+		var offset := 112 if facing == PI else 92
+		b = add(st, "blue", Vector2(500, 500 + offset), facing)
+		order(st, a, [step(Vector2(700, 500))])
+		res = Sim.step_move(Sim.start_move(st), true)
+		var hits: Array = res.get("ride_bys", [])
+		check("one ride by, correct face %s" % facing, hits.size() == 1 and hits[0].front == (facing < 0.0), str(hits))
+		check("no edge melee", not res.has("contacts") and res.final[a.id].pos.x > 699.0)
+		var fought_ctx := Sim.start_move(st)
+		fought_ctx.fought[Sim._pair_key(a.id, b.id)] = true
+		check("no ride by against an enemy already fought", Sim.step_move(fought_ctx, true).ride_bys.is_empty())
+		fought_ctx.fought.clear()
+		a["branch"] = "infantry"
+		res = Sim.step_move(Sim.start_move(st), true)
+		check("infantry can skim without damage", not res.has("contacts") and res.ride_bys.is_empty() and res.final[a.id].pos.x > 699.0)
+	st = fresh()
+	a = add(st, "red", Vector2(300, 500), 0.0)
+	a["branch"] = "cavalry"
+	b = add(st, "blue", Vector2(500, 608), PI)
+	order(st, a, [step(Vector2(700, 500))])
+	check("deeper collision still engages", Sim.step_move(Sim.start_move(st), true).has("contacts"))
+	b["pos"] = Vector2(500, 612)
+	b["team"] = "red"
+	res = Sim.run(st)
+	check("40 percent slower only during friendly overlap", absf(res.final[a.id].moved - 9.6) < 0.1 and res.ride_bys.is_empty(), str(res.final[a.id]))
+
 	print("Breakthrough and pursuit")
 	st = fresh()
 	a = add(st, "red", Vector2(500, 500), 0.0)
@@ -984,6 +1198,9 @@ func _init() -> void:
 	res = Sim.run(st)
 	check("cavalry rides through a routed block and fights it",
 		res["overruns"].size() == 1 and res["overruns"][0]["a"] == a["id"] and res["overruns"][0]["b"] == b["id"], str(res["overruns"]))
+	check("routed overlap slows cavalry without a ride by", res.ride_bys.is_empty() and res.final[a.id].moved < 19.0)
+	a["pass_penalty"] = 0.0
+	res = Sim.run(st)
 	check("and is not held up by it", not res["final"][a["id"]]["halted"] and res["final"][a["id"]]["pos"].x > 880.0, str(res["final"][a["id"]]))
 
 	# The routed block is pinned against a friend, and the cavalry rides over it into that friend.
@@ -1360,6 +1577,8 @@ func _init() -> void:
 	b = add(st, "blue", Vector2(700, 500), PI)
 	order(st, a, [step(Vector2(1200, 500))])
 	# A wedge is only let through a block the Game Master has ruled on.
+	# Use a non-infantry defender for the unobstructed traversal checks.
+	b["branch"] = "cavalry"
 	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
 	res = Sim.run(st)
 	check("a wedge ruled through is not held at the block's back edge, but drives on",
@@ -1371,6 +1590,7 @@ func _init() -> void:
 	a["formation"] = "wedge"
 	a["move"] = 40.0
 	b = add(st, "blue", Vector2(700, 500), PI)
+	b["branch"] = "cavalry"
 	order(st, a, [step(Vector2(1400, 500))])
 	st["breakthroughs"] = {"%d:%d" % [a["id"], b["id"]]: "through"}
 	res = Sim.run(st)
@@ -1438,6 +1658,33 @@ func _init() -> void:
 		str(plain))
 
 	print("Where a wedge fights")
+	for wedge_first: bool in [true, false]:
+		st = fresh()
+		var first := add(st, "red", Vector2.ZERO, 0.0)
+		var second := add(st, "blue", Vector2.ZERO, 0.0)
+		var target := first if wedge_first else second
+		var attacker := second if wedge_first else first
+		target.formation = "wedge"
+		target.pos = Vector2(700, 500)
+		attacker.pos = Vector2(500, 500)
+		order(st, attacker, [step(target.pos)])
+		res = Sim.step_move(Sim.start_move(st), true)
+		check("rear charge stops at the wedge base", res.has("contacts") and absf(res.final[attacker.id].pos.x - 600.0) <= 2.1)
+		attacker.pos = res.final[attacker.id].pos
+		eng = Sim.find_engagements(st)
+		check("wedge rear charge identifies the actual attacker", eng.size() == 1 and eng[0].a == attacker.id and eng[0].kind == "rear" and not eng[0].mutual, str(eng))
+		target.rot = PI / 2.0
+		attacker.rot = PI / 2.0
+		attacker.pos = Vector2(700, 400)
+		eng = Sim.find_engagements(st)
+		check("rotated wedge base is still the rear", eng.size() == 1 and eng[0].a == attacker.id and eng[0].kind == "rear", str(eng))
+		target.rot = 0.0
+		attacker.w = 1.0
+		attacker.pos = Vector2(740, 420)
+		check("empty corner beside a wedge tip cannot fight", Sim.find_engagements(st).is_empty())
+		attacker.pos = Vector2(710, 435)
+		eng = Sim.find_engagements(st)
+		check("sloping wedge edge is a flank", eng.size() == 1 and eng[0].kind == "flank" and eng[0].a == attacker.id, str(eng))
 	# A 6 x 4 wedge has a 6 MU long footprint, so its point reaches 3 MU past
 	# its centre. The 6 x 4 block faces -X with its front edge at 660 and its
 	# back at 740; 7.5 MU of movement leaves the point at 710, short of the
@@ -1670,6 +1917,18 @@ func _init() -> void:
 	b = add(st, "blue", Vector2(700, 500), PI)
 	order(st, a, [step(Vector2(1100, 500))])
 	var br_key := "%d:%d" % [a["id"], b["id"]]
+	for remaining: float in [1.0, 0.5, 0.49]:
+		var impact := Sim.start_move(st)
+		impact.by_id[b.id].budget = remaining
+		var attempt := Sim.step_move(impact, true)
+		check("front defense at remaining budget %s" % remaining, attempt.attempts[br_key].doubled == (remaining >= 0.5))
+	for facing: float in [0.0, PI / 2.0]:
+		b.rot = facing
+		check("no infantry doubling at rear or flank", not Sim.run(st).attempts[br_key].doubled)
+	b.rot = PI
+	b.branch = "cavalry"
+	check("no cavalry doubling at front", not Sim.run(st).attempts[br_key].doubled)
+	b.branch = "infantry"
 	res = Sim.run(st)
 	check("a wedge driving into a block is put to the Game Master",
 		res["attempts"].has(br_key), str(res["attempts"]))
@@ -1689,6 +1948,7 @@ func _init() -> void:
 	st["breakthroughs"] = {br_key: "through"}
 	b["density"] = 12.0
 	res = Sim.run(st)
+	check("full infantry weight doubles before subtracting the wedge", is_equal_approx(res.final[a.id].broke, 2.0 * Sim.breakthrough_weight(b, a) - Sim.breakthrough_weight(a, b)))
 	check("ruled through a denser block, it pays for it in movement",
 		float(res["final"][a["id"]]["broke"]) > 0.0, str(res["final"][a["id"]]["broke"]))
 	check("and it is bogged down inside the block rather than sailing through",

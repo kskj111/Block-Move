@@ -1,9 +1,0 @@
-Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
-
-BlockMove dedicated server listening on port 24582.
-No Game Master password is set: the first client to ask for the Game Master role gets it.
-Stop the server with Ctrl+C.
-Host joined as Game Master.
-Friend joined as Red.
-Host left.
-Friend left.
