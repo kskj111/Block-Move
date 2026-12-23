@@ -15,13 +15,23 @@ and preserves Heavy Cavalry's starting stamina of 5 with a maximum of 3.
 New soldier settings missing from the playtest use Dot Move defaults.
 
 Use New faction to create a roster. Select one block, choose the destination
-faction and click Save selected unit. Reusing a custom name asks before
-replacement. The built-in profiles are protected. A template uses the current
-headcount and dimensions, replenishes spent resources and omits orders,
-casualty markers, attachments, position and facing.
+faction and click Save as... to name a template. Reusing a name prompts for
+confirmation. A template keeps the current headcount and dimensions, refills
+spent resources and omits orders, casualty markers, attachments and position.
 
-Custom factions and units are saved locally in user://dot_move_units_v1.dat
-under BlockMove's Godot user data. They stay available across scenarios.
+Manage acts on the saved faction and unit shown in the dropdowns.
+- Replace unit copies the selected board block into the saved slot, keeping
+  the saved name. Choose the target in the dropdown before confirming.
+- Delete unit removes just that template. Delete faction removes its roster.
+- Restore missing playtest units brings back missing Generic entries and
+  leaves existing entries alone. To reset an edited preset, delete it first.
+
+These actions require confirmation and leave deployed blocks unchanged.
+The separate Delete button beside Duplicate removes a block from the board.
+
+The GM library is stored locally in user://dot_move_units_v2.dat. Existing
+v1 libraries are read automatically until the first successful v2 save.
+The previous file stays intact. Rosters are shared across local scenarios.
 Only the placed unit goes to the server. Update both client and server.
 
 The following notes refer to exported builds.
