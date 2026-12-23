@@ -55,7 +55,7 @@ static func make_mover(wd: World, u: Dictionary, steps: Array) -> Mover:
 	m.w = fp.x * wd.ppm
 	m.d = fp.y * wd.ppm
 	m.rad = 0.5 * sqrt(m.w * m.w + m.d * m.d) + 1.0
-	m.steps = steps
+	m.steps = Formation.direct_orders(steps)
 	m.ti = Terrain.terrain_info(wd, m.pos, u)
 	m.height = float(m.ti["h"])
 	m.done = steps.is_empty()
@@ -386,7 +386,10 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 	var step := minf(minf(rem, spd * mult * time_left), afford)
 	var full := step >= rem - 1e-6
 	var np := target if full else m.pos + dir * step
-	var frac := _resolve(m, np, m.rot, wd, others)
+	# The guide controls elapsed time and MU. Actual runners collide individually.
+	var independent := m.rushing() or (m.rout and m.acting and others.is_empty() and m.u.has("soldiers"))
+	wd.hit_kind = HIT_NONE
+	var frac := 1.0 if independent else _resolve(m, np, m.rot, wd, others)
 	if frac > 0.0:
 		var moved := step * frac
 		m.pos = np if frac >= 1.0 else m.pos + dir * moved
@@ -426,19 +429,22 @@ static func _plan_leg(wd: World, m: Mover, target: Vector2, back: bool) -> void:
 	m.via = []
 	if m.rout or m.charge >= 0 or m.preview_charge or m.pos.distance_to(target) < 0.01:
 		return
+	if not m.acting:
+		m.route_blocks = Charge.preview_blocks(wd,m,wd.units)
 	var optional: bool = not m.route_blocks.is_empty() or m.u.get("avoid_difficult", false)
-	if not optional and (wd.imp.is_empty() or not m.u.get("avoid_impassable", true)):
+	if not m.rushing() and not optional and (wd.imp.is_empty() or not m.u.get("avoid_impassable", true)):
 		return
 	if m.u["back_speed" if back else "speed"] <= 0 or m.u["back" if back else "move"] <= 0:
 		return
-	var path := Planner.route(wd, m, target, m.route_blocks, false, back)
+	var probe := Planner.runner(m,m.pos,Formation.layout(m.u,wd.ppm).r) if m.rushing() else m
+	var path := Planner.route(wd, probe, target, m.route_blocks, false, back)
 	if path.is_empty():
 		# Route around an obstructed intermediate point to the next one.
-		if m.si + 1 < m.steps.size():
+		if not m.rushing() and m.si + 1 < m.steps.size():
 			m.si += 1
 			m.detoured = true
 			return
-		var stop := Planner.approach(wd, m, target, m.route_blocks, back)
+		var stop := Planner.approach(wd, probe, target, m.route_blocks, back)
 		m.partial_route = true
 		if stop.distance_to(m.pos) < 0.01:
 			m.waiting_route = true
@@ -489,7 +495,7 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 			m.progressed = true
 			_next_step(m)
 			break
-		if Geometry.is_square(m.u) and m.u.has("square_pitch") and not m.rout and not st.has("reform"):
+		if Geometry.is_square(m.u) and m.u.has("square_pitch") and not m.rout and not st.has("reform") and not st.get("rush",false):
 			m.done = true
 			break
 		var target: Vector2 = st["p"]
@@ -510,6 +516,10 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 			var to := target - m.pos
 			if to.length() < 0.01:
 				m.stage = 2
+				continue
+			if m.rout and m.u.has("soldiers"):
+				m.rot = m.rout_dir.angle()
+				m.stage = 1
 				continue
 			if st.get("rush",false):
 				# Individuals can run without first wheeling the whole block.
@@ -543,6 +553,11 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 				if m.acting and st.has("reform"): break
 				continue
 			var face := float(st["face"])
+			if m.rushing():
+				m.rot = face
+				m.dirty = true
+				_next_step(m)
+				break
 			used = _turn(m, face, time_left, wd, others)
 			if used < 0.0:
 				break
@@ -567,8 +582,6 @@ static func walk(wd: World, u: Dictionary, steps: Array, budget := 1.0, charge_p
 	var mover := make_mover(wd, u.duplicate() if steps.any(Formation.is_change) else u, steps)
 	mover.budget = budget
 	mover.preview_charge = charge_preview
-	if not charge_preview and not steps.is_empty():
-		mover.route_blocks = Charge.preview_blocks(wd, mover, wd.units)
 	return _walk_result(mover, wd)
 
 

@@ -410,7 +410,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	rush.name = "BreakRanks"
 	rush.text = "Break ranks and reform"
 	rush.button_pressed = board.break_ranks
-	rush.tooltip_text = "Applies to new Ctrl + right-drags. Soldiers run to their slots at 1.5Ã— speed. Until formed, they resist pushes poorly and take +1 suggested organization damage in melee."
+	rush.tooltip_text = "Soldiers break formation for every move. They run to the destination at 1.5× speed, avoiding impassable terrain and units that do not yield. Ctrl + right-drag replaces plotted waypoints. Until formed, they resist pushes poorly and take +1 suggested organization damage in melee."
 	rush.toggled.connect(func(on: bool): board.break_ranks = on)
 	vb.add_child(rush)
 	rank_table = GridContainer.new()

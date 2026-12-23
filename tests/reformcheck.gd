@@ -25,6 +25,20 @@ func button(at: Vector2, down: bool, ctrl: bool):
 	b._input(event)
 	if down: b._unhandled_input(event)
 
+# A plain left-drag comes back in one release after passing the threshold.
+func ldrag(at: Vector2, end: Vector2):
+	var press := InputEventMouseButton.new()
+	press.position = (at-b.cam.position)*b._zoom()+b.get_viewport_rect().size*0.5
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	b._input(press)
+	b._unhandled_input(press)
+	var release := InputEventMouseButton.new()
+	release.position = (end-b.cam.position)*b._zoom()+b.get_viewport_rect().size*0.5
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	b._input(release)
+
 func start():
 	var tree := main.get_tree()
 	await tree.process_frame
@@ -120,10 +134,12 @@ func start():
 	Sim.rewind_to(ctx,saved,0.0)
 	b.clear_orders()
 	var toggle: CheckBox = main.rank_table.get_parent().get_node("BreakRanks")
+	Game.set_orders(3,{"steps":[{"p":Vector2(180,300),"back":false,"face":null}]})
 	toggle.button_pressed = true
 	button(a,true,true)
 	button(end,false,false)
 	check(Game.get_orders(3).steps[-1].get("rush",false),"rush flag")
+	check(Game.get_orders(3).steps.size()==1,"rush replaces the plotted approach")
 	if photos:
 		await RenderingServer.frame_post_draw
 		tree.root.get_texture().get_image().save_png("res://../ranks-rush.png")
@@ -141,6 +157,36 @@ func start():
 	Server._start_ranks(angled)
 	Sim.step_move(angled)
 	check(not angled.ranks.history[-1][3].loose and absf(angled.by_id[3].rot+0.65)<0.001,"angled rush")
+	# A plain left-drag with break-ranks must rush too: scattered runners
+	# reach the far end and rally facing the drag direction.
+	var keep: Array = Game.get_orders(3).get("steps",[]).duplicate(true)
+	b.select(3)
+	b.clear_orders()
+	toggle.button_pressed = true
+	var origin: Vector2 = st.units[3]["pos"]
+	var dest := origin + Vector2(90,-54)
+	ldrag(origin,dest)
+	var plain: Dictionary = Game.get_orders(3).steps[-1]
+	check(plain.get("rush",false) and plain.has("reform"),"plain drag keeps the rush")
+	check(plain["face"]!=null and absf(angle_difference(plain["face"],Vector2(90,-54).angle()))<0.001,"plain drag faces the march")
+	var walk := st.duplicate(true)
+	var jog := Sim.start_move(walk)
+	Server._start_ranks(jog)
+	Sim.step_move(jog)
+	var broke := false
+	for frame in jog.ranks.history:
+		if frame[3].get("loose",false): broke = true
+	print("plain rush ",jog.tick," end ",jog.by_id[3].pos," rot ",jog.by_id[3].rot)
+	check(broke,"plain rush scatters")
+	check(not jog.ranks.history[-1][3].loose and jog.by_id[3].pos.distance_to(dest)<1.5,"plain rush rallies")
+	check(absf(angle_difference(jog.by_id[3].rot,Vector2(90,-54).angle()))<0.001,"plain rush faces the march")
+	# A rush stored with a null facing survives the server's order cleaning
+	# instead of silently reverting to an ordinary march.
+	Game.set_orders(3,{"steps":[{"p":Vector2(351,492),"back":false,"face":null,"rush":true,"reform":15}]})
+	var kept: Dictionary = Game.get_orders(3).steps[-1]
+	check(kept.get("rush",false) and kept.get("reform",0)==15 and kept.get("face",null)==null,"null-facing rush survives cleaning")
+	toggle.button_pressed = false
+	Game.edit_orders({3:{"steps": keep}})
 	var late := st.duplicate(true)
 	late.orders[4].steps = [{"p":Vector2(180,492),"back":false,"face":null}]
 	var rallied := Sim.start_move(late)
@@ -236,5 +282,7 @@ func square_test(state: Dictionary, unit: Dictionary):
 	check(is_equal_approx(Server.Soldiers.layout(unit,20).r,wedge.r),"wedge to square size")
 	Game.gm_set_unit_field(3,"formation","wedge")
 	check(unit.rank_depth==6,"restore wedge depth")
+	# Undo the depth edit before comparing the original line footprint.
+	Game.gm_set_unit_field(3,"rank_depth",initial.rank_depth)
 	Game.gm_set_unit_field(3,"formation","line")
-	Game.gm_set_unit_field(3,"rank_depth",0)
+	check(unit==initial,"restore line after wedge")

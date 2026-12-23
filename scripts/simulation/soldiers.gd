@@ -227,7 +227,7 @@ func setup(ctx: Types.MoveCtx, previous: Dictionary = {}):
 		groups[m.id] = g
 		var prior: Dictionary = previous.get(m.id,{})
 		var carry: bool = prior.get("slots",null)==g.spots and prior.get("r",0)==g.r
-		g.loose = carry and prior.get("loose",false)
+		g.loose = m.rout or (carry and prior.get("loose",false))
 		for k in g.n:
 			var at: Vector2 = prior.offsets[k] if carry else g.spots[k]
 			ids.append(m.id)
@@ -359,6 +359,25 @@ func _yield_files(ctx: Types.MoveCtx, goals: PackedVector2Array, subdivisions: i
 	return subdivisions
 
 
+# Each runner follows a path to their own slot, including while the last
+# stragglers are still arriving. Reuse bends until the slot or blockers move.
+func run_goal(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, i: int, target: Vector2) -> Vector2:
+	var routes: Dictionary = g.routes
+	var path: Array = routes.get(i,[])
+	if path.is_empty() or path.back().p!=target:
+		var probe := Movement.Planner.runner(m,p[i],radius[i])
+		path = Movement.Planner.route(ctx.wd,probe,target,m.route_blocks,false)
+		if path.is_empty():
+			return Movement.Planner.approach(ctx.wd,probe,target,m.route_blocks,false)
+		routes[i] = path
+	# Several files may share a corner. Let the outer file pass as soon
+	# as it can see the next bend instead of queueing on the same pixel.
+	if path.size()>1 and p[i].distance_to(path[0].p)<radius[i]*3.0:
+		var probe := Movement.Planner.runner(m,p[i],radius[i])
+		if Movement.Planner._clear(g.run_world,probe,p[i],path[1].p,0.0):
+			path.pop_front()
+	return path[0].p
+
 func act(ctx: Types.MoveCtx, active: bool):
 	var goals := PackedVector2Array()
 	goals.resize(p.size())
@@ -390,7 +409,10 @@ func act(ctx: Types.MoveCtx, active: bool):
 		if rushing:
 			# Keep route timing independent of the scattered soldiers' centroid.
 			if not is_same(g.get("applied"),order):
-				deploy(m,g,ctx.wd.ppm,order.reform,float(order.face))
+				var files: int = order.get("reform", layout(m.u,ctx.wd.ppm).widths.max())
+				var asked: Variant = order.get("face",null)
+				var facing: float = float(asked) if asked!=null else m.rot
+				deploy(m,g,ctx.wd.ppm,files,facing)
 				g.applied = order
 				g.guide = m.pos
 				g.loose = true
@@ -420,8 +442,10 @@ func act(ctx: Types.MoveCtx, active: bool):
 				g.fast = rushing
 				m.progressed = true
 		update_radius(g,near)
-		g.running = rushing and not g.dressing
-		var facing := float(order.face) if rushing else m.rot
+		if m.rout: g.loose = true
+		g.running = m.rout or (rushing and not g.dressing)
+		var aim: Variant = order.get("face",null)
+		var facing: float = float(aim) if rushing and aim!=null else m.rot
 		if (g.reforming or g.has("yield_origin")) and ctx.tick%4==0: uncross(g,facing)
 		var step := m.pos-origin
 		g.drive = step.normalized()
@@ -433,8 +457,7 @@ func act(ctx: Types.MoveCtx, active: bool):
 			else:
 				center = g.yield_origin
 		if g.dressing: center = g.anchor
-		elif rushing and m.via.is_empty() and not m.partial_route:
-			center = order.p
+		elif rushing: center = order.p
 		g.march = step.length()
 		g.stride = maxf(g.march,minf(g.r*0.48,maxf(g.march*1.15,ctx.wd.ppm*0.065)))
 		if g.reforming and (m.budget>0 or g.setting_ticks>0):
@@ -445,8 +468,27 @@ func act(ctx: Types.MoveCtx, active: bool):
 		g.power = (5.0+g.momentum)*(clampi(m.u.get("mass",5),1,10)+2.0)*(0.55+g.fill*0.65)
 		if g.loose: g.power *= 0.25
 		if m.rout: g.power = 0.0
+		var navigating: bool = rushing or (g.dressing and g.fast)
+		if g.dressing and g.fast and ctx.tick%6==0:
+			m.route_blocks = Movement.Charge._live_blocks(ctx,m,true)
+		if navigating and g.get("blockers")!=m.route_blocks:
+			g.blockers = m.route_blocks
+			g.routes = {}
+			var probe := Movement.Planner.runner(m,m.pos,g.r)
+			g.run_world = Movement.Planner._planning_world(ctx.wd,probe,m.route_blocks)
+		elif not navigating:
+			g.erase("run_world")
+			g.erase("blockers")
+			g.erase("routes")
 		for i in range(g.start,g.start+g.n):
-			goals[i] = center+local_slot[i].rotated(facing)*(1.4 if g.dressing and g.spread>0 else 1.0)
+			if m.rout:
+				# Flee from the current position, never wheel or seek a rank slot.
+				var scatter := float((i*11+m.id)%17-8)*0.022
+				goals[i] = p[i]+m.rout_dir.rotated(scatter)*g.march*1.15
+			else:
+				goals[i] = center+local_slot[i].rotated(facing)*(1.4 if g.dressing and g.spread>0 else 1.0)
+				if navigating:
+					goals[i] = run_goal(ctx,m,g,i,goals[i])
 	subdivisions = _yield_files(ctx,goals,subdivisions)
 	steer(ctx,near,goals)
 	var next := shove.duplicate()
@@ -526,7 +568,12 @@ func act(ctx: Types.MoveCtx, active: bool):
 			var aim := goals[i]-p[i]
 			var delta := (aim.limit_length(stride/subdivisions)+shove[i]/subdivisions).limit_length(radius[i]*0.55)
 			if delta.length_squared()>0.00001:
-				walk(ctx.wd,i,near[i],delta)
+				var world: Types.World = g.get("run_world",ctx.wd)
+				# A moving blocker can overtake a runner. Allow them to leave
+				# its footprint while retaining physical soldier collisions.
+				if world!=ctx.wd and Terrain.hits_impassable(world,p[i],0,radius[i]*2/0.98,radius[i]*2/0.98):
+					world = ctx.wd
+				walk(world,i,near[i],delta)
 	if subdivisions>1:
 		pairs.clear()
 		for i in p.size():
@@ -536,9 +583,9 @@ func act(ctx: Types.MoveCtx, active: bool):
 		var g: Dictionary = groups[m.id]
 		var mean := Vector2.ZERO
 		for i in range(g.start,g.start+g.n):
-			mean += (p[i]-local_slot[i].rotated(m.rot))/g.n
+			mean += (p[i] if m.rout else p[i]-local_slot[i].rotated(m.rot))/g.n
 		g.lag = (g.lag+m.pos-mean).limit_length(minf(m.d*0.65,g.r*5)) if g.march>0.001 else Vector2.ZERO
-		if g.dressing or g.loose:
+		if not m.rout and (g.dressing or g.loose):
 			var desired: Vector2 = g.anchor if g.dressing else g.get("yield_origin",mean)
 			var error := 0.0
 			for i in g.assignment:
@@ -569,7 +616,7 @@ func act(ctx: Types.MoveCtx, active: bool):
 				g.setting_ticks = 0
 				g.reforming = false
 				m.progressed = true
-				if not g.crossing and error<maxf(0.06,g.r*0.3):
+				if not g.running and not g.crossing and error<maxf(0.06,g.r*0.3):
 					g.loose = false
 					g.erase("yield_origin")
 		m.pos = mean
@@ -748,7 +795,7 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 			table[key].rows[m.id][side] += 1
 			table[key].count += 1
 		frame[m.id] = {"momentum":g.momentum,"p":p.slice(g.start,g.start+g.n),"sides":sides,"depths":depths.slice(g.start,g.start+g.n),"counts":counts,"r":g.r,"loose":g.loose}
-		if g.has("angles"): frame[m.id].angles = assigned_angles(g)
+		if g.has("angles") and not m.rout: frame[m.id].angles = assigned_angles(g)
 	for key in table:
 		var hit: Dictionary = table[key]
 		if not fights.has(key):
@@ -822,6 +869,7 @@ func snapshot() -> Dictionary:
 	for id in groups:
 		saved[id] = groups[id].duplicate()
 		saved[id].assignment = groups[id].assignment.duplicate()
+		if groups[id].has("routes"): saved[id].routes = groups[id].routes.duplicate(true)
 	return {"groups":saved,"slots":local_slot.duplicate(),"radius":radius.duplicate(),"cell":cell,"p":p.duplicate(),"shove":shove.duplicate(),"age":age.duplicate(),"history":history.size(),
 		"fights":fights.duplicate(true),"settle":settle,"dead":dead.duplicate()}
 
@@ -829,6 +877,7 @@ func restore(data: Dictionary):
 	for id in groups:
 		groups[id] = data.groups[id].duplicate()
 		groups[id].assignment = data.groups[id].assignment.duplicate()
+		if data.groups[id].has("routes"): groups[id].routes = data.groups[id].routes.duplicate(true)
 	local_slot = data.slots.duplicate()
 	radius = data.radius.duplicate()
 	cell = data.cell

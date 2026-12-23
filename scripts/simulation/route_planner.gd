@@ -6,16 +6,29 @@ const Terrain = preload("res://scripts/simulation/terrain_effects.gd")
 const Types = preload("res://scripts/simulation/sim_types.gd")
 
 
+static func runner(m: Types.Mover, start: Vector2, radius: float) -> Types.Mover:
+	var probe := Types.Mover.new()
+	probe.runner = true
+	probe.u = m.u.duplicate()
+	probe.u.merge({"formation":"line","avoid_impassable":true,"avoid_difficult":false,"back":0},true)
+	probe.pos = start
+	probe.pace = m.pace
+	probe.w = radius*2.05
+	probe.d = probe.w
+	probe.rad = probe.w*0.71+1.0
+	return probe
+
 # A leg sweeps the block's whole footprint. Check the turn separately so a
 # clear straight path through a narrow gap does not require room to pivot.
 static func _clear(wd: Types.World, m: Types.Mover, a: Vector2, b: Vector2, facing: float, final_leg := false, back := false) -> bool:
 	var angle := (b - a).angle() + (PI if back else 0.0)
+	if m.runner: angle = 0.0
 	# At contact only the front of the charger needs to reach the target.
 	# Its centre may never fit at the enemy centre, e.g. beside a cliff.
 	if final_leg:
 		b = b.move_toward(a, m.d * 0.5)
 	var wedge := Geometry.is_wedge(m.u)
-	var turn := angle_difference(facing, angle)
+	var turn := 0.0 if m.runner else angle_difference(facing, angle)
 	var samples := 0
 	var pivot := Rect2(a, Vector2.ZERO).grow(m.rad)
 	if not wd.rect.encloses(pivot) or wd.imp.any(func(e: Dictionary) -> bool: return pivot.intersects(e["bb"])):
@@ -169,7 +182,7 @@ static func route(world: Types.World, m: Types.Mover, goal: Vector2, blocks: Arr
 # Search corners with enough clearance to rotate. A different arrival
 # heading at the same corner can win once the next turn is included.
 static func _search(wd: Types.World, m: Types.Mover, start: Vector2, goal: Vector2, charge: bool, back: bool) -> Array:
-	if not charge and _clear(wd, m, start, goal, m.rot, false, back):
+	if not charge and not m.runner and _clear(wd, m, start, goal, m.rot, false, back):
 		return [_step(goal)]
 	var zones := []
 	var key := TerrainData.class_key(m.u, "pen")
@@ -183,9 +196,9 @@ static func _search(wd: Types.World, m: Types.Mover, start: Vector2, goal: Vecto
 			if penalty < 0:
 				top_speed = m.speed(back) * wd.ppm * 2.0
 	var spin := deg_to_rad(float(m.u["turn_speed"]))
-	var direct := charge and _clear(wd, m, start, goal, m.rot, true)
+	var direct := (charge or m.runner) and _clear(wd, m, start, goal, m.rot, charge)
 	var direct_time := _travel(wd, m, start, goal, zones, back) if direct else INF
-	if charge and direct and direct_time <= start.distance_to(goal) / top_speed and (spin > 0 or absf(angle_difference(m.rot, (goal - start).angle())) < 0.0001):
+	if direct and direct_time <= start.distance_to(goal) / top_speed and (m.runner or spin > 0 or absf(angle_difference(m.rot, (goal - start).angle())) < 0.0001):
 		return [_step(goal)]
 	var points: Array[Vector2] = [start, goal]
 	var seen := {}
@@ -225,7 +238,7 @@ static func _search(wd: Types.World, m: Types.Mover, start: Vector2, goal: Vecto
 			if best.has(edge):
 				continue
 			var angle := (b - a).angle() + (PI if back else 0.0)
-			var turn := absf(angle_difference(cur["angle"], angle))
+			var turn := 0.0 if m.runner else absf(angle_difference(cur["angle"], angle))
 			if spin <= 0 and turn >= 0.0001:
 				continue
 			var time := float(cur["time"]) + (turn / spin if spin > 0 else 0.0)

@@ -55,7 +55,73 @@ func check_legacy():
 		var ctx = solve(legacy)
 		verify(ctx.ranks.groups.size()==legacy.units.size() and not legacy.units.is_empty(),"Original BlockMove scenario")
 
+func check_runs():
+	var st := Defs.new_state()
+	var red := place(st,"red",Vector2(500,500),0)
+	red.morale = 0
+	red.move = 7
+	red.speed = 5
+	red.turn_speed = 0
+	place(st,"blue",Vector2(850,500),PI)
+	var flight = solve(st)
+	var frames: Array = flight.ranks.history
+	var first: Dictionary = frames[0][1]
+	var last: Dictionary = frames[-1][1]
+	verify(frames[1][1].p[0].x<first.p[0].x and last.loose,"Rout runs immediately without wheeling")
+	verify((last.p[0]-first.p[0]).distance_to(last.p[1]-first.p[1])>2,"Rout disperses soldiers")
+
+	for obstacle in ["clear","terrain","friend","enemy","yield"]:
+		st = Defs.new_state()
+		red = place(st,"red",Vector2(300,500),PI)
+		red.move = 40
+		red.speed = 8
+		red.turn_speed = 0
+		red.avoid_impassable = false
+		red.avoid_friendly = false
+		red.avoid_enemy = false
+		var goal := Vector2(780,500)
+		st.orders[1] = {"steps":[{"p":Vector2(300,900),"back":false,"face":null},
+			{"p":goal,"face":0.0,"back":false,"rush":true,"reform":3}]}
+		if obstacle=="terrain":
+			st.zones.append(Defs.new_zone(1,"impassable",PackedVector2Array([Vector2(500,420),Vector2(580,420),Vector2(580,580),Vector2(500,580)])))
+		elif obstacle!="clear":
+			var other := place(st,"blue" if obstacle=="enemy" else "red",Vector2(540,500),0)
+			other.yield_allies = obstacle=="yield"
+		var ctx = solve(st)
+		var m = ctx.by_id[1]
+		var end: Dictionary = ctx.ranks.history[-1][1]
+		print(obstacle," ",m.pos," loose ",end.loose," ticks ",ctx.tick)
+		if obstacle in ["friend","enemy"]:
+			var avoided := true
+			for frame in ctx.ranks.history:
+				for at in frame[1].p:
+					if Rect2(510,470,60,60).grow(frame[1].r-0.01).has_point(at): avoided = false
+			verify(avoided,"Each soldier avoids "+obstacle)
+		verify(m.steps.size()==1 and m.detoured==(obstacle in ["friend","enemy","terrain"]),"Direct rush path "+obstacle)
+		verify(m.pos.distance_to(goal)<1 and not end.loose and is_zero_approx(m.rot),"Rush reforms "+obstacle)
+		if obstacle=="terrain":
+			var clear := true
+			for frame in ctx.ranks.history:
+				for at in frame[1].p:
+					if Rect2(500,420,80,160).grow(frame[1].r-0.01).has_point(at): clear = false
+			verify(clear,"Each runner clears impassable terrain")
+
+	# A rush leg stored without a facing (an order saved before the drag set
+	# one) still scatters and rallies without changing the heading.
+	st = Defs.new_state()
+	red = place(st,"red",Vector2(300,500),0.5)
+	red.move = 40
+	red.speed = 8
+	st.orders[1] = {"steps":[{"p":Vector2(780,500),"back":false,"face":null,"rush":true,"reform":3}]}
+	var plain = solve(st)
+	var loose_seen := false
+	for frame in plain.ranks.history:
+		if frame[1].get("loose",false): loose_seen = true
+	verify(loose_seen and not plain.ranks.history[-1][1].loose,"Faceless rush scatters and rallies")
+	verify(plain.by_id[1].pos.distance_to(Vector2(780,500))<1 and absf(plain.by_id[1].rot-0.5)<1e-6,"Faceless rush keeps heading")
+
 func _init():
+	check_runs()
 	check_legacy()
 	check_visibility()
 	var st := Defs.new_state()

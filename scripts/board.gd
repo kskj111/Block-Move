@@ -1151,7 +1151,17 @@ func _legs(grp: Array, delta: Vector2, back: bool) -> Dictionary:
 	var out := {}
 	for uid: int in grp:
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
-		steps.append({"p": _end_pos(uid) + delta, "back": back, "face": null})
+		var leg := {"p": _end_pos(uid) + delta, "back": back, "face": null}
+		if break_ranks:
+			var u: Dictionary = Server.Soldiers.planned(_units()[uid],steps,_ppm())
+			var files: int = Server.Soldiers.layout(u,_ppm()).widths.max()
+			leg["rush"] = true
+			leg["reform"] = files
+			# The runners arrive with the formation turned to face the way the
+			# order normally leaves the block, without the wheel up front.
+			if delta.length_squared() > 0.0001:
+				leg["face"] = delta.angle() + (PI if back else 0.0)
+		steps.append(leg)
 		out[uid] = steps
 	return out
 
@@ -1201,6 +1211,8 @@ func _build_reform(wp: Vector2) -> Dictionary:
 		return {}
 	var uid: int = grp[0]
 	var steps: Array = Game.get_orders(uid).steps.duplicate(true)
+	if break_ranks:
+		steps = steps.filter(Server.Soldiers.is_change)
 	# A demo route can already spend the entire turn. Replace that endpoint.
 	while not steps.is_empty():
 		var route := _walk(uid,steps)
@@ -1215,6 +1227,7 @@ func _build_reform(wp: Vector2) -> Dictionary:
 	var center: Vector2 = (_front_start+wp)*0.5-Sim.fwd(angle)*Sim.span(form).y*_ppm()*0.5
 	if Sim.is_square(u):
 		steps.append({"p":_end_pos(uid),"back":false,"face":angle,"reform":files})
+		if break_ranks: steps[-1]["rush"] = true
 		return {uid:steps}
 	steps.append({"p":center,"back":false,"face":angle,"reform":files})
 	if break_ranks: steps[-1]["rush"] = true
@@ -1697,9 +1710,10 @@ func _draw_ghost_tops() -> void:
 			if not route.complete and steps[-1].has("reform"):
 				var target: Dictionary = steps[-1]
 				var planned := Server.Soldiers.reformed(u,ppm,files)
-				_draw_frontage(planned,target.p,target.face,files,route,rush)
+				var heading: float = float(target["face"]) if target.get("face",null)!=null else route.end_rot
+				_draw_frontage(planned,target.p,heading,files,route,rush)
 				var dims := Sim.span(planned)*ppm
-				_outline(Sim.form_poly(target.p,target.face,dims.x,dims.y,planned),Color("ffcd7388"),1.5/z)
+				_outline(Sim.form_poly(target.p,heading,dims.x,dims.y,planned),Color("ffcd7388"),1.5/z)
 				for index in route.finished_steps:
 					if steps[index].has("reform"): u = Server.Soldiers.reformed(u,ppm,steps[index].reform)
 				if rush: u = planned

@@ -47,6 +47,21 @@ static func change_formation(u: Dictionary, formation: String):
 		u.prior_depth = u.get("rank_depth",0)
 		u.rank_depth = 0
 	u.formation = formation
+	# Fit the footprint to the incoming soldier spacing. Both the rendered
+	# radius and the collision disc follow the tightest gap in the layout.
+	if formation!="square" and u.has("soldiers"):
+		var scale: float = pitch/layout(u,1.0).pitch
+		if not is_equal_approx(scale,1.0):
+			# Discard Vector2 rounding noise on round trips.
+			u.w = snappedf(u.w*scale,0.000001)
+			u.d = snappedf(u.d*scale,0.000001)
+
+# A rush replaces the approach, keeping explicit formation and density orders.
+static func direct_orders(steps: Array) -> Array:
+	for i in range(steps.size()-1,-1,-1):
+		if steps[i].get("rush",false):
+			return steps.slice(0,i).filter(is_change)+steps.slice(i)
+	return steps
 
 static func square_orders(u: Dictionary, steps: Array) -> Array:
 	var allowed := []
@@ -57,10 +72,13 @@ static func square_orders(u: Dictionary, steps: Array) -> Array:
 			allowed.append(step)
 		elif not holds: allowed.append(step)
 		elif step.has("reform"):
-			var order: Dictionary = step.duplicate()
-			order.p = u.pos
-			order.erase("rush")
-			allowed.append(order)
+			if step.has("rush"):
+				allowed.append(step)
+			else:
+				var order: Dictionary = step.duplicate()
+				order.p = u.pos
+				order.erase("rush")
+				allowed.append(order)
 	return allowed
 
 static func square_layout(u: Dictionary, ppm: float, n: int) -> Dictionary:

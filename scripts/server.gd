@@ -767,7 +767,7 @@ func _clean_orders(o: Dictionary) -> Dictionary:
 				steps[-1]["shape_order"] = s.shape_order
 			elif s.get("density_order") is int:
 				steps[-1]["density_order"] = clampi(s.density_order,0,10)
-			elif s.get("reform") is int and steps[-1].face!=null:
+			elif s.get("reform") is int and (steps[-1].face!=null or s.get("rush")==true):
 				steps[-1]["reform"] = clampi(s.reform, 1, 120)
 				if s.get("rush")==true: steps[-1]["rush"] = true
 	var fire := {"mode": "none"}

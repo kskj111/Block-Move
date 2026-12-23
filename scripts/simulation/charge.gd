@@ -146,7 +146,7 @@ static func preview_blocks(wd: Types.World, m: Types.Mover, units: Dictionary, t
 		var other: Dictionary = units[id]
 		var friendly := Defs.allied(wd.allies,m.team,other.team)
 		if friendly and (other.get("yield_allies",false) or (target>=0 and Defs.is_routing(other))): continue
-		if not _avoid(m.u, friendly):
+		if not m.rushing() and not _avoid(m.u, friendly):
 			continue
 		var size := Geometry.span(other) * wd.ppm
 		blocks.append([other["pos"], other["rot"], size.x, size.y, Geometry.is_wedge(other)])
@@ -154,12 +154,12 @@ static func preview_blocks(wd: Types.World, m: Types.Mover, units: Dictionary, t
 
 
 static func avoids_units(m: Types.Mover) -> bool:
-	return _avoid(m.u, true) or _avoid(m.u, false)
+	return m.rushing() or _avoid(m.u, true) or _avoid(m.u, false)
 
 
-static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover) -> Array:
+static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover, finishing_rush := false) -> Array:
 	var blocks := []
-	if not avoids_units(m):
+	if not finishing_rush and not avoids_units(m):
 		return blocks
 	var body: Array = ctx.wd.weld_by_unit.get(m.id, [])
 	for other: Types.Mover in ctx.movers:
@@ -167,7 +167,8 @@ static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover) -> Array:
 			continue
 		var friendly := Types.friends(ctx.wd, m, other)
 		if friendly and (other.u.get("yield_allies",false) or (m.charge>=0 and Defs.is_routing(other.u))): continue
-		if not _avoid(m.u, friendly) or (not friendly and not _visible(ctx, m, other)):
+		if not finishing_rush and not m.rushing() and not _avoid(m.u, friendly): continue
+		if not friendly and not _visible(ctx, m, other):
 			continue
 		blocks.append([other.pos, other.rot, other.w, other.d, Geometry.is_wedge(other.u)])
 	return blocks

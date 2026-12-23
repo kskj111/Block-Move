@@ -45,6 +45,7 @@ class Mover:
 	var pre_moved_fwd := 0.0
 	var pre_stam := 0.0
 	var height := 0.0
+	var runner := false # Individual planning footprint, independent of unit facing.
 	var rout := false
 	var rout_dir := Vector2.ZERO
 	var stopped_by: Mover = null
@@ -62,6 +63,9 @@ class Mover:
 	var last_t := 0.0
 	var last_pos := Vector2.ZERO
 	var last_rot := 0.0
+
+	func rushing() -> bool:
+		return si<steps.size() and steps[si].get("rush",false)
 
 	func allowance(back := false) -> float:
 		return float(u.back if back else u.move)*pace

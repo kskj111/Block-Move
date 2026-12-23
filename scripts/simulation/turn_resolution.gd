@@ -171,7 +171,7 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> D
 		var active := false
 		for m: Mover in ctx.movers:
 			m.acted = false
-			var refresh := m.waiting_route or (ctx.tick % 6 == 0 and not m.done)
+			var refresh := m.waiting_route or (not m.done and (ctx.tick % 6 == 0 or (m.rushing() and m.planned_step!=m.si)))
 			if m.charge>=0 and m.u.role=="commander" and not m.joined:
 				refresh = true
 			if refresh and not m.rout and not m.halted and (m.charge >= 0 or Charge.avoids_units(m)):

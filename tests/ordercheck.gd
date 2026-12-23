@@ -24,6 +24,13 @@ func start():
 	var u: Dictionary = st.units[3]
 	for id in st.units: Game.set_orders(id,{"steps":[]})
 	b.select(3)
+	for depth in [0,3]:
+		var sample := u.duplicate()
+		sample.rank_depth = depth
+		var radius: float = Formation.layout(sample,20).r
+		for form in ["wedge","square","wedge","line","square","line"]:
+			Formation.change_formation(sample,form)
+			check(is_equal_approx(Formation.layout(sample,20).r,radius),"soldier size in "+form+" depth "+str(depth))
 	for spec in [[12.0,10],[10.01,10],[10.0,9],[8.0,8],[6.01,8],[6.0,7],[3.01,7],[3.0,6],[0.01,6],[0.0,5]]:
 		var sample := {"org_max":12.0,"org":spec[0],"density":10,"cohesion":10}
 		check(Formation.density(sample)==spec[1] and Formation.cohesion(sample)==spec[1],"cap "+str(spec))
