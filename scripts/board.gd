@@ -42,6 +42,8 @@ var _rect_b := Vector2.ZERO
 var _grab := Vector2.ZERO
 var _drag_preview_key: Array = []
 var _redraw_key: Array = []
+var _background_key: Array = []
+var _background: Node2D
 var _edit_poses := {}
 var _panning := false
 var _pan_last := Vector2.ZERO
@@ -73,6 +75,12 @@ var _focus_tween: Tween
 
 
 func _ready() -> void:
+	# Canvas draw commands persist until queue_redraw. Keep the expensive
+	# map/terrain commands separate from the moving soldier overlay.
+	_background = Node2D.new()
+	_background.show_behind_parent = true
+	add_child(_background)
+	_background.draw.connect(_draw_background)
 	_alter_menu = PopupMenu.new()
 	add_child(_alter_menu)
 	_alter_menu.id_pressed.connect(_order_action)
@@ -601,6 +609,12 @@ func _process(delta: float) -> void:
 	var redraw_key := [Game.rev, cam.position, cam.zoom, get_viewport_rect().size,
 		sel_unit, sel_ids.duplicate(), sel_zone, sel_zones.duplicate(), mode, zone_tool,
 		zone_type, fire_pick, _drag, playing, Game.map_texture, visible]
+	var background_key := [Game.rev, cam.position, cam.zoom, get_viewport_rect().size,
+		sel_zone, sel_zones.duplicate(), mode, zone_tool, zone_type, Game.map_texture,
+		_drag, _rect_a, _rect_b, _zone_pts, visible]
+	if background_key != _background_key or _drag in ["zone_rect", "zone_box", "zone_free"]:
+		_background_key = background_key
+		_background.queue_redraw()
 	if redraw_key != _redraw_key or _drag != "" or playing or Game.state["phase"] == "melee":
 		_redraw_key = redraw_key
 		queue_redraw()
@@ -1452,28 +1466,32 @@ func _set_fire(fire: Dictionary) -> void:
 
 # ---------------------------------------------------------------- drawing
 
-func _draw() -> void:
+func _draw_background() -> void:
 	var st: Dictionary = Game.state
 	var mp: Dictionary = st["map"]
 	var z := _zoom()
 	var mrect := Rect2(0.0, 0.0, float(mp["w"]), float(mp["h"]))
 	if Game.map_texture != null:
-		draw_texture_rect(Game.map_texture, mrect, false)
+		_background.draw_texture_rect(Game.map_texture, mrect, false)
 	else:
-		draw_rect(mrect, Color(0.33, 0.4, 0.27))
+		_background.draw_rect(mrect, Color(0.33, 0.4, 0.27))
 		var gstep := _ppm() * 10.0
 		if gstep * z > 12.0:
 			var x := gstep
 			while x < mrect.size.x:
-				draw_line(Vector2(x, 0), Vector2(x, mrect.size.y), Color(0, 0, 0, 0.12), 1.0 / z)
+				_background.draw_line(Vector2(x, 0), Vector2(x, mrect.size.y), Color(0, 0, 0, 0.12), 1.0 / z)
 				x += gstep
 			var y := gstep
 			while y < mrect.size.y:
-				draw_line(Vector2(0, y), Vector2(mrect.size.x, y), Color(0, 0, 0, 0.12), 1.0 / z)
+				_background.draw_line(Vector2(0, y), Vector2(mrect.size.x, y), Color(0, 0, 0, 0.12), 1.0 / z)
 				y += gstep
-	draw_rect(mrect, Color(0, 0, 0), false, 2.0 / z)
+	_background.draw_rect(mrect, Color(0, 0, 0), false, 2.0 / z)
 
 	_draw_zones()
+
+
+func _draw() -> void:
+	var st: Dictionary = Game.state
 	if st["phase"] in ["plot", "paused"]:
 		_draw_all_orders()
 	_draw_units()
@@ -1499,19 +1517,21 @@ func _draw_groups() -> void:
 			_outline(Sim.form_poly(ps[0], ps[1], w + 5.0 / z, d + 5.0 / z, u), col, 1.5 / z)
 
 
-func _text(p: Vector2, s: String, size: int, col: Color) -> void:
-	draw_set_transform(p, 0.0, Vector2.ONE / _zoom())
+func _text(p: Vector2, s: String, size: int, col: Color, canvas: CanvasItem = null) -> void:
+	if canvas == null: canvas = self
+	canvas.draw_set_transform(p, 0.0, Vector2.ONE / _zoom())
 	var w := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	var o := Vector2(-w * 0.5, size * 0.35)
-	draw_string_outline(_font, o, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 5, Color(0, 0, 0, 0.85))
-	draw_string(_font, o, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	canvas.draw_string_outline(_font, o, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 5, Color(0, 0, 0, 0.85))
+	canvas.draw_string(_font, o, s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+	canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _outline(poly: PackedVector2Array, col: Color, width: float) -> void:
+func _outline(poly: PackedVector2Array, col: Color, width: float, canvas: CanvasItem = null) -> void:
+	if canvas == null: canvas = self
 	var pts := poly.duplicate()
 	pts.append(poly[0])
-	draw_polyline(pts, col, width, true)
+	canvas.draw_polyline(pts, col, width, true)
 
 
 static func _fmt(v: float) -> String:
@@ -1549,7 +1569,7 @@ func _hatch(id: int, poly: PackedVector2Array, bb: Rect2, col: Color, spacing: f
 		_hatches[id] = saved
 	var line_col := Color(col.r, col.g, col.b, 0.5)
 	for seg: PackedVector2Array in saved[2]:
-		draw_polyline(seg, line_col, width)
+		_background.draw_polyline(seg, line_col, width)
 
 
 func _zone_centre(z: Dictionary) -> Vector2:
@@ -1582,7 +1602,7 @@ func _draw_zones() -> void:
 		var fill := col
 		fill.a = 0.5 if zn["type"] == "impassable" else 0.22
 		if _can_fill(zn):
-			draw_colored_polygon(poly, fill)
+			_background.draw_colored_polygon(poly, fill)
 		if zn["type"] == "slope":
 			_hatch(zn["id"], poly, bb, col, 14.0 / z, 1.0 / z)
 		var selected: bool = (zn["id"] in sel_zones) and mode == "terrain"
@@ -1590,32 +1610,32 @@ func _draw_zones() -> void:
 		var line := col.lightened(0.2)
 		line.a = 0.9
 		if primary:
-			_outline(poly, Color.WHITE, 3.5 / z)
+			_outline(poly, Color.WHITE, 3.5 / z, _background)
 		elif selected:
-			_outline(poly, Color(1.0, 0.9, 0.25), 2.5 / z)
+			_outline(poly, Color(1.0, 0.9, 0.25), 2.5 / z, _background)
 		else:
-			_outline(poly, line, 2.0 / z)
+			_outline(poly, line, 2.0 / z, _background)
 		# The name only once the shape is big enough on screen to be read: a
 		# busy map's worth of tiny labels costs more than it tells.
 		if span >= 60.0:
-			_text(_zone_centre(zn), Defs.zone_label(zn), 13, Color(1, 1, 1, 0.9))
+			_text(_zone_centre(zn), Defs.zone_label(zn), 13, Color(1, 1, 1, 0.9), _background)
 
 	if _drag == "zone_rect":
 		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
 		var col: Color = Defs.ZONE_COLORS[zone_type]
 		if zone_tool == "erase_rect":
-			draw_rect(r, Color(1.0, 0.3, 0.3, 0.2))
-			draw_rect(r, Color(1.0, 0.5, 0.5), false, 2.0 / z)
+			_background.draw_rect(r, Color(1.0, 0.3, 0.3, 0.2))
+			_background.draw_rect(r, Color(1.0, 0.5, 0.5), false, 2.0 / z)
 		else:
-			draw_rect(r, Color(col.r, col.g, col.b, 0.25))
-			draw_rect(r, Color.WHITE, false, 2.0 / z)
+			_background.draw_rect(r, Color(col.r, col.g, col.b, 0.25))
+			_background.draw_rect(r, Color.WHITE, false, 2.0 / z)
 	elif _drag == "zone_box":
 		var r := Rect2(_rect_a, _rect_b - _rect_a).abs()
-		draw_rect(r, Color(0.8, 0.9, 1.0, 0.12))
-		draw_rect(r, Color(0.85, 0.95, 1.0, 0.9), false, 1.5 / z)
+		_background.draw_rect(r, Color(0.8, 0.9, 1.0, 0.12))
+		_background.draw_rect(r, Color(0.85, 0.95, 1.0, 0.9), false, 1.5 / z)
 	elif _drag == "zone_free" and _zone_pts.size() >= 2:
-		draw_polyline(_zone_pts, Color.WHITE if zone_tool != "erase_free" else Color(1.0, 0.5, 0.5), 2.0 / z, true)
-		draw_dashed_line(_zone_pts[_zone_pts.size() - 1], _zone_pts[0], Color(1, 1, 1, 0.6), 1.5 / z, 8.0 / z)
+		_background.draw_polyline(_zone_pts, Color.WHITE if zone_tool != "erase_free" else Color(1.0, 0.5, 0.5), 2.0 / z, true)
+		_background.draw_dashed_line(_zone_pts[_zone_pts.size() - 1], _zone_pts[0], Color(1, 1, 1, 0.6), 1.5 / z, 8.0 / z)
 
 
 # Every block whose orders are drawn on the map: blocks with plotted steps,
@@ -1923,8 +1943,8 @@ func rank_frame() -> Dictionary:
 	if history.is_empty(): return {}
 	return history[mini(int(_tl_t*30),history.size()-1) if playing else -1]
 
-func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float, d: float):
-	var data: Dictionary = rank_frame().get(uid,{})
+func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float, d: float, frame: Dictionary, view: Rect2, zoom: float):
+	var data: Dictionary = frame.get(uid,{})
 	var points := PackedVector2Array()
 	var angles := PackedFloat32Array()
 	var r: float
@@ -1942,19 +1962,28 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 		r = data.r
 		if data.get("loose",false):
 			_text(pos+Vector2(0,-24/_zoom()),"Broken ranks",14,Color("ffcd73"))
-	var hull := Sim.form_poly(pos,rot,w,d,u)
 	if not playing:
+		var hull := Sim.form_poly(pos,rot,w,d,u)
 		draw_colored_polygon(hull,Color(tint,0.13))
 		_outline(hull,Color(tint,0.85),1.5/_zoom())
+	# Use actual soldier positions, not the nominal hull (broken ranks can spread).
+	# Pad beyond the circle and facing stroke so edge antialiasing stays visible.
+	var visible_points := view.grow(r + maxf(2.0/zoom, r*0.24))
+	var has_data := not data.is_empty()
+	var line_width := maxf(1/zoom,r*0.24)
+	var normal_ring := Color("151d24")
+	var front_ring := Color("ffdb63")
+	var support_ring := Color("73eeff")
 	for i in points.size():
 		var at := points[i]
-		var fighting: bool = not data.is_empty() and data.sides[i]>=0
-		var ring := Color("151d24")
-		if fighting: ring = Color("ffdb63") if data.depths[i]==1 else Color("73eeff")
+		if not visible_points.has_point(at): continue
+		var fighting: bool = has_data and data.sides[i]>=0
+		var ring := normal_ring
+		if fighting: ring = front_ring if data.depths[i]==1 else support_ring
 		draw_circle(at,r,ring,true,-1,true)
 		draw_circle(at,r*(0.67 if fighting else 0.82),tint,true,-1,true)
 		var facing := rot+(angles[i] if i<angles.size() else 0.0)
-		draw_line(at,at+Sim.fwd(facing)*r*0.8,Color.WHITE,maxf(1/_zoom(),r*0.24),true)
+		draw_line(at,at+Sim.fwd(facing)*r*0.8,Color.WHITE,line_width,true)
 	if not data.is_empty():
 		var mouse := s2w(_mouse)
 		for i in points.size():
@@ -1967,6 +1996,9 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 func _draw_units() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
+	var frame := rank_frame()
+	var view := Rect2(s2w(Vector2.ZERO),get_viewport_rect().size/z)
+	var rank_playback := playing and not frame.is_empty()
 	var ids: Array = _units().keys()
 	ids.sort()
 	for uid: int in ids:
@@ -1977,7 +2009,7 @@ func _draw_units() -> void:
 		var fp := Sim.span(u)
 		var w := fp.x * ppm
 		var d := fp.y * ppm
-		_draw_soldiers(uid,u,pos,rot,w,d)
+		_draw_soldiers(uid,u,pos,rot,w,d,frame,view,z)
 		if u.role=="commander" or u.has("commander"):
 			var outer := maxf(6.0/z,0.25*ppm)
 			var badge := PackedVector2Array()
@@ -1985,7 +2017,7 @@ func _draw_units() -> void:
 				badge.append(pos+Vector2.UP.rotated(i*PI/5)*outer*(1.0 if i%2==0 else 0.48))
 			draw_circle(pos,outer,Color("322311"),true,-1,true)
 			draw_colored_polygon(badge,Color("ffda69"))
-		if playing and not rank_frame().is_empty():
+		if rank_playback:
 			continue
 		if u.get("shielded", false):
 			var hull := Sim.form_poly(pos, rot, w, d, u)

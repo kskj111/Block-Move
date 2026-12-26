@@ -38,12 +38,20 @@ static func attach(timeline: Dictionary, history: Array, allowed: Dictionary) ->
 		if (i-start)%stride!=0: continue
 		var frame := visible(history[i],allowed)
 		frames.append(frame)
-		used += var_to_bytes(frame).size()
+		var est := 64
+		for uid in frame:
+			var row: Dictionary = frame[uid]
+			est += 128 + (row.p as PackedVector2Array).size() * 16
+		used += est
 		while used>room:
 			if frames.size()<2: return
 			stride *= 2
 			frames = frames.slice(0,frames.size(),2)
-			used = var_to_bytes(frames).size()
+			used = 0
+			for f_row: Dictionary in frames:
+				used += 64
+				for uid in f_row:
+					used += 128 + (f_row[uid].p as PackedVector2Array).size() * 16
 	timeline["rank_frames"] = frames
 	timeline["rank_stride"] = stride
 
