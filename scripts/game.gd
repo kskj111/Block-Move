@@ -93,6 +93,9 @@ func _report_network() -> void:
 
 
 func _exit_tree() -> void:
+	if _terrain_task!=-1:
+		WorkerThreadPool.wait_for_task_completion(_terrain_task)
+		_terrain_task = -1
 	_stop_joining()
 
 
@@ -537,32 +540,16 @@ func gm_set_unit_field(uid: int, key: String, value: Variant) -> void:
 	if _solo:
 		Server.set_unit_field(1, uid, key, value)
 		return
-	# Detach optimistic edits from the authoritative revision cache.
-	state["units"] = state["units"].duplicate(false)
-	state["units"][uid] = state["units"][uid].duplicate(true)
-	# Apply at once so the form does not flicker; the server's copy follows.
-	var u: Dictionary = state["units"][uid]
-	if u.has(key) and key != "id":
-		Defs.apply_unit_field(u, key, value)
-		touch()
+	# The authoritative reply includes clamping, square layout and casualty side effects.
 	_queue_field(["unit", uid, key, value])
 
 
 func gm_set_zone_field(zid: int, key: String, value: Variant) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.set_zone_field(1, zid, key, value)
 		return
-	state["zones"] = state["zones"].duplicate(false)
-	var z := find_zone(zid)
-	if not z.is_empty():
-		var index: int = state["zones"].find(z)
-		z = z.duplicate(false)
-		state["zones"][index] = z
-	if not z.is_empty() and z.has(key) and key != "id" and key != "poly":
-		z[key] = value
-		touch()
 	_queue_field(["zone", zid, key, value])
 
 
@@ -662,7 +649,7 @@ func delete_unit(uid: int) -> void:
 
 
 func add_zone(type: String, poly: PackedVector2Array) -> int:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return -1
 	if _solo:
 		return Server.add_zone(1, type, poly)
@@ -671,7 +658,7 @@ func add_zone(type: String, poly: PackedVector2Array) -> int:
 
 
 func delete_zone(zid: int) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.delete_zone(1, zid)
@@ -680,7 +667,7 @@ func delete_zone(zid: int) -> void:
 
 
 func delete_zones(ids: Array) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.delete_zones(1, ids)
@@ -690,7 +677,7 @@ func delete_zones(ids: Array) -> void:
 
 # Combines several selected areas into the main one (the first in the list).
 func merge_zones(ids: Array) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.merge_zones(1, ids)
@@ -699,7 +686,7 @@ func merge_zones(ids: Array) -> void:
 
 
 func erase_zones(shape: PackedVector2Array) -> void:
-	if role != "gm":
+	if role != "gm" or state.phase != "plot":
 		return
 	if _solo:
 		Server.erase_zones(1, shape)
@@ -1035,6 +1022,7 @@ static func _shrink_map(bytes: PackedByteArray, ext: String, img := Image.new())
 
 # Reads a colour-coded marker image and adds the terrain zones it describes.
 func load_terrain_markers(path: String) -> String:
+	if state.phase!="plot": return "Import terrain during plotting."
 	if role != "gm":
 		return "Only the Game Master can add terrain. You are joined as %s." % Defs.role_name(role)
 	var bytes := FileAccess.get_file_as_bytes(path)
@@ -1060,7 +1048,19 @@ func load_terrain_markers(path: String) -> String:
 
 
 # Reads a standard Block Move map and works the terrain out of the art.
-func load_terrain_from_map(path: String) -> String:
+class TerrainJob:
+	var result := {}
+	func run(img: Image, size: Vector2, buildings_only: bool, vegetation_only: bool):
+		if vegetation_only:
+			result = TerrainImportMap.vegetation(img,size)
+			return
+		result = TerrainImportMap.Buildings.build(img,size) if buildings_only else TerrainImportMap.build(img,size)
+
+var _terrain_task := -1
+
+func load_terrain_from_map(path: String, buildings_only := false, vegetation_only := false) -> String:
+	if state.phase!="plot": return "Import terrain during plotting."
+	if _terrain_task!=-1: return "An import is already running."
 	if role != "gm":
 		return "Only the Game Master can add terrain. You are joined as %s." % Defs.role_name(role)
 	var bytes := FileAccess.get_file_as_bytes(path)
@@ -1071,17 +1071,40 @@ func load_terrain_from_map(path: String) -> String:
 	if not Defs.decode_image_bytes(img, bytes, ext):
 		return "That file is not a PNG, JPG, WebP or BMP image."
 	var mp: Dictionary = state["map"]
-	var res := TerrainImportMap.build(img, Vector2(float(mp["w"]), float(mp["h"])))
+	var size := Vector2(mp.w,mp.h)
+	var original_map := map_texture
+	var original_ticket := _ticket
+	var job := TerrainJob.new()
+	_terrain_task = WorkerThreadPool.add_task(job.run.bind(img,size,buildings_only,vegetation_only))
+	var task := _terrain_task
+	while not WorkerThreadPool.is_task_completed(task):
+		await get_tree().process_frame
+		if _terrain_task!=task: return "Import stopped."
+	WorkerThreadPool.wait_for_task_completion(task)
+	_terrain_task = -1
+	if role!="gm" or _ticket!=original_ticket or map_texture!=original_map or state.phase!="plot" or size!=Vector2(state.map.w,state.map.h):
+		return "Board or phase changed during import. No areas added."
+	var res := job.result
+	if res.is_empty(): return "Could not analyse the map."
 	if res.has("error"):
 		return res["error"]
-	var counts: Dictionary = res["counts"]
+	var counts: Dictionary = {}
+	var fresh := []
+	var existing := {}
+	for zone in state.zones:
+		if zone.type in ["building","woods","brush"]: existing[zone.poly] = true
+	for zone in res.zones:
+		if zone.type in ["building","woods","brush"] and existing.has(zone.poly): continue
+		counts[zone.type] = counts.get(zone.type,0)+1
+		fresh.append(zone)
+	if fresh.is_empty():
+		if vegetation_only: return "No new woods or brush found."
+		return "No new buildings found." if buildings_only else "No new terrain found."
 	var parts: Array = []
 	for t: String in counts:
 		parts.append("%d %s" % [int(counts[t]), Defs.ZONE_NAMES[t]])
-	var added: int = res["zones"].size()
-	_send_zones(res["zones"], counts)
-	if added == 0:
-		return "No terrain could be read out of that map."
+	var added := fresh.size()
+	_send_zones(fresh,counts)
 	return "Read %d areas out of the map: %s" % [added, ", ".join(parts)]
 
 

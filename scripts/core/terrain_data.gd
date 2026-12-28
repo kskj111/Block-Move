@@ -1,7 +1,9 @@
 extends RefCounted
 
-const ZONE_TYPES: Array[String] = ["rough", "impassable", "height", "slope", "horrible"]
+const ZONE_TYPES: Array[String] = ["rough", "impassable", "height", "slope", "horrible", "building", "woods", "brush"]
 const ZONE_NAMES := {
+	"woods": "Woods", "brush": "Brush",
+	"building": "Building",
 	"rough": "Rough terrain",
 	"impassable": "Impassable terrain",
 	"height": "Height",
@@ -9,6 +11,8 @@ const ZONE_NAMES := {
 	"horrible": "Horrible engagement terrain",
 }
 const ZONE_COLORS := {
+	"woods": Color("36874a"), "brush": Color("bdca52"),
+	"building": Color("eb8362"),
 	"rough": Color(0.95, 0.65, 0.1),
 	"impassable": Color(0.05, 0.05, 0.05),
 	"height": Color(1.0, 1.0, 1.0),
@@ -22,7 +26,7 @@ static func new_zone(id: int, type: String, poly: PackedVector2Array) -> Diction
 		"type": type,
 		"name": "",
 		"poly": poly,
-		"height": 1,
+		"height": 1, "frontage": 2,
 		"dmg_heavy": 0.0, "dmg_light": 0.0, "dmg_cav": 0.0,
 		"stam_heavy": 0.0, "stam_light": 0.0,
 		"pen_heavy": 0.0, "pen_light": 0.0, "pen_cav": 0.0,
@@ -34,15 +38,17 @@ static func new_zone(id: int, type: String, poly: PackedVector2Array) -> Diction
 	# Sensible numbers for the kind of area it is. They are only starting
 	# points: every one of them is editable on the Terrain tab.
 	match type:
-		"rough":
+		"rough", "woods", "brush":
 			# Difficult ground: it hides what is inside until that shoots, it
 			# slows blocks down, and defending from it gives a point of damage
 			# back against enemies still on open ground.
-			z["blocks_los"] = ["hiding"]
+			if type!="brush": z["blocks_los"] = ["hiding"]
 			z["pen_light"] = 30.0
 			z["pen_heavy"] = 50.0
 			z["pen_cav"] = 50.0
 			z["adv_defend"] = 1.0
+		"building":
+			z.blocks_los = ["always"]
 		"impassable":
 			# A wall to sight from both sides.
 			z["blocks_los"] = ["always"]
@@ -70,6 +76,7 @@ static func new_zone(id: int, type: String, poly: PackedVector2Array) -> Diction
 # single answer, or a plain tick box, so those are read too. The outside-only
 # and well-inside rules have since been folded into the outside one.
 static func los_modes(z: Dictionary) -> Array:
+	if z.get("type")=="brush": return []
 	var v: Variant = z.get("blocks_los", [])
 	if v is bool:
 		return ["always"] if v else []
@@ -88,7 +95,9 @@ static func zone_label(z: Dictionary) -> String:
 	var n: String = z["name"]
 	if n == "":
 		n = ZONE_NAMES[z["type"]]
-	if z["type"] == "height":
+	if z.type == "building":
+		n += " (height %d, frontage %d)" % [z.height, z.get("frontage", 2)]
+	elif z["type"] == "height":
 		n += " (level %d)" % int(z["height"])
 	elif z["type"] == "slope":
 		n += " (up to level %d)" % int(z["height"])
@@ -97,7 +106,7 @@ static func zone_label(z: Dictionary) -> String:
 
 # A slope sits half a level below the height it leads up to.
 static func zone_elevation(z: Dictionary) -> float:
-	if z["type"] == "height":
+	if z.type in ["height", "building"]:
 		return float(z["height"])
 	if z["type"] == "slope":
 		return float(z["height"]) - 0.5

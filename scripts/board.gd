@@ -15,6 +15,7 @@ const PANEL_W := 350.0
 const BAND_COLORS: Array[Color] = [Color(1.0, 0.35, 0.3), Color(1.0, 0.7, 0.2), Color(1.0, 0.95, 0.4)]
 
 var cam: Camera2D
+var show_terrain := true
 var mode := "orders"
 var sel_unit := -1
 var sel_ids: Array = []
@@ -67,7 +68,13 @@ const ATTACH := 2
 const DETACH := 3
 var _charge_paths := {}
 var _charge_lanes := {}
+const Buildings = preload("simulation/buildings.gd")
+var _building_menu := PopupMenu.new()
+var _building_ids := []
+var _building_unit := -1
+var _defender := -1
 var _alter_menu: PopupMenu
+var _attach_uid := -1
 var _alter_uid := -1
 var _alter_pause := -1
 var _cam_before: Variant = null
@@ -81,6 +88,9 @@ func _ready() -> void:
 	_background.show_behind_parent = true
 	add_child(_background)
 	_background.draw.connect(_draw_background)
+	add_child(_building_menu)
+	for i in Buildings.OPTIONS.size(): _building_menu.add_item(Buildings.OPTIONS[i],i)
+	_building_menu.id_pressed.connect(_enter_buildings)
 	_alter_menu = PopupMenu.new()
 	add_child(_alter_menu)
 	_alter_menu.id_pressed.connect(_order_action)
@@ -204,6 +214,7 @@ func fit_view() -> void:
 
 
 func select(uid: int) -> void:
+	if uid!=_building_unit: _building_ids.clear()
 	if uid < 0:
 		if sel_ids.is_empty() and sel_unit == -1:
 			return
@@ -400,7 +411,9 @@ func unit_at(wp: Vector2) -> int:
 	var ppm := _ppm()
 	var badge := -1
 	var closest := maxf(6.0/_zoom(),0.25*ppm)
+	var frame := rank_frame()
 	for id: int in _units():
+		if playing and _tl.has("visible_enemies") and not frame.has(id): continue
 		if _units()[id].role!="commander": continue
 		var distance := wp.distance_to(_pose(id)[0])
 		if distance<=closest:
@@ -408,11 +421,15 @@ func unit_at(wp: Vector2) -> int:
 			closest = distance
 	# After interpenetration the block hulls can coincide. A figure still
 	# selects its own formation, including one outside its nominal outline.
-	var frame := rank_frame()
 	for id: int in _units():
+		if playing and _tl.has("visible_enemies") and not frame.has(id): continue
 		if frame.has(id):
 			for point in frame[id].p:
 				if wp.distance_to(point)<=frame[id].r: return id
+		elif _units()[id].has("garrison"):
+			var gar: Dictionary = _units()[id].garrison
+			for i in mini(_units()[id].soldiers,gar.cells.size()):
+				if wp.distance_to(gar.cells[i].p)<=gar.pitch*0.5: return id
 		elif _rank_positions().has(id):
 			var u: Dictionary = _units()[id]
 			var saved: Dictionary = _rank_positions()[id]
@@ -425,6 +442,7 @@ func unit_at(wp: Vector2) -> int:
 	var ids: Array = _units().keys()
 	ids.sort()
 	for uid: int in ids:
+		if playing and _tl.has("visible_enemies") and not frame.has(uid): continue
 		var u: Dictionary = _units()[uid]
 		var ps := _pose(uid)
 		var fp := Sim.span(u)
@@ -493,6 +511,12 @@ func _on_state() -> void:
 		if not (sel_unit in kept):
 			sel_unit = kept.back() if not kept.is_empty() else -1
 		selection_changed.emit()
+	if not _hatches.is_empty() or not _fill_ok.is_empty():
+		var active := {}
+		for zone in st.zones: active[zone.id] = true
+		for cache in [_hatches,_fill_ok]:
+			for id in cache.keys():
+				if not active.has(id): cache.erase(id)
 	var kept_zones: Array = sel_zones.filter(func(i: int) -> bool: return not Game.find_zone(i).is_empty())
 	if kept_zones.size() != sel_zones.size() or (sel_zone >= 0 and not (sel_zone in kept_zones)):
 		sel_zones = kept_zones
@@ -611,7 +635,7 @@ func _process(delta: float) -> void:
 		zone_type, fire_pick, _drag, playing, Game.map_texture, visible]
 	var background_key := [Game.rev, cam.position, cam.zoom, get_viewport_rect().size,
 		sel_zone, sel_zones.duplicate(), mode, zone_tool, zone_type, Game.map_texture,
-		_drag, _rect_a, _rect_b, _zone_pts, visible]
+		_drag, _rect_a, _rect_b, _zone_pts, visible, show_terrain]
 	if background_key != _background_key or _drag in ["zone_rect", "zone_box", "zone_free"]:
 		_background_key = background_key
 		_background.queue_redraw()
@@ -706,6 +730,7 @@ func _left_press(sp: Vector2) -> void:
 				_rect_a = wp
 				_rect_b = wp
 				return
+			if Input.is_key_pressed(KEY_SHIFT) and _pick_building(sp,true): return
 			var hit := unit_at(wp)
 			if Input.is_key_pressed(KEY_SHIFT) and hit >= 0 and not Input.is_key_pressed(KEY_CTRL):
 				# Wait for release to distinguish toggling from a backward move.
@@ -811,13 +836,15 @@ func _order_menu(sp: Vector2) -> bool:
 	if Game.state.phase=="plot" and Game.can_control(target) and _units()[target].has("commander") and (is_selected(target) or group().is_empty()):
 		var pending: bool = Game.get_orders(target).get("detach",false)
 		_alter_menu.add_item("Cancel detach commander" if pending else "Detach commander",DETACH)
-	if group().size()==1 and Server.Commanders.eligible(Game.state,sel_unit,target):
+	var actors := group()
+	_attach_uid = actors[0] if actors.size()==1 else -1
+	if _attach_uid>=0 and Server.Commanders.eligible(Game.state,_attach_uid,target):
 		_alter_menu.add_item("Attach to %s" % _units()[target].name, ATTACH)
 	if paused and not Game.can_control(target) and (Game.is_gm() or Game.role == _units()[target]["team"]):
 		_alter_menu.add_item("Alter orders", ALTER)
 		var available: bool = (Game.is_gm() or Game.my_adjustments() > 0) and Game.state["budgets"].has(target) and (Game.is_gm() or not Game.state["editing"].has(target))
-		_alter_menu.set_item_disabled(0, not available)
-		_alter_menu.set_item_tooltip(0, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
+		_alter_menu.set_item_disabled(_alter_menu.item_count-1, not available)
+		_alter_menu.set_item_tooltip(_alter_menu.item_count-1, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
 	if not _chargers(target).is_empty():
 		_alter_menu.add_item("Charge enemy unit", CHARGE)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Charge this enemy. Units share available frontage and approach open flanks.")
@@ -835,8 +862,8 @@ func _order_action(action: int) -> void:
 	if action==DETACH and Game.state.phase=="plot" and Game.can_control(_alter_uid) and _units()[_alter_uid].has("commander"):
 		Game.edit_orders({_alter_uid:{"detach":not Game.get_orders(_alter_uid).get("detach",false)}})
 		selection_changed.emit()
-	elif action==ATTACH and Game.can_control(sel_unit) and Server.Commanders.eligible(Game.state,sel_unit,_alter_uid):
-		Game.edit_orders({sel_unit:{"steps":[],"attach":_alter_uid}})
+	elif action==ATTACH and Game.can_control(_attach_uid) and Server.Commanders.eligible(Game.state,_attach_uid,_alter_uid):
+		Game.edit_orders({_attach_uid:{"steps":[],"attach":_alter_uid}})
 		selection_changed.emit()
 	elif action == ALTER and paused:
 		select(_alter_uid)
@@ -849,7 +876,66 @@ func _order_action(action: int) -> void:
 		selection_changed.emit()
 
 
+func _pick_building(sp: Vector2, toggle: bool) -> bool:
+	if mode!="orders" or fire_pick!="" or group().size()!=1: return false
+	var uid: int = group()[0]
+	if _units()[uid].role=="commander": return false
+	var wp := s2w(sp)
+	for z in Game.state.zones:
+		if z.type!="building" or not Geometry2D.is_point_in_polygon(wp,z.poly): continue
+		if uid!=_building_unit: _building_ids.clear()
+		_building_unit = uid
+		_defender = Buildings.defender(_units(),z.id)
+		_building_menu.clear()
+		if _defender>=0:
+			_building_ids.clear()
+			if uid not in _chargers(_defender): return false
+			_building_menu.add_item("Assault building",4)
+			toggle = false
+		else:
+			for i in Buildings.OPTIONS.size(): _building_menu.add_item(Buildings.OPTIONS[i],i)
+		if toggle:
+			if z.id in _building_ids: _building_ids.erase(z.id)
+			else: _building_ids.append(z.id)
+		else:
+			if z.id not in _building_ids: _building_ids.append(z.id)
+			_building_menu.position = Vector2i(sp if _building_menu.is_embedded() else get_viewport().get_screen_transform()*sp)
+			_building_menu.popup()
+		queue_redraw()
+		return true
+	return false
+
+func _enter_buildings(action: int):
+	var uid := _building_unit
+	if uid not in group() or _building_ids.is_empty(): return
+	var steps: Array = Game.get_orders(uid).steps.duplicate(true)
+	if not steps.is_empty() and steps[-1].has("buildings"): steps.pop_back()
+	var origin: Vector2 = _units()[uid].pos if steps.is_empty() else steps[-1].p
+	if action==4:
+		var zid: int = _building_ids[0]
+		if uid not in _chargers(_defender) or Buildings.defender(_units(),zid)!=_defender: return
+		var target := Buildings.assault_point(_units()[_defender],zid,origin)
+		steps.append({"p":target,"back":false,"face":null,"buildings":[zid],"assault":_defender})
+		_commit_group({uid:steps})
+		_building_ids.clear()
+		return
+	var goal := origin
+	var best := INF
+	for id in _building_ids:
+		var z := Game.find_zone(id)
+		if z.is_empty(): continue
+		var point := Buildings.anchor(z.poly)
+		if point.distance_to(origin)<best:
+			best = point.distance_to(origin)
+			goal = point
+	if best<INF:
+		steps.append({"p":goal,"back":false,"face":null,"buildings":_building_ids.duplicate(),"entry":action})
+		_commit_group({uid:steps})
+	_building_ids.clear()
+	queue_redraw()
+
 func _right_press(sp: Vector2, ctrl := false) -> void:
+	if not ctrl and _pick_building(sp,Input.is_key_pressed(KEY_SHIFT)): return
 	if group().is_empty() and Game.state.phase=="plot" and _order_menu(sp):
 		return
 	if group().is_empty() and Game.state["phase"] == "paused" and _order_menu(sp):
@@ -880,6 +966,10 @@ func _right_press(sp: Vector2, ctrl := false) -> void:
 func _key(code: int) -> void:
 	match code:
 		KEY_ESCAPE:
+			if not _building_ids.is_empty():
+				_building_ids.clear()
+				queue_redraw()
+				return
 			if fire_pick != "" or _drag != "":
 				fire_pick = ""
 				_cancel_drag()
@@ -1380,7 +1470,7 @@ func _trim_steps(uid: int, steps: Array) -> Array:
 			prev_rot = gh[gh.size() - 2][1]
 		var moved: bool = gh.size() > 0 and gh[gh.size() - 1][0].distance_to(prev_pos) > 1.0
 		var turned: bool = gh.size() > 0 and absf(angle_difference(gh[gh.size() - 1][1], prev_rot)) > 0.01
-		if not moved and not turned and last["face"] == null and not Server.Soldiers.is_change(last) and not res["route_pending"] and not res["detoured"]:
+		if not last.has("buildings") and not moved and not turned and last["face"] == null and not Server.Soldiers.is_change(last) and not res["route_pending"] and not res["detoured"]:
 			steps.pop_back()
 	return steps
 
@@ -1494,6 +1584,13 @@ func _draw() -> void:
 	var st: Dictionary = Game.state
 	if st["phase"] in ["plot", "paused"]:
 		_draw_all_orders()
+	if mode=="orders" and group().size()==1:
+		var uid: int = group()[0]
+		var marked := _building_ids.duplicate() if uid==_building_unit else []
+		for step in Game.get_orders(uid).steps: marked.append_array(step.get("buildings",[]))
+		for id in marked:
+			var roof := Game.find_zone(id)
+			if not roof.is_empty(): _outline(roof.poly,Color("ffd563"),3.0/_zoom())
 	_draw_units()
 	_draw_groups()
 	if st["phase"] in ["plot", "paused"]:
@@ -1586,6 +1683,7 @@ func _draw_zones() -> void:
 	var z := _zoom()
 	var view := Rect2(s2w(Vector2.ZERO), get_viewport_rect().size / z).grow(40.0 / z)
 	for zn: Dictionary in Game.state["zones"]:
+		if not show_terrain and not (mode=="terrain" and zn.id in sel_zones): continue
 		var poly: PackedVector2Array = zn["poly"]
 		if poly.size() < 3:
 			continue
@@ -1702,6 +1800,35 @@ func _draw_frontage(u: Dictionary, pos: Vector2, angle: float, files: int, route
 	_text(Vector2(x,pos.y+(offset if below else -offset)),label,14,col)
 
 
+func _draw_building_preview(u: Dictionary, steps: Array, route: Dictionary):
+	var order: Dictionary = steps[-1]
+	var at: Vector2 = order.p
+	var z := _zoom()
+	if order.has("assault"):
+		_text(at,"Assault building",14,Color("ff9778"))
+		return
+	if not route.complete or route.end_pos.distance_to(at)>0.01:
+		_text(at,"Out of reach",14,Color("ffce83"))
+		return
+	if not route.has("building_preview"):
+		var wd := _get_world()
+		var planned := Server.Soldiers.planned(u,steps,wd.ppm)
+		var shape := Server.Soldiers.layout(planned,wd.ppm)
+		var origin: Vector2 = u.pos if steps.size()==1 else steps[-2].p
+		var roofs := Buildings.reachable(wd,order,route.move_left*wd.ppm,{})
+		route.building_preview = Buildings.plan(roofs,order,origin,shape.pitch,shape.r,shape.spots.size(),wd.rect)
+	var plan: Dictionary = route.building_preview
+	if plan.is_empty():
+		_text(at,"No room",14,Color("ffce83"))
+		return
+	for slot in plan.cells:
+		var tint := Color("ffe087") if slot.limit>0 else Color("b6c6d8")
+		draw_circle(slot.p,plan.pitch*0.29,Color(tint,0.85))
+	var caption := "%d inside" % plan.inside
+	if plan.inside<plan.cells.size():
+		caption += " · %d %s" % [plan.cells.size()-plan.inside,"split off" if plan.split else "in cover"]
+	_text(at+Vector2.UP*18/z,caption,14,Color("fff1bd"))
+
 func _draw_ghost_tops() -> void:
 	var z := _zoom()
 	var ppm := _ppm()
@@ -1713,6 +1840,9 @@ func _draw_ghost_tops() -> void:
 			continue
 		var u: Dictionary = _units()[uid]
 		var route := _walk(uid,steps)
+		if steps[-1].has("buildings"):
+			_draw_building_preview(u,steps,route)
+			continue
 		var gh: Array = route.ghosts
 		if gh.is_empty():
 			continue
@@ -1962,7 +2092,7 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 		r = data.r
 		if data.get("loose",false):
 			_text(pos+Vector2(0,-24/_zoom()),"Broken ranks",14,Color("ffcd73"))
-	if not playing:
+	if not playing and not u.has("garrison"):
 		var hull := Sim.form_poly(pos,rot,w,d,u)
 		draw_colored_polygon(hull,Color(tint,0.13))
 		_outline(hull,Color(tint,0.85),1.5/_zoom())
@@ -1990,7 +2120,7 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 			if points[i].distance_to(mouse)<r:
 				var caption: String = ["Front","Left","Right","Rear","Free"][posmod(data.sides[i],5)]
 				if data.depths[i]>0: caption += "  ·  Fighting rank %d" % data.depths[i]
-				_text(mouse+Vector2(0,-22/_zoom()),"%s  ·  %d  ·  %s" % [u.name,i+1,caption],14,Color("ffdf88"))
+				_text(mouse+Vector2(0,-22/_zoom()),"%s  ·  %d  ·  %s" % [u.get("name","Enemy"),i+1,caption],14,Color("ffdf88"))
 				break
 
 func _draw_units() -> void:
@@ -1999,10 +2129,16 @@ func _draw_units() -> void:
 	var frame := rank_frame()
 	var view := Rect2(s2w(Vector2.ZERO),get_viewport_rect().size/z)
 	var rank_playback := playing and not frame.is_empty()
-	var ids: Array = _units().keys()
+	var roster := _units()
+	if playing and _tl.has("visible_enemies"):
+		roster = roster.duplicate(false)
+		roster.merge(_tl.visible_enemies)
+		for id in roster.keys():
+			if not frame.has(id): roster.erase(id)
+	var ids: Array = roster.keys()
 	ids.sort()
 	for uid: int in ids:
-		var u: Dictionary = _units()[uid]
+		var u: Dictionary = roster[uid]
 		var ps := _pose(uid)
 		var pos: Vector2 = ps[0]
 		var rot: float = ps[1]
@@ -2030,7 +2166,15 @@ func _draw_units() -> void:
 		var dot := move_dot(uid)
 		if dot != "":
 			_draw_move_dot(u, pos, rot, w, d, z, dot)
-		if is_selected(uid):
+		if is_selected(uid) and u.has("garrison"):
+			var seen := {}
+			for i in mini(u.soldiers,u.garrison.cells.size()):
+				var slot: Dictionary = u.garrison.cells[i]
+				if slot.zone<0 or seen.has(slot.zone): continue
+				seen[slot.zone] = true
+				var roof := Game.find_zone(slot.zone)
+				if not roof.is_empty(): _outline(roof.poly,Color("ffd563"),2.5/z)
+		elif is_selected(uid):
 			var primary := uid == sel_unit or sel_ids.size() == 1
 			var sel_hull := Sim.form_poly(pos, rot, w + 6.0 / z, d + 6.0 / z, u)
 			_outline(sel_hull, Color(1.0, 0.9, 0.2) if primary else Color(1.0, 0.9, 0.2, 0.7), (2.5 if primary else 1.8) / z)
@@ -2133,7 +2277,8 @@ func _draw_overlays() -> void:
 			var age := _tl_t - float(shot[0])
 			if age < 0.0 or age > 0.45:
 				continue
-			if not _units().has(shot[1]) or not _units().has(shot[2]):
+			var shown := rank_frame() if _tl.has("visible_enemies") else _units()
+			if not shown.has(shot[1]) or not shown.has(shot[2]):
 				continue
 			var from: Vector2 = _tl_pose(shot[1])[0]
 			var to: Vector2 = _tl_pose(shot[2])[0]

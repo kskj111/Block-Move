@@ -71,6 +71,8 @@ var density_pick: OptionButton
 var density_row: HBoxContainer
 var order_limits: Label
 var yield_allies: CheckBox
+var seek_flanks: CheckBox
+var max_frontage: CheckBox
 var cb_auto_resolve: CheckBox
 
 const UnitPicker = preload("res://scripts/ui/unit_picker.gd")
@@ -83,6 +85,7 @@ var demo_button: Button
 var btn_dup: Button
 var btn_del: Button
 
+var terrain_controls: Array[BaseButton] = []
 var zone_form: Form
 var zone_scroll: ScrollContainer
 var btn_zone_del: Button
@@ -156,8 +159,10 @@ func _handle_args(args: Dictionary) -> void:
 	elif args.has("join"):
 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
 	if not OS.has_feature("editor"): return
-	for aid: String in ["showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
+	for aid: String in ["building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
 		if args.has(aid):
+			# Scripted solo checks inspect the replay immediately after resolve_turn().
+			Server.background_moves = false
 			var helper: RefCounted = load("res://tests/%s.gd" % aid).new()
 			set_meta(aid, helper)
 			helper.run(self, args)
@@ -171,6 +176,7 @@ func _on_session_started() -> void:
 
 
 func _on_session_ended(reason: String) -> void:
+	terrain_controls.clear()
 	if hud != null:
 		hud.queue_free()
 		hud = null
@@ -201,7 +207,7 @@ func _update_server_label() -> void:
 	if lbl_server == null:
 		return
 	if Game.is_solo():
-		lbl_server.text = "Soldiers Â· Solo"
+		lbl_server.text = "Soldiers · Solo"
 	elif Game.server_addr != "":
 		lbl_server.text = "Server: %s:%d" % [Game.server_addr, Game.port]
 	else:
@@ -392,6 +398,25 @@ func _build_hud() -> void:
 	board.set_mode("orders")
 
 
+func _player_option(vb: VBoxContainer, index: int, key: String, label: String, tip: String) -> CheckBox:
+	var box := CheckBox.new()
+	box.text = label
+	box.tooltip_text = tip
+	box.toggled.connect(func(on: bool):
+		var edits := {}
+		for id in board.group(): edits[id] = {key:on}
+		Game.edit_orders(edits))
+	vb.add_child(box)
+	vb.move_child(box,index)
+	return box
+
+
+func _refresh_option(box: CheckBox, key: String, selected: Array) -> void:
+	box.visible = not selected.is_empty()
+	box.set_pressed_no_signal(box.visible and selected.all(func(id):
+		return Game.get_orders(id).get(key,Game.state.units[id].get(key,false))))
+
+
 func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	# Like the Map tab, this one is taller than the panel and gets a scroll
 	# area of its own.
@@ -406,6 +431,11 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	sc.add_child(col)
 	vb = col
 	vb.add_child(_wrapped("Ctrl + right-drag to draw a front rank. Reverse to flip facing. Gold rings show direct contact. Cyan rings show support. Both count as fighting."))
+	var outlines := CheckBox.new()
+	outlines.text = "Show terrain outlines"
+	outlines.button_pressed = board.show_terrain
+	outlines.toggled.connect(func(on: bool): board.show_terrain = on)
+	vb.add_child(outlines)
 	var rush := CheckBox.new()
 	rush.name = "BreakRanks"
 	rush.text = "Break ranks and reform"
@@ -415,7 +445,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb.add_child(rush)
 	rank_table = GridContainer.new()
 	rank_table.columns = 6
-	rank_table.tooltip_text = "Mom. = momentum (0â€“10). Gain acceleration per MU moved. A stationary turn halves momentum."
+	rank_table.tooltip_text = "Mom. = momentum. Clear movement adds acceleration per MU. Crossing another unit costs half its mass per MU. A stationary turn halves momentum."
 	rank_table.add_theme_constant_override("h_separation",9)
 	vb.add_child(rank_table)
 	rank_stamp = -1
@@ -498,15 +528,12 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	order_limits = _wrapped("")
 	vb.add_child(order_limits)
 	vb.move_child(order_limits,4)
-	yield_allies = CheckBox.new()
-	yield_allies.text = "Yield to allied units"
-	yield_allies.tooltip_text = "Let allies pass through. Both units break ranks and risk +1 organization damage in melee until they reform. Stays on until unchecked."
-	yield_allies.toggled.connect(func(on: bool):
-		var edits := {}
-		for id in board.group(): edits[id] = {"yield_allies":on}
-		Game.edit_orders(edits))
-	vb.add_child(yield_allies)
-	vb.move_child(yield_allies,5)
+	yield_allies = _player_option(vb,5,"yield_allies","Yield to allied units",
+		"Let allies pass through. Both units break ranks and risk +1 organization damage in melee until they reform. Stays on until unchecked.")
+	seek_flanks = _player_option(vb,6,"snap","Seek exposed flanks",
+		"Free soldiers seek exposed sides and rear positions in melee. Lower cohesion lets more soldiers leave their files.")
+	max_frontage = _player_option(vb,7,"max_frontage","Seek maximum frontage",
+		"Spread rear ranks along the enemy line and around its ends. More soldiers can fight directly, but fewer remain behind to resist a push.")
 	if gm:
 		cb_auto_resolve = CheckBox.new()
 		cb_auto_resolve.text = "Resolve as soon as every side in play has locked"
@@ -515,6 +542,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 		cb_auto_resolve.toggled.connect(func(on: bool) -> void: Game.gm_set_auto_resolve(on))
 		vb.add_child(cb_auto_resolve)
 	vb.add_child(HSeparator.new())
+	vb.add_child(_wrapped("Buildings · Select one unit, then right-click a roof. Shift-click to mark several roofs first. Gold dots show fighting positions. Grey dots show reserves or overflow."))
 	vb.add_child(_wrapped(HELP_ORDERS))
 
 
@@ -530,7 +558,7 @@ func _process(_delta: float):
 		var u: Dictionary = Game.state.units[uid]
 		var c: Array = frame.get(uid,{}).get("counts",[0,0,0,0])
 		var momentum: float = frame.get(uid,{}).get("momentum",u.momentum)
-		rows.append([str(u.name).left(16)]+c+["%.1f" % momentum])
+		rows.append([str(u.name).left(16)]+c+["%.2f" % momentum])
 		colors.append(Defs.TEAM_COLORS[u.team].lightened(0.55))
 	var index := 0
 	for i in rows.size():
@@ -601,6 +629,7 @@ func _build_terrain(vb: VBoxContainer) -> void:
 		b.button_pressed = entry[0] == "select"
 		var id: String = entry[0]
 		b.pressed.connect(func() -> void: board.zone_tool = id)
+		terrain_controls.append(b)
 		row.add_child(b)
 	board.zone_tool = "select"
 	var kind_row := HBoxContainer.new()
@@ -616,7 +645,8 @@ func _build_terrain(vb: VBoxContainer) -> void:
 	kind.item_selected.connect(func(i: int) -> void: board.zone_type = Defs.ZONE_TYPES[i])
 	kind.select(Defs.ZONE_TYPES.find(board.zone_type))
 	kind_row.add_child(kind)
-	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers â€” Ctrl-click or drag a box to pick several, and Combine areas to merge them into one (they must all touch). Erase box or Erase freehand pare areas back, and Delete removes the selected areas. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
+	terrain_controls.append(kind)
+	vb.add_child(_wrapped("Pick Rectangle or Freehand and drag on the map to mark an area. Use Select to click an area and edit its numbers — Ctrl-click or drag a box to pick several, and Combine areas to merge them into one (they must all touch). Erase box or Erase freehand pare areas back, and Delete removes the selected areas. An erase that falls inside an area cannot cut a hole in it, so it does nothing; erase from the edge instead."))
 	zone_scroll = ScrollContainer.new()
 	zone_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	zone_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -632,6 +662,12 @@ func _build_terrain(vb: VBoxContainer) -> void:
 	vb.add_child(btn_zone_del)
 
 
+func _import_button(vb: VBoxContainer, label: String, action: String) -> void:
+	var button := _button(label, _open_dialog.bind(action))
+	terrain_controls.append(button)
+	vb.add_child(button)
+
+
 func _build_map(vb: VBoxContainer) -> void:
 	# Everything on this tab goes in a scroll area: with the importers, the
 	# alliance boxes and the notes, it is taller than the panel.
@@ -645,10 +681,13 @@ func _build_map(vb: VBoxContainer) -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(col)
 	vb = col
-	vb.add_child(_button("Load map image...", func() -> void: _open_dialog("map")))
-	vb.add_child(_button("Load terrain markers...", func() -> void: _open_dialog("markers")))
-	vb.add_child(_button("Import terrain (advanced)...", func() -> void: _open_dialog("read_map")))
-	vb.add_child(_wrapped("Import terrain (advanced): give it a standard Block Move map and it reads the terrain out of the art itself - woods and orchards become rough, buildings rough, rivers and loose rock impassable. Roads, fields and open ground are left alone. It is a reading of a painting rather than a survey, so check what it found and correct what it got wrong."))
+	_import_button(vb,"Load map image...","map")
+	_import_button(vb,"Load terrain markers...","markers")
+	_import_button(vb,"Import trees and forests...","read_trees")
+	vb.add_child(_wrapped("Dark trees become Woods. Smaller yellow-green shrubs become Brush. Both slow movement, but Brush leaves sight clear."))
+	_import_button(vb,"Import buildings only...","read_buildings")
+	_import_button(vb,"Import terrain (advanced)...","read_map")
+	vb.add_child(_wrapped("Import buildings only adds editable Building zones from a standard BlockMove map or a matching buildings-only layer. Use the original full-resolution image with the same crop as the board. Advanced terrain import also detects buildings, plus rough ground, rivers and rocks. Check closely spaced roofs after import."))
 	vb.add_child(_wrapped("Terrain markers: paint the zones on a copy of the map, one colour per kind - yellow impassable, green rough, blue slope, red horrible, white or magenta height - then load that image here and the areas are made for you. Any shade of the colour will do, and a transparent background stays empty; black is left alone."))
 	var row := HBoxContainer.new()
 	vb.add_child(row)
@@ -759,9 +798,9 @@ func _open_dialog(action: String) -> void:
 			dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 			dlg.title = "Choose a terrain marker image"
 			dlg.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp,*.bmp;Images"])
-		"read_map":
+		"read_map", "read_buildings", "read_trees":
 			dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-			dlg.title = "Choose a Block Move map to read terrain from"
+			dlg.title = "Choose a map or vegetation layer" if action=="read_trees" else "Choose a map or buildings layer" if action=="read_buildings" else "Choose a Block Move map to read terrain from"
 			dlg.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp,*.bmp;Images"])
 		"save":
 			dlg.file_mode = FileDialog.FILE_MODE_SAVE_FILE
@@ -796,7 +835,7 @@ func _on_file(path: String) -> void:
 				status.text = Game.load_map_image(path))
 			prompt.popup_centered()
 			return
-	if action in ["map", "markers", "read_map", "load"]:
+	if action in ["map", "markers", "read_map", "read_buildings", "read_trees", "load"]:
 		status.text = "Reading %s..." % path.get_file()
 		await get_tree().process_frame
 		if not is_instance_valid(status) or status != map_status:
@@ -807,8 +846,8 @@ func _on_file(path: String) -> void:
 			err = Game.load_map_image(path)
 		"markers":
 			err = Game.load_terrain_markers(path)
-		"read_map":
-			err = Game.load_terrain_from_map(path)
+		"read_map", "read_buildings", "read_trees":
+			err = await Game.load_terrain_from_map(path,action=="read_buildings",action=="read_trees")
 		"save":
 			if path.get_extension().to_lower() != "bmsave":
 				path += ".bmsave"
@@ -839,7 +878,7 @@ func _unit_text(uid: int) -> String:
 	t += "[color=#ff6666]Stamina %s / %s[/color]\n" % [_num(u["stamina"]), _num(u["stamina_max"])]
 	var officer := Server.Commanders.source(u)
 	if not officer.is_empty():
-		t += "[color=#ffd574]Command Â· %s MU[/color]\n" % _num(officer.command_radius)
+		t += "[color=#ffd574]Command · %s MU[/color]\n" % _num(officer.command_radius)
 		if u.has("commander"):
 			t += "Attached: %s\n" % officer.name
 			if Game.get_orders(uid).get("detach",false):
@@ -849,12 +888,12 @@ func _unit_text(uid: int) -> String:
 		else:
 			var target: int = Game.get_orders(uid).get("attach",-1)
 			t += ("Joining %s\n" % st.units[target].name) if st.units.has(target) else "Right-click a unit on your side to attach.\n"
-		t += "Rally %s Â· Coordination %s Â· Soothe %s\n" % [_num(officer.rally),_num(officer.coordination),_num(officer.soothe)]
-		t += "Shock %s org / %s morale Â· Hold %s\n" % [_num(officer.shock_org),_num(officer.shock_mor),_num(officer.hold)]
+		t += "Rally %s · Coordination %s · Soothe %s\n" % [_num(officer.rally),_num(officer.coordination),_num(officer.soothe)]
+		t += "Shock %s org / %s morale · Hold %s\n" % [_num(officer.shock_org),_num(officer.shock_mor),_num(officer.hold)]
 	if u["role"] == "missile":
 		var shape := Server.Soldiers.layout(u,board._ppm())
 		var volley := Server.Soldiers.volley(u,shape.widths)
-		t += "[color=#8bd8ff]Shooting Â· %s[/color]\n" % volley.summary
+		t += "[color=#8bd8ff]Shooting · %s[/color]\n" % volley.summary
 		var ammo := float(u.get("ammo", 0.0))
 		if ammo <= 0.0:
 			t += "[color=#ff8866]Ammo 0 / %s[/color] (out of ammo: it cannot shoot until it is resupplied)\n" % _num(u.get("ammo_max", 0.0))
@@ -865,10 +904,10 @@ func _unit_text(uid: int) -> String:
 	var mag := maxi(int(u.get("magnitude", 3)), 1)
 	var cas_col := "#ff6666" if cas >= mag - 1 else "#c8b070"
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
-	t += "  Â·  1 soldier\n" if u.soldiers==1 else "  Â·  %d soldiers\n" % u.soldiers
-	t += "Acceleration %s per MU Â· Momentum cap 10\n" % _num(u.acceleration)
-	t += "Magnitude %d  Â·  %d lost  Â·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
-	t += "%s  Â·  Density %s  Â·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
+	t += "  ·  1 soldier\n" if u.soldiers==1 else "  ·  %d soldiers\n" % u.soldiers
+	t += "Mass %.2f  |  Momentum %.2f  |  Gain %.2f / MU\n" % [u.mass,u.momentum,u.acceleration]
+	t += "Magnitude %d  ·  %d lost  ·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
+	t += "%s  ·  Density %s  ·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
 	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)
 	t += "[color=#c8b070]Quality %d[/color] (how good the troops are)\n" % int(u.get("quality", 3))
 	var is_wagon := str(u.get("role", "melee")) == "wagon"
@@ -882,10 +921,10 @@ func _unit_text(uid: int) -> String:
 	if run_mu > 0.05:
 		t += "[color=#8fd0ff]Has moved %s MU without stopping[/color] (for judging a charge)\n" % _num(run_mu)
 	var pace := Defs.stamina_factor(u)
-	t += "Move %s MU Â· Speed %s MU/s\n" % [_num(u.move*pace),_num(u.speed*pace)]
-	t += "Back %s MU Â· %s MU/s Â· Turn %s MU per 90Â°\n" % [_num(u.back*pace),_num(u.back_speed*pace),_num(u.turn_cost)]
+	t += "Move %s MU · Speed %s MU/s\n" % [_num(u.move*pace),_num(u.speed*pace)]
+	t += "Back %s MU · %s MU/s · Turn %s MU per 90°\n" % [_num(u.back*pace),_num(u.back_speed*pace),_num(u.turn_cost)]
 	if pace<1.0:
-		t += "[color=#ffb36b]Stamina penalty: âˆ’%s%% movement and speed[/color]\n" % _num((1.0-pace)*100.0)
+		t += "[color=#ffb36b]Stamina penalty: −%s%% movement and speed[/color]\n" % _num((1.0-pace)*100.0)
 	if Defs.is_routing(u):
 		t += "[color=#ff9944][b]ROUTING[/b]: out of morale. It ignores orders and runs from the enemy next turn.[/color]\n"
 	elif str(u.get("formation", "line")) == "square":
@@ -969,7 +1008,10 @@ func _choose_player(index: int) -> void:
 func _refresh_pause() -> void:
 	var phase: String = Game.state["phase"]
 	var paused := phase == "paused"
-	pause_button.visible = Game.is_gm() if paused else (phase in ["move", "pursue"] or Game.state.get("movement_paused", false))
+	var moving := phase in ["move","pursue"]
+	pause_button.visible = moving and (Game.is_gm() or Game.role in Defs.TEAMS)
+	if paused or phase in ["missile","melee"]:
+		pause_button.visible = Game.is_gm() and (paused or Game.state.get("movement_paused",false))
 	pause_button.text = "Resume" if paused else "Pause"
 	if paused and Game.is_gm() and _shown_pause != Game.state["pause_id"]:
 		_shown_pause = Game.state["pause_id"]
@@ -1041,6 +1083,8 @@ func _banner_text() -> String:
 					return "Orders locked. Waiting for the turn to resolve."
 				return "Plot your orders, then lock them in."
 			return "The sides are plotting orders."
+		"calculating":
+			return "Orders locked. Calculating movement…"
 		"move":
 			return "All units are moving..."
 		"pursue":
@@ -1118,9 +1162,9 @@ func _refresh() -> void:
 	var who := Defs.allies_text(st.get("allies", []))
 	lbl_allies.text = "Allies: %s" % who if who != "" else "Every side is against every other."
 	var grp: Array = board.group()
-	yield_allies.visible = not grp.is_empty()
-	yield_allies.set_pressed_no_signal(not grp.is_empty() and grp.all(func(id):
-		return Game.get_orders(id).get("yield_allies",st.units[id].get("yield_allies",false))))
+	_refresh_option(yield_allies,"yield_allies",grp)
+	_refresh_option(seek_flanks,"snap",grp)
+	_refresh_option(max_frontage,"max_frontage",grp)
 	if board.sel_ids.size() > 1:
 		info.text = _group_text()
 	elif has_unit:
@@ -1162,7 +1206,7 @@ func _refresh() -> void:
 			var restricted: bool = Game.get_orders(id).has("charge")
 			formation_pick.disabled = restricted or not room
 			density_pick.disabled = restricted or not board._walk(id,steps).complete
-			order_limits.text = "1 MU per switch  Â·  %s MU left\nDensity and cohesion limit %d/10" % [_num(summary.move_left),cap]
+			order_limits.text = "1 MU per switch  ·  %s MU left\nDensity and cohesion limit %d/10" % [_num(summary.move_left),cap]
 			if steps.any(Server.Soldiers.is_change):
 				var sequence := PackedStringArray()
 				for step in steps:
@@ -1170,7 +1214,7 @@ func _refresh() -> void:
 					elif step.has("density_order"): sequence.append("Density %d" % step.density_order)
 					elif step.has("reform"): sequence.append("Reform")
 					else: sequence.append("Move" if step.face==null else "Face")
-				order_limits.text += "\n"+" â†’ ".join(sequence)
+				order_limits.text += "\n"+" → ".join(sequence)
 			if restricted: order_limits.text += "\nClear charge to change settings."
 			elif not room: order_limits.text += "\nShorten the route to change formation."
 			if st.units[id].role=="commander":
@@ -1178,7 +1222,7 @@ func _refresh() -> void:
 				density_row.visible = false
 				order_limits.text = "Right-click a friendly unit to attach."
 				if Game.get_orders(id).has("attach"):
-					order_limits.text = "Marching to attach Â· Backspace cancels"
+					order_limits.text = "Marching to attach · Backspace cancels"
 	if cb_auto_resolve != null:
 		var want_auto := bool(st.get("auto_resolve", true))
 		if cb_auto_resolve.button_pressed != want_auto:
@@ -1207,11 +1251,12 @@ func _refresh() -> void:
 			unit_form.set_data(display)
 			unit_preview.set_unit(st["units"][uid])
 		var z := Game.find_zone(board.sel_zone)
-		zone_scroll.visible = not z.is_empty()
-		btn_zone_del.disabled = z.is_empty()
+		for control in terrain_controls: control.disabled = not editing
+		zone_scroll.visible = editing and not z.is_empty()
+		btn_zone_del.disabled = not editing or z.is_empty()
 		var zone_count: int = board.sel_zones.size()
 		btn_zone_del.text = "Delete area" if zone_count < 2 else "Delete %d areas" % zone_count
-		btn_zone_merge.disabled = zone_count < 2
+		btn_zone_merge.disabled = not editing or zone_count < 2
 		btn_zone_merge.text = "Combine areas (Ctrl+M)" if zone_count < 2 else "Combine %d areas (Ctrl+M)" % zone_count
 		if not z.is_empty():
 			zone_form.set_data(z)

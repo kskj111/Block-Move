@@ -30,7 +30,7 @@ static func make_world(state: Dictionary) -> World:
 			bb = bb.expand(p)
 		var e := {"z": z, "poly": poly, "bb": bb.grow(0.01)}
 		wd.zones.append(e)
-		if z["type"] == "impassable":
+		if z.type in ["impassable","building"]:
 			wd.imp.append(e)
 		if float(z.get("adv_defend", 0.0)) != 0.0:
 			wd.adv.append(e)
@@ -41,7 +41,7 @@ static func make_world(state: Dictionary) -> World:
 
 static func zones_at(wd: World, p: Vector2) -> Array:
 	var out: Array = []
-	for e: Dictionary in wd.zones:
+	for e: Dictionary in wd.nearby(p,false):
 		var bb: Rect2 = e["bb"]
 		if bb.has_point(p) and Geometry2D.is_point_in_polygon(p, e["poly"]):
 			out.append(e["z"])
@@ -88,9 +88,11 @@ static func defend_bonus(wd: World, from: Vector2, to: Vector2) -> float:
 	return bonus
 
 
-static func hits_impassable(wd: World, pos: Vector2, rot: float, w: float, d: float, as_wedge: bool = false) -> bool:
+static func hits_impassable(wd: World, pos: Vector2, rot: float, w: float, d: float, as_wedge: bool = false, access: Array = []) -> bool:
 	if wd.imp.is_empty():
 		return false
+	var nearby := wd.nearby(pos,true,(w+d)*0.5)
+	if nearby.is_empty(): return false
 	var shape := Geometry._shape_poly(pos, rot, w * 0.98, d * 0.98, as_wedge)
 	var sbb := Rect2(shape[0], Vector2.ZERO)
 	for p: Vector2 in shape:
@@ -102,10 +104,11 @@ static func hits_impassable(wd: World, pos: Vector2, rot: float, w: float, d: fl
 		var f := Geometry.fwd(rot) * d * 0.49
 		var s := Geometry.side(rot) * w * 0.49
 		pts.append_array([pos + f, pos - f, pos + s, pos - s])
-	for e: Dictionary in wd.imp:
+	for e: Dictionary in nearby:
 		var bb: Rect2 = e["bb"]
 		if not bb.intersects(sbb):
 			continue
+		if not access.is_empty() and e.has("z") and e.z.type=="building" and e.z.id in access: continue
 		var poly: PackedVector2Array = e["poly"]
 		for p in pts:
 			if bb.has_point(p) and Geometry2D.is_point_in_polygon(p, poly):
@@ -140,7 +143,7 @@ static func height_penalty(m: Mover, c: Mover) -> float:
 static func _zone_names(wd: World, p: Vector2, type: String) -> Array:
 	var out: Array = []
 	for z: Dictionary in zones_at(wd, p):
-		if z["type"] == type:
+		if z.type==type or (type=="rough" and z.type in ["woods","brush"]):
 			out.append(Defs.zone_label(z))
 	return out
 

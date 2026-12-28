@@ -1370,10 +1370,10 @@ func _init() -> void:
 			if zn["type"] == t and Geometry2D.is_point_in_polygon(p, zn["poly"]):
 				return true
 		return false
-	check("a wood reads as rough", covers.call(Vector2(200, 200), "rough"), str(built_map["counts"]))
-	check("a lone painted tree reads as rough too", covers.call(Vector2(363, 123), "rough"), str(built_map["counts"]))
+	check("a wood reads as Woods", covers.call(Vector2(200, 200), "woods"), str(built_map["counts"]))
+	check("a lone painted tree reads as Woods", covers.call(Vector2(363, 123), "woods"), str(built_map["counts"]))
 	check("a ploughed field reads as rough", covers.call(Vector2(250, 600), "rough"), str(built_map["counts"]))
-	check("a house reads as rough, walls and all", covers.call(Vector2(612, 512), "rough"), str(built_map["counts"]))
+	check("a house reads as a building without rough ground", covers.call(Vector2(612, 512), "building") and not covers.call(Vector2(612, 512), "rough"), str(built_map["counts"]))
 	check("a boulder reads as impassable", covers.call(Vector2(754, 304), "impassable"), str(built_map["counts"]))
 	check("a river reads as impassable", covers.call(Vector2(930, 300), "impassable"), str(built_map["counts"]))
 	check("and the white paper is left open",

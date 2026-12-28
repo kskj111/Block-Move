@@ -19,6 +19,7 @@ const Sim = preload("res://scripts/sim.gd")
 const Charge = preload("res://scripts/simulation/charge.gd")
 const Commanders = preload("res://scripts/core/commanders.gd")
 
+const Playback = preload("res://scripts/server/playback.gd")
 const RankSync = preload("res://scripts/server/rank_sync.gd")
 const Sync = preload("res://scripts/net_sync.gd")
 const Soldiers = preload("res://scripts/simulation/soldiers.gd")
@@ -30,6 +31,7 @@ var _marched := {}
 var rank_reports := []
 
 func _start_ranks(ctx: Sim.MoveCtx):
+	ctx.cache_rewinds = true
 	ctx.ranks = Soldiers.new()
 	ctx.ranks.setup(ctx,rank_positions)
 
@@ -52,7 +54,7 @@ const MAX_UPLOAD := 64 * 1024 * 1024
 const MAX_MAP_DIM := 8192
 const ALLOWED_BRANCHES: Array[String] = ["infantry", "cavalry", "other"]
 const ALLOWED_ROLES: Array[String] = ["melee", "missile", "wagon", "commander"]
-const ALLOWED_FORMATIONS: Array[String] = ["line", "square", "wedge"]
+const ALLOWED_FORMATIONS = ScenarioManager.ALLOWED_FORMATIONS
 # How long the server gives the clients to play a movement timeline before the
 # phase is ended and the next one begins. The clients need the timeline plus a
 # little; the server cannot see their playback.
@@ -77,10 +79,24 @@ var _map_serial := 0
 var _move_timer: Timer
 # How much of the movement the players have already been shown.
 var _sent_t := 0.0
-# Where every block stood when the movement began.
-var _move_from := {}
 # Active pause/resume simulation context during ordered movement.
 var _move_ctx: Sim.MoveCtx = null
+var background_moves := true
+
+const MoveJob = preload("res://scripts/server/move_job.gd")
+var _alliance_revision := 0
+var _move_tasks := {}
+
+func _cancel_move_jobs() -> void:
+	for signal_to_stop: Semaphore in _move_tasks.values():
+		signal_to_stop.post()
+
+
+func _exit_tree() -> void:
+	_cancel_move_jobs()
+	for task: int in _move_tasks:
+		WorkerThreadPool.wait_for_task_completion(task)
+
 var _segment := {}
 var _remaining_budget := {}
 var _continuation := ""
@@ -178,6 +194,7 @@ func start_local(pname: String, rank_demo := false) -> String:
 
 
 func _reset_runtime() -> void:
+	_cancel_move_jobs()
 	_playback_sent.clear()
 	rank_run = null
 	rank_positions = {}
@@ -198,7 +215,6 @@ func _reset_runtime() -> void:
 	_rx = {}
 	_map_transfers.clear()
 	_sent_t = 0.0
-	_move_from = {}
 	_move_ctx = null
 	_volley_touched = {}
 	_log_meta = []
@@ -594,7 +610,7 @@ func _state_for(r: String) -> Dictionary:
 	# Join and reconnect also need the settled figures outside playback.
 	if rank_run!=null and not rank_run.history.is_empty() and state.phase not in ["move","pursue"]:
 		view["rank_frame"] = RankSync.visible(rank_run.history[-1],view.units)
-	elif state.phase=="plot" and not rank_positions.is_empty():
+	elif state.phase in ["plot","calculating"] and not rank_positions.is_empty():
 		view["rank_positions"] = RankSync.visible(rank_positions,view.units)
 	return view
 
@@ -749,37 +765,7 @@ func get_orders(uid: int) -> Dictionary:
 
 # Orders arrive from other machines, so rebuild them from known-good types.
 func _clean_orders(o: Dictionary) -> Dictionary:
-	var steps: Array = []
-	var raw = o.get("steps", [])
-	if raw is Array:
-		for s in raw:
-			if steps.size() >= 40:
-				break
-			if not (s is Dictionary) or not (s.get("p") is Vector2) or not s["p"].is_finite():
-				continue
-			var face = s.get("face")
-			steps.append({
-				"p": s["p"],
-				"back": s.get("back") == true,
-				"face": float(face) if Defs.num_valid(face) else null,
-			})
-			if s.get("shape_order") is String and s.shape_order in ALLOWED_FORMATIONS:
-				steps[-1]["shape_order"] = s.shape_order
-			elif s.get("density_order") is int:
-				steps[-1]["density_order"] = clampi(s.density_order,0,10)
-			elif s.get("reform") is int and (steps[-1].face!=null or s.get("rush")==true):
-				steps[-1]["reform"] = clampi(s.reform, 1, 120)
-				if s.get("rush")==true: steps[-1]["rush"] = true
-	var fire := {"mode": "none"}
-	var rf = o.get("fire")
-	if rf is Dictionary:
-		if rf.get("mode") == "target" and rf.get("target") is int:
-			fire = {"mode": "target", "target": rf["target"]}
-		elif rf.get("mode") == "area" and rf.get("rect") is Rect2 and rf["rect"].is_finite():
-			fire = {"mode": "area", "rect": rf["rect"]}
-		elif rf.get("mode") == "at_will":
-			fire = {"mode": "at_will"}
-	return {"steps": steps, "fire": fire}
+	return ScenarioManager.clean_orders(o)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -800,7 +786,9 @@ func pause_action(sender: int, action: String, id := 0, value := 0) -> void:
 				state["pause_after"] = value != 0
 				commit()
 		"pause":
+			if not _is_gm(sender) and peers[sender].role not in Defs.TEAMS: return
 			if state["phase"] in ["missile", "melee"] and _move_ctx != null:
+				if not _is_gm(sender): return
 				_hold("shots" if state["phase"] == "missile" else "fight")
 				commit()
 				return
@@ -861,6 +849,11 @@ func _resume_game() -> void:
 			continue
 		# Keep spent budget, stamina, distance and fired flag.
 		m.steps = get_orders(uid)["steps"]
+		if _move_ctx.ranks and _move_ctx.ranks.groups[uid].has("entering"):
+			var deploying: Dictionary = _move_ctx.ranks.groups[uid]
+			deploying.erase("entering")
+			deploying.approach = m.pos
+			_move_ctx.ranks.dress_at_center(m,deploying,_move_ctx.wd.ppm)
 		if Sim.is_square(m.u):
 			m.steps = Soldiers.square_orders(m.u,m.steps) if _move_ctx.ranks else []
 		m.si = 0
@@ -875,6 +868,12 @@ func _resume_game() -> void:
 		if order.has("charge"):
 			lanes = Charge.reservations(_move_ctx.wd,state,state.orders,m.team,order.charge)
 		Charge.assign(_move_ctx,m,state,order.get("charge",order.get("attach")),lanes)
+		if _move_ctx.ranks and m.u.has("garrison") and (not m.steps.is_empty() or m.charge>=0):
+			var group: Dictionary = _move_ctx.ranks.groups[uid]
+			m.u.erase("garrison")
+			group.erase("cells")
+			group.approach = m.pos
+			_move_ctx.ranks.refresh_layout(m,group,_move_ctx.wd.ppm,m.rot)
 	var next := _continuation
 	_continuation = ""
 	state["editing"] = {}
@@ -893,21 +892,25 @@ func _resume_game() -> void:
 		"fight", "shots":
 			state["phase"] = "melee" if next == "fight" else "missile"
 			state["movement_paused"] = _move_ctx != null
-	commit()
+	if state.phase!="calculating": commit()
 
 
 func _continue_movement() -> void:
 	if _move_ctx.wd.asks:
 		_run_move_stage()
+	elif background_moves:
+		_begin_move_job(_move_ctx)
 	else:
 		_segment = Sim.checkpoint(_move_ctx)
-		var sim_start := Time.get_ticks_usec()
-		_pending = Sim.step_pursuit(_move_ctx, state)
-		if _net_stats: print("NET simulation_us=",Time.get_ticks_usec()-sim_start)
-		state["phase"] = "pursue"
-		_play_timeline({"frames": _pending["frames"], "shots": [], "duration": _pending["duration"], "append": _sent_t > 0.0})
-		_sent_t = _pending["duration"]
-		commit()
+		_pending = Sim.step_pursuit(_move_ctx,state)
+		_publish_resumed_pursuit()
+
+
+func _publish_resumed_pursuit() -> void:
+	state.phase = "pursue"
+	_play_timeline({"frames":_pending.frames,"shots":[],"duration":_pending.duration,"append":_sent_t>0.0})
+	_sent_t = _pending.duration
+	commit()
 
 
 func _can_edit_order(from_id: int, uid: int) -> bool:
@@ -936,6 +939,32 @@ func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
 		clean["attach"] = o.attach
 		clean.steps = []
 	for step in clean.steps:
+		if step.has("buildings"):
+			if state.units[uid].role=="commander" or not is_same(step,clean.steps[-1]):
+				step.erase("buildings")
+				step.erase("entry")
+				step.erase("assault")
+			else:
+				if step.has("assault"):
+					var enemy: int = step.assault
+					if not Charge.eligible(state,uid,enemy): return
+					if not _is_gm(from_id) and not _visible_units(peers[from_id].role).has(enemy): return
+					var zid: int = step.buildings[0]
+					if Soldiers.Buildings.defender(state.units,zid)!=enemy: return
+					var origin: Vector2 = state.units[uid].pos if clean.steps.size()==1 else clean.steps[-2].p
+					step.p = Soldiers.Buildings.assault_point(state.units[enemy],zid,origin)
+				else:
+					# Validate against the plotting side's view. Entry checks real occupancy.
+					var known: Dictionary = state.units if _is_gm(from_id) else _visible_units(peers[from_id].role)
+					for zid in step.buildings:
+						var occupant := Soldiers.Buildings.defender(known,zid)
+						if occupant!=-1 and occupant!=uid: return
+				var valid := false
+				for z in state.zones:
+					if z.type=="building" and z.id in step.buildings and Geometry2D.is_point_in_polygon(step.p,z.poly):
+						valid = true
+						break
+				if not valid: return
 		if step.has("density_order"):
 			step.density_order = mini(step.density_order,Soldiers.org_cap(state.units[uid]))
 	if o.has("charge"):
@@ -961,15 +990,18 @@ func set_orders(from_id: int, uid: int, o: Dictionary) -> void:
 func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 	if not peers.has(from_id):
 		return
-	var changed_yield := false
+	var changed_option := false
 	for uid in edits:
 		if not (uid is int) or not _can_edit_order(from_id, uid) or not (edits[uid] is Dictionary):
 			continue
 		var change: Dictionary = edits[uid]
-		if change.get("yield_allies") is bool:
-			state.units[uid].yield_allies = change.yield_allies
-			changed_yield = true
-			if change.size()==1: continue
+		var options := 0
+		for key in ["yield_allies","snap","max_frontage"]:
+			if change.get(key) is bool:
+				state.units[uid][key] = change[key]
+				changed_option = true
+				options += 1
+		if options==change.size(): continue
 		var merged := get_orders(uid).duplicate(false)
 		if change.has("detach"): merged["detach"] = change.detach
 		if change.has("steps") and change["steps"] is Array:
@@ -987,7 +1019,7 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 		_echo(from_id)
 		return
 	# Keep the revision baseline in sync even when orders revert before a commit.
-	if state["phase"] == "paused" or changed_yield:
+	if state["phase"] == "paused" or changed_option:
 		commit()
 	else:
 		_echo(from_id)
@@ -1216,12 +1248,70 @@ func resolve_turn(from_id: int) -> void:
 	_move_ctx = null
 	_tl_gen += 1
 	_sent_t = 0.0
-	_move_from = {}
-	for uid: int in state["units"]:
-		var u: Dictionary = state["units"][uid]
-		_move_from[uid] = {"pos": u["pos"], "rot": u["rot"]}
 	state["locked"] = Defs.fresh_locks(true)
 	_run_move_stage()
+
+
+func _begin_move_job(resuming: Sim.MoveCtx = null, first_pursuit := false) -> void:
+	var generation := _tl_gen
+	var revision := _alliance_revision
+	var job := MoveJob.new()
+	var board := state.duplicate(true)
+	var positions := {}
+	if resuming==null:
+		positions = rank_positions.duplicate(true)
+	else:
+		job.ctx = resuming
+		job.bind_board(board,false)
+		_move_ctx = null
+		_pending = {}
+		_segment = {}
+		if rank_run==resuming.ranks:
+			rank_positions = rank_run.positions(resuming)
+			rank_run = null
+	var task := WorkerThreadPool.add_task(job.run.bind(board,positions))
+	_move_tasks[task] = job.cancel
+	state.phase = "calculating"
+	commit()
+	while not WorkerThreadPool.is_task_completed(task):
+		if not is_inside_tree(): return # _exit_tree joins outstanding jobs.
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task)
+	_move_tasks.erase(task)
+	if generation != _tl_gen or state.phase != "calculating": return
+	if job.ctx==null or job.checkpoint.is_empty():
+		push_error("Movement worker failed before its checkpoint. Restoring plotting.")
+		_restore_plot()
+		return
+	job.ctx.cancel = null
+	# Restart from the checkpoint so only the latest alliance revision can publish.
+	if revision!=_alliance_revision:
+		if resuming!=null:
+			Sim.rewind_to(job.ctx,job.checkpoint,job.checkpoint.t)
+			job.ctx.ranks.refresh_alliances(job.ctx,state)
+		_begin_move_job(resuming,first_pursuit)
+		return
+	if job.result.is_empty():
+		push_error("Movement failed. Restoring plotting.")
+		_restore_plot()
+		return
+	if _net_stats: print("NET simulation_us=", job.elapsed_us)
+	if first_pursuit and not job.result.moved:
+		_begin_recovery()
+		commit()
+		return
+	job.bind_board(state,true)
+	_move_ctx = job.ctx
+	_segment = job.checkpoint
+	_pending = job.result
+	rank_run = _move_ctx.ranks
+	if first_pursuit:
+		_publish_pursuit(_move_ctx,_segment,_pending)
+		commit()
+	elif not _move_ctx.wd.asks:
+		_publish_resumed_pursuit()
+	else:
+		_publish_move_stage()
 
 
 # Publish the poses reached at the end of this segment.
@@ -1236,15 +1326,20 @@ func _write_reached() -> void:
 
 # Soldier breaches are reported in melee after the movement segment.
 func _run_move_stage() -> void:
+	if background_moves:
+		_begin_move_job(_move_ctx)
+		return
 	if _move_ctx == null:
-		_move_ctx = Sim.start_move(state)
-		_start_ranks(_move_ctx)
+		_move_ctx = MoveJob.start(state,rank_positions)
 		rank_run = _move_ctx.ranks
-		_move_ctx.idle_rulings = state.get("pause_after", true)
 	_segment = Sim.checkpoint(_move_ctx)
 	var sim_start := Time.get_ticks_usec()
 	_pending = Sim.step_move(_move_ctx, true)
 	if _net_stats: print("NET simulation_us=",Time.get_ticks_usec()-sim_start)
+	_publish_move_stage()
+
+
+func _publish_move_stage() -> void:
 	_write_reached()
 	var append := _sent_t > 0.0
 	state["phase"] = "move"
@@ -1265,6 +1360,11 @@ func _sync_movers(affected: Array) -> void:
 				var dead_m: Sim.Mover = _move_ctx.by_id[uid]
 				_move_ctx.movers.erase(dead_m)
 				_move_ctx.by_id.erase(uid)
+				for rider: Sim.Mover in _move_ctx.movers:
+					if rider.u.role!="commander" or rider.charge!=uid: continue
+					rider.joined = false
+					Charge.end_chase(rider)
+					if _move_ctx.ranks: _move_ctx.ranks.groups[rider.id].joined = false
 				_drop_mover_from_clusters(uid)
 			continue
 		if _move_ctx.by_id.has(uid):
@@ -1302,36 +1402,6 @@ func _drop_mover_from_clusters(uid: int) -> void:
 	_move_ctx.clusters = kept
 
 
-# Filters movement playback for Fog of War so unseen enemy paths and shots are
-# never transmitted to players.
-func _timeline_for(tl: Dictionary, r: String) -> Dictionary:
-	if not (r in Defs.TEAMS) or float(state["map"].get("spot_mu", 0.0)) <= 0.0:
-		return tl
-	var vis := _visible_units(r)
-	var saved_units := {}
-	if not _move_from.is_empty():
-		for uid: int in state["units"]:
-			if _move_from.has(uid):
-				saved_units[uid] = state["units"][uid]["pos"]
-				state["units"][uid]["pos"] = _move_from[uid]["pos"]
-		var vis_start := _visible_units(r)
-		for uid: int in vis_start:
-			vis[uid] = vis_start[uid]
-		for uid: int in saved_units:
-			state["units"][uid]["pos"] = saved_units[uid]
-	var fframes := {}
-	var frames: Dictionary = tl.get("frames", {})
-	for uid: int in frames:
-		if vis.has(uid):
-			fframes[uid] = frames[uid]
-	var fshots: Array = []
-	for sh: Array in tl.get("shots", []):
-		if sh.size() >= 3 and vis.has(sh[1]) and vis.has(sh[2]):
-			fshots.append(sh)
-	return {"frames": fframes, "shots": fshots, "duration": tl.get("duration", 0.0), "append": tl.get("append", false),
-		"offset": tl.get("offset", 0.0)}
-
-
 # An early ruling may arrive before the previous segment has finished.
 # The old timer includes one grace period, which is not playback time.
 func _resume_offset(previous: float, time_left: float) -> float:
@@ -1357,11 +1427,9 @@ func _play_timeline(tl: Dictionary) -> void:
 
 func _encode_playback(role: String, tl: Dictionary) -> PackedByteArray:
 	var started := Time.get_ticks_usec()
-	var ftl := _timeline_for(tl,role).duplicate(false)
-	if rank_run!=null and not rank_run.history.is_empty():
-		var allowed: Dictionary = _visible_units(role) if role in Defs.TEAMS else state.units
-		RankSync.attach(ftl,rank_run.history,allowed)
-	var plain := var_to_bytes(ftl)
+	var ftl := Playback.prepare(state,tl,role,rank_run)
+	var plain := RankSync.serialize(ftl)
+	if plain.is_empty(): return plain
 	var raw := Sync.encode(plain)
 	if _net_stats:
 		print("NET timeline role=", role, " raw=", plain.size(), " bytes=", raw.size(), " encode_us=",Time.get_ticks_usec()-started)
@@ -1375,6 +1443,7 @@ func _send_playback(id: int, tl: Dictionary, packets := {}) -> void:
 	if not packets.has(audience):
 		packets[audience] = _encode_playback(role,tl)
 	var raw: PackedByteArray = packets[audience]
+	if raw.is_empty(): return
 	var started := Time.get_ticks_usec()
 	if _net_stats:
 		_playback_sent[id] = started
@@ -1418,7 +1487,7 @@ func movement_finished() -> void:
 		state["touched"].merge(_volley_touched)
 		state["overruns"] = _move_ctx.found.values()
 		_begin_melee(_pending["contacts"])
-		commit()
+		if state.phase!="calculating": commit()
 		return
 	if _pending.get("fire_pause", false):
 		# Playback has caught up. Preserve the movement context until confirmation.
@@ -1468,6 +1537,15 @@ func movement_finished() -> void:
 			rank_positions = _move_ctx.ranks.positions(_move_ctx)
 			_finish_attachments()
 			rank_reports = _move_ctx.ranks.reports(state)
+			for mover in _move_ctx.movers:
+				var host: Dictionary = mover.u
+				if not host.get("garrison",{}).get("split",false): continue
+				var rest := Soldiers.Buildings.divide(host,state.next_id)
+				if rest.is_empty(): continue
+				state.next_id += 1
+				units[rest.id] = rest
+				rank_positions[host.id] = rank_run.reduce_strength(host,_move_ctx.wd.ppm)
+				_log("%s garrisons with %d soldiers. %d split off." % [host.name,host.soldiers,rest.soldiers],[host.id,rest.id])
 			for report in rank_reports:
 				_log("%s vs %s   %s" % [units[report.a].name, units[report.b].name,report.rank_note],report.ranks.keys())
 		for m: Sim.Mover in _move_ctx.movers:
@@ -1478,7 +1556,7 @@ func movement_finished() -> void:
 		_pending = {}
 		state["round"] = int(state["round"]) + 1
 		_begin_melee()
-		commit()
+		if state.phase!="calculating": commit()
 		return
 	for uid: int in state["orders"]:
 		state["orders"][uid]["steps"] = []
@@ -1501,7 +1579,7 @@ func movement_finished() -> void:
 		_begin_melee()
 	else:
 		state["phase"] = "missile"
-	commit()
+	if state.phase!="calculating": commit()
 
 
 func _finish_attachments() -> void:
@@ -1721,6 +1799,7 @@ func _finish_volley() -> void:
 		var u: Dictionary = units[sid]
 		if float(u.get("ammo", 0.0)) <= 0.0:
 			continue
+		if u.has("garrison"): u["roof_fired"] = true
 		u["ammo"] = maxf(0.0, float(u["ammo"]) - 1.0)
 		if float(u["ammo"]) <= 0.0:
 			_log("  %s has fired its last shot." % u["name"], [sid])
@@ -1738,7 +1817,7 @@ func _finish_volley() -> void:
 		_hold("melee")
 	else:
 		_begin_melee()
-	commit()
+	if state.phase!="calculating": commit()
 
 
 static func _pair_key(a: int, b: int) -> String:
@@ -1751,7 +1830,7 @@ func _begin_melee(contacts := {}) -> void:
 	var units: Dictionary = state["units"]
 	var wd := Sim.make_world(state)
 	var engs: Array = Sim.find_engagements(state) if rank_run==null else rank_reports.filter(
-		func(e): return units.has(e.a) and units.has(e.b))
+		func(e): return units.has(e.a) and units.has(e.b) and not Defs.allied(state.allies,units[e.a].team,units[e.b].team))
 	var seen := {}
 	for e: Dictionary in engs:
 		seen[_pair_key(e["a"], e["b"])] = e
@@ -1828,12 +1907,20 @@ func _begin_pursuit() -> bool:
 		Charge.update_frontage(ctx)
 		if not ctx.movers.any(func(m): return not m.done): return false
 		_start_ranks(ctx)
+		if background_moves:
+			_begin_move_job(ctx,true)
+			return true
 	var checkpoint := Sim.checkpoint(ctx)
 	var sim_start := Time.get_ticks_usec()
 	var res := Sim.step_pursuit(ctx, state)
 	if _net_stats: print("NET simulation_us=",Time.get_ticks_usec()-sim_start)
 	if not res["moved"]:
 		return false
+	_publish_pursuit(ctx,checkpoint,res)
+	return true
+
+
+func _publish_pursuit(ctx: Sim.MoveCtx, checkpoint: Dictionary, res: Dictionary) -> void:
 	if ctx.ranks: rank_run = ctx.ranks
 	_move_ctx = ctx
 	_segment = checkpoint
@@ -1851,7 +1938,6 @@ func _begin_pursuit() -> bool:
 	var tl := {"frames": res["frames"], "shots": res["shots"], "duration": res["duration"]}
 	var gen := _tl_gen
 	_play_timeline_if_current.call_deferred(tl, gen)
-	return true
 
 
 func _play_timeline_if_current(tl: Dictionary, gen: int) -> void:
@@ -2000,7 +2086,7 @@ func apply_melee(from_id: int, d: Dictionary) -> void:
 		engs.remove_at(selected)
 		engs.insert(idx, e)
 	_seek_melee(idx + 1)
-	commit()
+	if state.phase!="calculating": commit()
 
 
 func _seek_melee(idx: int) -> void:
@@ -2039,6 +2125,7 @@ func _next_turn() -> void:
 			_log("%s rallies." % recipient.name,[id])
 	# Wait until every pursuit has finished before counting an idle turn.
 	for unit: Dictionary in state.units.values():
+		unit.erase("roof_fired")
 		if not _marched.has(unit.id):
 			unit.momentum *= 0.5
 			if unit.momentum<0.05: unit.momentum = 0.0
@@ -2111,6 +2198,11 @@ func _next_turn() -> void:
 func abort_to_plot(from_id: int) -> void:
 	if not _is_gm(from_id) or state["phase"] == "plot":
 		return
+	_restore_plot()
+
+
+func _restore_plot() -> void:
+	_cancel_move_jobs()
 	_segment = {}
 	_continuation = ""
 	_move_timer.stop()
@@ -2120,7 +2212,6 @@ func abort_to_plot(from_id: int) -> void:
 	_volley_touched = {}
 	_tl_gen += 1
 	_sent_t = 0.0
-	_move_from = {}
 	_carry = {}
 	var map_changed := false
 	if not _before_resolve.is_empty():
@@ -2197,10 +2288,11 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 	if (u.role=="commander" and key in ["soldiers","rank_depth","formation"]) or (key=="role" and value=="commander" and u.has("commander")):
 		_echo(from_id)
 		return
-	if not u.has(key) or key in ["id","momentum","square_pitch","prior_depth","marker_base","magnitude_lost","ordinary_profile","commander"]:
+	if not u.has(key) or key in ["id","square_pitch","prior_depth","marker_base","magnitude_lost","ordinary_profile","commander","garrison"]:
 		_echo(from_id)
 		return
-	var v: Variant = _coerce(u[key], value)
+	# Existing saves and demo units can store these as integers.
+	var v: Variant = _coerce(0.0 if key in ["mass","momentum","acceleration"] else u[key], value)
 	if v == null:
 		_echo(from_id)
 		return
@@ -2239,10 +2331,14 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		v = maxf(float(v), 0.0)
 	if key in ["soldiers","rank_depth","fighting_ranks","shooting_ranks"]:
 		v = clampi(v,0 if key=="rank_depth" else 1,120)
-	elif key=="acceleration":
-		v = clampf(v,0,10)
-	elif key in ["mass","cohesion","density"]:
+	elif key in ["acceleration","momentum"]:
+		v = maxf(v,0.0)
+	elif key=="mass":
+		v = maxf(v,1.0)
+	elif key in ["cohesion","density"]:
 		v = clampi(v,0 if key=="density" else 1,10)
+	if key in ["w","d","soldiers","rank_depth","formation","pos","rot","role"] and u[key]!=v:
+		u.erase("garrison")
 	if Sim.is_square(u) and key in ["w","d"]:
 		# The two edges have the same length, measured in soldier spacings.
 		# Older saves can have a square without the soldier spacing field.
@@ -2299,7 +2395,17 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 	commit()
 
 
+func _release_roof(zid: int):
+	for u in state.units.values():
+		if not u.has("garrison"): continue
+		for slot in u.garrison.cells:
+			if slot.zone!=zid: continue
+			u.erase("garrison")
+			rank_positions.erase(u.id)
+			break
+
 func set_zone_field(from_id: int, zid: int, key: String, value: Variant) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id):
 		return
 	var z := find_zone(zid)
@@ -2320,14 +2426,27 @@ func set_zone_field(from_id: int, zid: int, key: String, value: Variant) -> void
 	if key == "type" and not (String(v) in Defs.ZONE_TYPES):
 		_echo(from_id)
 		return
+	elif key == "frontage":
+		v = clampi(int(v), 1, 120)
 	elif key == "height":
 		v = clampi(int(v), 1, 20)
 	elif key == "blocks_los":
-		v = Defs.los_modes({"blocks_los": v})
+		v = [] if z.type=="brush" else Defs.los_modes({"blocks_los": v})
 	elif key in ["pen_heavy", "pen_light", "pen_cav"]:
 		v = clampf(float(v), -100.0, 90.0)
 	elif key in ["stam_heavy", "stam_light"]:
 		v = maxf(float(v), 0.0)
+	if key=="type" and v!=z.type and (v in ["woods","brush"] or z.type in ["woods","brush"]):
+		var defaults := Defs.new_zone(zid,v,z.poly)
+		var old := Defs.new_zone(zid,z.type,z.poly)
+		for field in ["blocks_los","pen_light","pen_heavy","pen_cav","adv_defend","climb_heavy","climb_light","stam_light","stam_heavy","dmg_cav","dmg_heavy","dmg_light"]:
+			if field=="blocks_los" or z[field]==old[field]: z[field] = defaults[field]
+	if z.type=="building" and key=="type" and v!=z.type: _release_roof(zid)
+	if key=="frontage":
+		for u in state.units.values():
+			if not u.has("garrison"): continue
+			for slot in u.garrison.cells:
+				if slot.zone==zid: slot.limit = v if slot.depth<=v else 0
 	z[key] = v
 	commit()
 
@@ -2381,6 +2500,15 @@ func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
 		var pair: Array = allies[i]
 		if pair.size() == 2 and ((pair[0] == a and pair[1] == b) or (pair[0] == b and pair[1] == a)):
 			had = i
+	if on == (had>=0): return
+	# Finish only the elapsed portion under the old alliance rules.
+	var replaying: bool = state.phase in ["move","pursue"] and not _segment.is_empty()
+	if replaying:
+		var elapsed := _resume_offset(_sent_t,_move_timer.time_left)
+		_move_timer.stop()
+		_tl_gen += 1
+		Sim.rewind_to(_move_ctx,_segment,maxf(_segment.t,elapsed))
+		_sent_t = _move_ctx.t
 	if on and had < 0:
 		allies.append([a, b])
 		_prune_charges()
@@ -2389,7 +2517,17 @@ func set_ally(from_id: int, a: String, b: String, on: bool) -> void:
 	else:
 		return
 	_log("%s and %s are %s." % [Defs.TEAM_NAMES[a], Defs.TEAM_NAMES[b], "allies" if on else "enemies again"])
-	commit()
+	if state.phase=="calculating":
+		_alliance_revision += 1
+		_cancel_move_jobs()
+		commit()
+		return
+	if _move_ctx!=null and _move_ctx.ranks:
+		_move_ctx.ranks.refresh_alliances(_move_ctx,state)
+	if replaying:
+		_continue_movement()
+	else:
+		commit()
 
 
 # Places blocks the Game Master has dragged about, in one go.
@@ -2403,6 +2541,7 @@ func place_units(from_id: int, poses: Array) -> void:
 		if not (p is Dictionary) or not (p.get("id") is int) or not state["units"].has(p["id"]):
 			continue
 		var u: Dictionary = state["units"][p["id"]]
+		u.erase("garrison")
 		var pos = p.get("pos")
 		if pos is Vector2 and is_finite(pos.x) and is_finite(pos.y):
 			u["pos"] = Vector2(clampf(pos.x, 0.0, float(mp["w"])), clampf(pos.y, 0.0, float(mp["h"])))
@@ -2441,6 +2580,7 @@ func duplicate_unit(from_id: int, uid: int) -> int:
 	state["next_id"] = id + 1
 	var src: Dictionary = state["units"][uid]
 	var u: Dictionary = src.duplicate(true)
+	u.erase("garrison")
 	if u.has("commander"):
 		u.commander.id = state.next_id
 		state.next_id += 1
@@ -2503,19 +2643,24 @@ func _remove_unit(uid: int) -> void:
 # areas, each keeping the numbers of the one it came from. A shape dropped
 # entirely inside an area cannot be cut out of it, and leaves it alone.
 func erase_zones(from_id: int, shape: PackedVector2Array) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id) or shape.size() < 3:
 		return
+	for point in shape:
+		if not point.is_finite(): return
 	var out: Array = []
 	var changed := 0
 	for z: Dictionary in state["zones"]:
 		var keep := Contours.clip_polygon(z["poly"], shape)
 		if keep.is_empty():
+			if z.type=="building": _release_roof(z.id)
 			changed += 1
 			continue
 		if keep.size() == 1 and Defs.polys_same_ring(keep[0], z["poly"]):
 			out.append(z)
 			continue
 		changed += 1
+		if z.type=="building": _release_roof(z.id)
 		for i in keep.size():
 			var nz: Dictionary = z.duplicate(true)
 			nz["poly"] = keep[i]
@@ -2538,6 +2683,7 @@ func erase_zones(from_id: int, shape: PackedVector2Array) -> void:
 
 # Adds a hand-drawn terrain area and selects it for the GM who drew it.
 func add_zone(from_id: int, type: String, poly: PackedVector2Array) -> int:
+	if state.phase != "plot": return -1
 	if not _is_gm(from_id) or not (type in Defs.ZONE_TYPES) or poly.size() < 3:
 		return -1
 	for point in poly:
@@ -2553,6 +2699,7 @@ func add_zone(from_id: int, type: String, poly: PackedVector2Array) -> int:
 
 # Adds the areas read out of a colour-coded marker image on the GM's machine.
 func marker_zones(from_id: int, zones: Array, counts: Dictionary, last: bool = true) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id):
 		if last:
 			_notice(from_id, "The server does not have you down as the Game Master, so it ignored that terrain. Leave and join again as Game Master.")
@@ -2564,6 +2711,12 @@ func marker_zones(from_id: int, zones: Array, counts: Dictionary, last: bool = t
 			continue
 		if z["poly"].size() < 3:
 			continue
+		var valid := true
+		for point: Vector2 in z.poly:
+			if not point.is_finite():
+				valid = false
+				break
+		if not valid: continue
 		var id: int = state["next_id"]
 		state["next_id"] = id + 1
 		state["zones"].append(Defs.new_zone(id, z["type"], z["poly"]))
@@ -2589,11 +2742,13 @@ func find_zone(zid: int) -> Dictionary:
 
 
 func delete_zone(from_id: int, zid: int) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id):
 		return
 	var zones: Array = state["zones"]
 	for i in zones.size():
 		if zones[i]["id"] == zid:
+			if zones[i].type=="building": _release_roof(zid)
 			zones.remove_at(i)
 			commit()
 			return
@@ -2601,12 +2756,14 @@ func delete_zone(from_id: int, zid: int) -> void:
 
 # Removes every area in the list in one go.
 func delete_zones(from_id: int, ids: Array) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id):
 		return
 	var zones: Array = state["zones"]
 	var removed := 0
 	for i in range(zones.size() - 1, -1, -1):
 		if zones[i]["id"] in ids:
+			if zones[i].type=="building": _release_roof(zones[i].id)
 			zones.remove_at(i)
 			removed += 1
 	if removed > 0:
@@ -2618,6 +2775,7 @@ func delete_zones(from_id: int, ids: Array) -> void:
 # numbers of the first, which is the main area of the selection. They must all
 # touch, because an area here is a single piece with no holes.
 func merge_zones(from_id: int, ids: Array) -> void:
+	if state.phase != "plot": return
 	if not _is_gm(from_id):
 		return
 	var want: Array = []
@@ -2637,6 +2795,7 @@ func merge_zones(from_id: int, ids: Array) -> void:
 		return
 	var out: Array = []
 	for z: Dictionary in state["zones"]:
+		if z.id in want and z.type=="building": _release_roof(z.id)
 		if z["id"] == primary["id"]:
 			z["poly"] = union
 			out.append(z)

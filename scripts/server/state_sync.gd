@@ -14,7 +14,10 @@ static func visible_units(state: Dictionary, team: String) -> Dictionary:
 	var base := float(state["map"].get("spot_mu", 0.0))
 	if base <= 0.0:
 		return state["units"]
-	var wd := Sim.make_world(state)
+	return visible_in_world(state,team,Sim.make_world(state),base)
+
+
+static func visible_in_world(state: Dictionary, team: String, wd, base: float) -> Dictionary:
 	var mine: Array = []
 	var out := {}
 	for uid: int in state["units"]:
@@ -25,13 +28,23 @@ static func visible_units(state: Dictionary, team: String) -> Dictionary:
 	if mine.is_empty():
 		return out
 	var ranges := {}
+	var reach_squared := {}
 	for m: int in mine:
-		ranges[m] = Sim.spot_range(wd, state["units"][m], base)
+		var distance := Sim.spot_range(wd, state["units"][m], base)
+		ranges[m] = distance
+		# Target terrain can only shorten range. Garrison sight originates
+		# at occupied roofs instead of the nominal center.
+		var reach: float = distance*wd.ppm+0.01
+		reach_squared[m] = reach*reach
 	for uid: int in state["units"]:
 		if out.has(uid):
 			continue
+		var target: Dictionary = state.units[uid]
 		for m: int in mine:
-			if Sim.can_see(wd, state["units"][m], state["units"][uid], float(ranges[m]), state["orders"]):
+			var spotter: Dictionary = state.units[m]
+			if not spotter.has("garrison") and not target.has("garrison") and spotter.pos.distance_squared_to(target.pos)>reach_squared[m]:
+				continue
+			if Sim.can_see(wd,spotter,target,float(ranges[m]),state.orders):
 				out[uid] = state["units"][uid]
 				break
 	return out

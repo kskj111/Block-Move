@@ -9,6 +9,7 @@ class Mover:
 	var u: Dictionary
 	var team := ""
 	var fired := false
+	var fired_roofs: Array = []
 	var shooting_profile := {}
 	var pos := Vector2.ZERO
 	var rot := 0.0
@@ -17,9 +18,14 @@ class Mover:
 	var rad := 0.0
 	var steps: Array = []
 	var charge := -1
+	var chasing := false
 	var frontage := {}
 	var joined := false
 	var charge_goal := Vector2.INF
+	var sight_pos := Vector2.INF
+	var sight_time := -1.0
+	var sight_rot := 0.0
+	var observe_since := -1.0
 	var route_blocks: Array = []
 	var via: Array = []
 	var planned_step := -1
@@ -64,6 +70,9 @@ class Mover:
 	var last_pos := Vector2.ZERO
 	var last_rot := 0.0
 
+	var leaving: Array = []
+	var access: Array = []
+
 	func rushing() -> bool:
 		return si<steps.size() and steps[si].get("rush",false)
 
@@ -83,6 +92,33 @@ class World:
 	var rect := Rect2()
 	var zones: Array = []
 	var imp: Array = []
+	# Overlapping buckets keep a soldier's complete footprint in one lookup.
+	# Terrain is fixed per world. Planning worlds append obstacles in batches.
+	var imp_cells := {}
+	var zone_cells := {}
+	var indexed_count := -1
+	const CELL := 96.0
+	const PAD := 24.0
+
+	func nearby(point: Vector2, obstacles: bool, extent := PAD) -> Array:
+		var source := imp if obstacles else zones
+		if source.size()<12: return source
+		if obstacles and indexed_count!=imp.size():
+			imp_cells.clear()
+			indexed_count = imp.size()
+		var buckets := imp_cells if obstacles else zone_cells
+		# Round up, never down. A formation's entire query rectangle must
+		# fit even when its center lies on the far edge of the cell.
+		var tile := Vector2i((point/CELL).floor())
+		var band := maxi(1,ceili(extent/PAD))
+		var key := Vector3i(tile.x,tile.y,band)
+		if not buckets.has(key):
+			var bounds := Rect2(Vector2(tile)*CELL,Vector2.ONE*CELL).grow(band*PAD+0.01)
+			var local := []
+			for e in source:
+				if bounds.intersects(e.bb): local.append(e)
+			buckets[key] = local
+		return buckets[key]
 	var adv: Array = []
 	var blocks: Array = []
 	# The pairs of sides the Game Master has allied; everyone else is an enemy.
@@ -107,6 +143,9 @@ class World:
 
 class MoveCtx:
 	extends RefCounted
+	var cancel: Semaphore
+	var cache_rewinds := false
+	var rewind_points := []
 	var frontage_state := {}
 	var wd: World
 	var movers: Array = []

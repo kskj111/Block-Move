@@ -62,7 +62,7 @@ static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dict
 	var band := band_for(m.u, maxf(m.pos.distance_to(c.pos) / wd.ppm - reach + Terrain.height_penalty(m, c), 0.0))
 	if band < 0:
 		return -1
-	if m.u["front_only"]:
+	if m.u["front_only"] and not m.u.has("garrison"):
 		var dir := (c.pos - m.pos).normalized()
 		if dir.dot(Geometry.fwd(m.rot)) < 0.7071:
 			return -1
@@ -86,13 +86,62 @@ static func can_shoot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dict
 		var level := Defs.zone_elevation(e["z"])
 		if m.height > level or c.height > level:
 			continue
+		if e.z.type=="building" and c.pos in c.fired_roofs and Geometry2D.is_point_in_polygon(c.pos,poly):
+			continue
 		for mode: String in Defs.los_modes(e["z"]):
+			if mode=="always" and e.z.type=="building" and (Geometry2D.is_point_in_polygon(m.pos,poly) or Geometry2D.is_point_in_polygon(c.pos,poly)):
+				continue
 			if Visibility._mode_blocks(mode, poly, m, c, orders):
 				return -1
 	return band
 
 
+# One firing origin per occupied roof. Keep a single ammunition cost and
+# report, counting only the roofs with an unobstructed shot at this target.
+static func _roof_shot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dictionary) -> Dictionary:
+	var old_pos := m.pos
+	var old_height := m.height
+	var origins := {}
+	for i in mini(m.u.soldiers,m.u.garrison.cells.size()):
+		var cell: Dictionary = m.u.garrison.cells[i]
+		if cell.limit<=0: continue
+		if not origins.has(cell.zone): origins[cell.zone] = {"p":cell.p,"n":0}
+		origins[cell.zone].n += 1
+	var best := {}
+	var full := 0
+	var exposed := []
+	for origin in origins.values():
+		m.pos = origin.p
+		m.height = Terrain.height_at(wd,m.pos)
+		var band := can_shoot(wd,m,c,movers,orders)
+		if band<0: continue
+		full += origin.n
+		exposed.append(origin.p)
+		if best.is_empty() or band<best.band:
+			best = {"band":band,"bonus":Terrain.defend_bonus(wd,m.pos,c.pos),
+				"armour":armoured_against(m.pos,c),"up":Terrain.height_penalty(m,c),
+				"reach":Terrain.height_reach_at(m.height)}
+	m.pos = old_pos
+	m.height = old_height
+	if not best.is_empty():
+		var total: int = m.u.soldiers
+		var strength := clampf(1.0-0.25*int(m.u.get("magnitude_lost",0)),0,1)
+		var scale := full*strength/total
+		best.origins = exposed
+		best.profile = {"full":full,"total":total,"half":0,"strength":strength,"scale":scale,
+			"summary":"%d firing · %d idle · %s%% damage" % [full,total-full,snappedf(scale*100,0.1)]}
+	return best
+
 static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool) -> void:
+	# Retry newly exposed targets even if the opposing shooter was sampled first.
+	var targets := {}
+	while true:
+		var revealed := {}
+		_sample_fire(wd,movers,by_id,orders,hits,shots,t,rec,targets,revealed)
+		if revealed.is_empty(): break
+		targets = revealed
+
+static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool, targets: Dictionary, revealed: Dictionary) -> void:
 	for m: Mover in movers:
 		if m.fired or m.u["role"] != "missile" or m.rout or Defs.is_routing(m.u):
 			continue
@@ -115,7 +164,7 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 		elif mode == "area":
 			var r: Rect2 = fire.get("rect", Rect2())
 			for c: Mover in movers:
-				if not Types.friends(wd, c, m) and r.has_point(c.pos):
+				if not Types.friends(wd, c, m) and (r.has_point(c.pos) or c.fired_roofs.any(func(p): return r.has_point(p))):
 					cands.append(c)
 		elif mode == "at_will":
 			# Fire at will: everything in range and in sight, wherever it is.
@@ -124,8 +173,24 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 					cands.append(c)
 		for c: Mover in cands:
 			if c.joined: continue
-			var band := can_shoot(wd, m, c, movers, orders)
+			var roof := {}
+			var band := -1
+			if not targets.is_empty() and (not targets.has(c.id) or hits.get(m.id,{}).has(c.id)): continue
+			var anchor := c.pos
+			var level := c.height
+			for point in c.fired_roofs + [anchor]:
+				if mode=="area" and not fire.rect.has_point(point): continue
+				c.pos = point
+				c.height = level if point==anchor else Terrain.height_at(wd,point)
+				if m.u.has("garrison"):
+					roof = _roof_shot(wd,m,c,movers,orders)
+					band = roof.get("band",-1)
+				else:
+					band = can_shoot(wd,m,c,movers,orders)
+				if band>=0: break
 			if band < 0:
+				c.pos = anchor
+				c.height = level
 				continue
 			if not hits.has(m.id):
 				hits[m.id] = {}
@@ -136,6 +201,19 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 			var armoured := armoured_against(m.pos, c)
 			var up := Terrain.height_penalty(m, c)
 			var reach := Terrain.height_reach_at(m.height)
+			var profile := m.shooting_profile
+			if not roof.is_empty():
+				bonus = roof.bonus
+				armoured = roof.armour
+				up = roof.up
+				reach = roof.reach
+				profile = roof.profile
+				for point in roof.origins:
+					if point not in m.fired_roofs:
+						m.fired_roofs.append(point)
+						revealed[m.id] = true
+			c.pos = anchor
+			c.height = level
 			if h.has(c.id):
 				var cur: ShotHit = h[c.id]
 				var better := band < cur.band
@@ -148,11 +226,11 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 					cur.armoured = armoured
 					cur.uphill = up
 					cur.reach = reach
-					cur.profile = m.shooting_profile
+					cur.profile = profile
 				cur.advantage = maxf(cur.advantage, bonus)
 			else:
 				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
-				h[c.id].profile = m.shooting_profile
+				h[c.id].profile = profile
 			if rec:
 				shots.append([t, m.id, c.id])
 

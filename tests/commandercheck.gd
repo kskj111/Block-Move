@@ -41,6 +41,17 @@ func start(main: Node):
 	check(host.yield_allies,"clear orders preserves yield")
 	main.yield_allies.button_pressed = false
 	check(not host.yield_allies,"player can disable yield")
+	board.select_many([id,target],false)
+	main.seek_flanks.button_pressed = true
+	main.max_frontage.button_pressed = true
+	check(c.snap and host.snap and c.max_frontage and host.max_frontage,"group can set both melee options")
+	board.select(target)
+	board.clear_orders()
+	check(main.seek_flanks.button_pressed and main.max_frontage.button_pressed,"melee options survive clearing moves")
+	main.seek_flanks.button_pressed = false
+	check(not host.snap and host.max_frontage and c.snap,"flank preference is independent per unit")
+	main.max_frontage.button_pressed = false
+	check(not host.max_frontage and c.max_frontage,"frontage preference is independent per unit")
 	board.select(id)
 	var screen: Vector2 = (host.pos-board.cam.position)*board._zoom()+board.get_viewport_rect().size*0.5
 	check(board._order_menu(screen),"right click menu")

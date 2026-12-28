@@ -30,6 +30,7 @@ static func apply_change(u: Dictionary, order: Dictionary):
 
 static func planned(u: Dictionary, steps: Array, ppm: float) -> Dictionary:
 	var result := u.duplicate()
+	if not steps.is_empty(): result.erase("garrison")
 	for order in steps:
 		apply_change(result,order)
 		if order.has("reform"): result = reformed(result,ppm,order.reform)
@@ -112,6 +113,16 @@ static func square_layout(u: Dictionary, ppm: float, n: int) -> Dictionary:
 
 static func layout(u: Dictionary, ppm: float) -> Dictionary:
 	var n := clampi(u.get("soldiers",30),1,120)
+	if u.has("garrison") and u.garrison.cells.size()>=n:
+		var gar: Dictionary = u.garrison
+		var offsets := PackedVector2Array()
+		var directions := PackedFloat32Array()
+		for i in n:
+			offsets.append((gar.cells[i].p-gar.anchor).rotated(-gar.rot))
+			directions.append(gar.cells[i].angle-gar.rot)
+		var occupied := density(u)/10.0
+		return {"spots":offsets,"angles":directions,"pitch":gar.pitch,"fill":occupied,
+			"r":gar.pitch*(0.32+0.16*occupied),"widths":[n]}
 	if Geometry.is_square(u): return square_layout(u,ppm,n)
 	var size := Geometry.span(u)*ppm
 	var wedge := Geometry.is_wedge(u)

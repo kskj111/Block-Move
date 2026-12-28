@@ -6,6 +6,7 @@ var main: Node
 var tree: SceneTree
 var failed := false
 var timelines := 0
+var original_frames: Array = []
 var port: int
 var role := ""
 
@@ -43,11 +44,13 @@ func on_playback(tl: Dictionary):
 	check(frames.size()>100,"received movement")
 	var own := 4 if role=="blue" else 3
 	if timelines == 1:
+		original_frames = frames
 		check(frames[0][own].momentum==0,"initial momentum")
 	else:
 		check(tl.rank_start > 0 and tl.rank_start == int(tl.offset*30),"resume excludes played history")
 		check(frames[0][own].momentum>0,"momentum retained at cut")
-	check(frames[-1][own].momentum>0,"momentum playback")
+		check(frames[0][own].momentum==original_frames[tl.rank_start][own].momentum,"momentum matches original replay")
+	check(frames.any(func(frame):return frame[own].momentum>0) and frames[-1][own].momentum==0,"momentum gained and exhausted in melee")
 	var fighting := false
 	for frame in frames:
 		if role!="gm" and frame.has(5):
@@ -86,6 +89,7 @@ func start():
 		check(Game.state.map.w == 1000 and Game.state.map.h == 660 and Game.map_texture.get_width()==2048,"resized art retains board")
 		check(Game.state.units[3].half_damage_back and Game.state.units[3].shooting_ranks==4,"GM fields")
 		check(Game.state.units[3].yield_allies and not Game.state.units[4].yield_allies,"player yield setting")
+		check(Game.state.units[3].snap and Game.state.units[3].max_frontage and not Game.state.units[4].max_frontage,"player melee options")
 		print("orders ",Game.get_orders(3))
 		check(Game.get_orders(3).steps.size()==3 and Game.get_orders(3).steps[0].density_order==6 and Game.get_orders(3).steps[1].shape_order=="wedge","received player route")
 		check(Game.get_orders(4).steps[0].has("reform"),"received reform")
@@ -98,6 +102,8 @@ func start():
 		main.board.clear_orders()
 		if role=="red":
 			main.yield_allies.button_pressed = true
+			main.seek_flanks.button_pressed = true
+			main.max_frontage.button_pressed = true
 			check(main.density_pick.is_item_disabled(8),"org setting")
 			main.density_pick.item_selected.emit(6)
 			main.formation_pick.item_selected.emit(2)
@@ -112,7 +118,10 @@ func start():
 	if role=="gm":
 		var roster: int = Game.state.units[3].soldiers
 		Server.rpc_id(1,"c_gm_fields",[["unit",3,"soldiers",120]])
-		await tree.create_timer(0.65).timeout
+		# Red changes density and shape before advancing. A faster server
+		# can still be dressing the ranks at a fixed wall-clock deadline.
+		if not await until(func():return main.board.rank_frame().get(3,{}).get("momentum",0)>0,"red advancing"): return
+		await tree.create_timer(0.15).timeout
 		check(Game.state.units[3].soldiers == roster,"server rejected active edit")
 		Game.pause_action("pause")
 		if not await until(func():return Game.state.phase=="paused","pause"): return
@@ -147,6 +156,9 @@ func start():
 	if role=="gm":
 		var path := OS.get_environment("BLOCKMOVE_TEST_DIR").path_join("net-ranks-%d.bmsave"%port)
 		var saved: Dictionary = Game.state.rank_positions.duplicate(true)
+		check(Game.state.units[3].momentum==0,"spent momentum carries over")
+		Game.gm_set_unit_field(3,"momentum",3.25)
+		if not await until(func():return Game.state.units[3].momentum==3.25,"save nonzero momentum"): return
 		var momentum: float = Game.state.units[3].momentum
 		check(Game.save_scenario(path)=="","save")
 		Game.delete_unit(5)
@@ -155,6 +167,7 @@ func start():
 		if not await until(func():return Game.state.units.has(5) and Game.transfer_status()=="","reload"): return
 		check(Game.state.units[5].get("commander",{}).get("id")==6 and Game.state.units[5].morale_max==4,"restored commander")
 		check(Game.state.units[3].yield_allies,"yield survives turn and reload")
+		check(Game.state.units[3].snap and Game.state.units[3].max_frontage,"melee options survive turn and reload")
 		check(momentum>0 and Game.state.units[3].momentum==momentum and is_equal_approx(Game.state.units[3].acceleration,0.7),"restored momentum")
 		check(Game.state.rank_positions==saved and Game.state.log.size()==Game.state.log_visibility.size(),"restored positions and log")
 		Game.gm_set_spot(0.0)
@@ -176,5 +189,10 @@ func start():
 		if not await until(func():return Game.state.phase=="plot","abort"): return
 		check(Game.state.turn==2 and Game.state.units[3].ammo==5,"rollback")
 		check(Game.state.units[5].has("commander") and not Game.state.units.has(6) and Game.get_orders(5).get("detach",false),"restore pending detach")
+		Game.gm_set_unit_field(3,"mass",10.25)
+		Game.gm_set_unit_field(3,"momentum",11.75)
+		Game.gm_set_unit_field(3,"acceleration",12.5)
+		if not await until(func():return Game.state.units[3].acceleration==12.5,"fractional field replication"): return
+		check(Game.state.units[3].mass==10.25 and Game.state.units[3].momentum==11.75,"fractional mass and momentum")
 	print("SOLDIERNET ",role," ", "FAIL" if failed else "PASS")
 	tree.quit(int(failed))

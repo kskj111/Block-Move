@@ -1,9 +1,60 @@
 extends RefCounted
 
 const Defs = preload("res://scripts/defs.gd")
+const Soldiers = preload("../simulation/soldiers.gd")
 const Charge = preload("res://scripts/simulation/charge.gd")
 const Commanders = preload("res://scripts/core/commanders.gd")
 const ScenarioData = preload("res://scripts/core/scenario_data.gd")
+
+
+const ALLOWED_FORMATIONS: Array[String] = ["line", "square", "wedge"]
+
+static func clean_orders(o: Dictionary) -> Dictionary:
+	var steps: Array = []
+	var raw = o.get("steps", [])
+	if raw is Array:
+		for s in raw:
+			if steps.size() >= 40:
+				break
+			if not (s is Dictionary) or not (s.get("p") is Vector2) or not s["p"].is_finite():
+				continue
+			var face = s.get("face")
+			steps.append({
+				"p": s["p"],
+				"back": s.get("back") == true,
+				"face": float(face) if Defs.num_valid(face) else null,
+			})
+			if s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
+				steps[-1].buildings = [s.buildings[0]]
+				steps[-1].assault = s.assault
+				steps[-1].face = null
+				steps[-1].back = false
+			elif s.get("buildings") is Array and s.get("entry") is int and s.entry in [0,1,2,3]:
+				var targets := []
+				for id in s.buildings.slice(0,64):
+					if id is int and id not in targets: targets.append(id)
+				if not targets.is_empty():
+					steps[-1].buildings = targets
+					steps[-1].entry = s.entry
+					steps[-1].face = null
+					steps[-1].back = false
+			elif s.get("shape_order") is String and s.shape_order in ALLOWED_FORMATIONS:
+				steps[-1]["shape_order"] = s.shape_order
+			elif s.get("density_order") is int:
+				steps[-1]["density_order"] = clampi(s.density_order,0,10)
+			elif s.get("reform") is int and (steps[-1].face!=null or s.get("rush")==true):
+				steps[-1]["reform"] = clampi(s.reform, 1, 120)
+				if s.get("rush")==true: steps[-1]["rush"] = true
+	var fire := {"mode": "none"}
+	var rf = o.get("fire")
+	if rf is Dictionary:
+		if rf.get("mode") == "target" and rf.get("target") is int:
+			fire = {"mode": "target", "target": rf["target"]}
+		elif rf.get("mode") == "area" and rf.get("rect") is Rect2 and rf["rect"].is_finite():
+			fire = {"mode": "area", "rect": rf["rect"]}
+		elif rf.get("mode") == "at_will":
+			fire = {"mode": "at_will"}
+	return {"steps": steps, "fire": fire}
 
 
 static func decode(bytes: PackedByteArray) -> Dictionary:
@@ -25,6 +76,18 @@ static func decode(bytes: PackedByteArray) -> Dictionary:
 	return {"scenario":d}
 
 
+# Legacy saves can omit fields and mix integer and floating point measurements.
+static func _valid_fields(record: Dictionary, defaults: Dictionary) -> bool:
+	for key in defaults:
+		if not record.has(key): continue
+		match typeof(defaults[key]):
+			TYPE_FLOAT, TYPE_INT:
+				if not Defs.num_valid(record[key]): return false
+			TYPE_BOOL, TYPE_STRING:
+				if typeof(record[key])!=typeof(defaults[key]): return false
+	return true
+
+
 # Check the structures used by upgrade before touching the running session.
 # Missing fields remain valid for older saves.
 static func _check_state(st: Dictionary) -> String:
@@ -38,21 +101,46 @@ static func _check_state(st: Dictionary) -> String:
 			return "Invalid board dimensions."
 	var units: Dictionary = st.get("units",{})
 	var attached := {}
+	var template := Defs.new_unit(0,"red",Vector2.ZERO)
+	template.merge(Soldiers.DEFAULTS)
+	template.merge(Commanders.DEFAULTS)
+	template.square_pitch = 0.0
+	template.prior_depth = 0
+	if not _valid_fields(board,Defs.new_state().map): return "Invalid map field."
 	for uid in units:
 		var u: Variant = units[uid]
 		if not uid is int or not u is Dictionary or u.get("id",uid)!=uid:
 			return "Invalid unit record."
 		var pos: Variant = u.get("pos",Vector2.ZERO)
 		if not pos is Vector2 or not pos.is_finite(): return "Invalid unit position."
-		for key in ["w","d","rot","momentum","acceleration"]:
-			if u.has(key) and not Defs.num_valid(u[key]): return "Invalid unit measurement."
+		if not _valid_fields(u,template): return "Invalid unit field."
 		if u.get("w",1)<=0 or u.get("d",1)<=0: return "Invalid unit dimensions."
 		var count: Variant = u.get("soldiers",30)
 		if not count is int or count<1 or count>120: return "Invalid soldier count."
+		if u.has("garrison"):
+			var g: Variant = u.garrison
+			if not g is Dictionary or not g.get("cells") is Array or g.cells.size()<count or g.cells.size()>120:
+				return "Invalid garrison roster."
+			if not g.get("anchor") is Vector2 or not g.anchor.is_finite() or not Defs.num_valid(g.get("rot")) or not Defs.num_valid(g.get("pitch")) or g.pitch<=0:
+				return "Invalid garrison position."
+			if not g.get("inside") is int or g.inside<1 or g.inside>g.cells.size() or not g.get("split") is bool:
+				return "Invalid garrison capacity."
+			if g.has("slot_order"):
+				if not g.slot_order is Array or g.slot_order.size()>120: return "Invalid garrison assignment."
+				var indices: Array = g.slot_order.duplicate()
+				if not indices.all(func(i): return i is int): return "Invalid garrison assignment."
+				indices.sort()
+				if indices!=range(indices.size()): return "Invalid garrison assignment."
+			for slot in g.cells:
+				if not slot is Dictionary or not slot.get("p") is Vector2 or not slot.p.is_finite() or not Defs.num_valid(slot.get("angle")):
+					return "Invalid garrison slot."
+				if not slot.get("zone") is int or not slot.get("limit") is int or not slot.get("depth",0) is int:
+					return "Invalid garrison frontage."
 		if u.has("commander"):
 			var c: Variant = u.commander
 			if not c is Dictionary or not c.get("id") is int or units.has(c.id) or attached.has(c.id):
 				return "Invalid or duplicate attached commander."
+			if not _valid_fields(c,template): return "Invalid attached commander field."
 			attached[c.id] = true
 	for uid in st.get("orders",{}):
 		var order: Variant = st.orders[uid]
@@ -61,12 +149,25 @@ static func _check_state(st: Dictionary) -> String:
 		for step in order.get("steps",[]):
 			if not step is Dictionary or not step.get("p") is Vector2 or not step.p.is_finite():
 				return "Invalid route waypoint."
+			if step.has("buildings"):
+				if not step.buildings is Array or step.buildings.is_empty() or step.buildings.size()>64:
+					return "Invalid building selection."
+				if not step.buildings.all(func(id): return id is int): return "Invalid building ID."
+				if step.has("assault"):
+					if not step.assault is int or step.buildings.size()!=1: return "Invalid assault order."
+				elif not step.get("entry") is int or step.entry not in [0,1,2,3]:
+					return "Invalid building order."
 	for group in st.get("groups",[]):
 		if not group is Array: return "Invalid unit group."
 		for member in group:
 			if not member is int: return "Invalid group member."
+	var terrain := Defs.new_zone(0,"rough",PackedVector2Array())
 	for zone in st.get("zones",[]):
-		if not zone is Dictionary: return "Invalid terrain record."
+		if not zone is Dictionary or not _valid_fields(zone,terrain) or not zone.get("id",0) is int: return "Invalid terrain record."
+		if zone.has("poly"):
+			if not zone.poly is PackedVector2Array: return "Invalid terrain polygon."
+			for point: Vector2 in zone.poly:
+				if not point.is_finite(): return "Invalid terrain vertex."
 	return ""
 
 
@@ -92,7 +193,7 @@ static func upgrade(st: Dictionary) -> Dictionary:
 		# Old saves stored a fixed push rating. Keep relative acceleration,
 		# without giving a newly loaded legacy formation a running start.
 		if not u.has("acceleration"):
-			u.acceleration = clampf(u.get("momentum",10)/10.0,0,10)
+			u.acceleration = maxf(u.get("momentum",10)/10.0,0.0)
 			u.momentum = 0.0
 		var tmpl := Defs.new_unit(uid, uteam, Vector2.ZERO)
 		if u.get("role")=="commander":
@@ -117,8 +218,9 @@ static func upgrade(st: Dictionary) -> Dictionary:
 		for k: String in tmpl:
 			if not z.has(k):
 				z[k] = tmpl[k]
-		if not (z["blocks_los"] is Array):
-			z["blocks_los"] = Defs.los_modes(z)
+		if not z.frontage is int: z.frontage = 2
+		z.frontage = clampi(z.frontage,1,120)
+		z["blocks_los"] = Defs.los_modes(z)
 		kept_zones.append(z)
 	st["zones"] = kept_zones
 	var clean_allies: Array = []
@@ -131,7 +233,7 @@ static func upgrade(st: Dictionary) -> Dictionary:
 		if not st["units"].has(uid):
 			st["orders"].erase(uid)
 			continue
-		st.orders[uid].merge({"steps":[],"fire":{"mode":"none"}})
+		st.orders[uid].merge(clean_orders(st.orders[uid]),true)
 		var fo: Dictionary = st["orders"][uid].get("fire", {})
 		var target: Variant = st["orders"][uid].get("charge")
 		var attachment: Variant = st.orders[uid].get("attach")

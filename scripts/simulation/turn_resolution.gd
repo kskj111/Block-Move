@@ -23,7 +23,7 @@ const MAX_TIME := Movement.MAX_TIME
 const MOTION_FIELDS := ["pos", "rot", "si", "stage", "budget", "stam", "broke",
 	"moved", "moved_fwd", "height", "stopped_by", "skip_turn", "ti", "halted",
 	"done", "blocked", "dirty", "last_t", "last_pos", "last_rot", "fired",
-	"partial_route", "waiting_route"]
+	"detoured", "partial_route", "waiting_route", "sight_pos", "sight_time", "sight_rot", "observe_since", "chasing"]
 
 
 # Starts a turn movement simulation that can pause at breakthroughs and resume
@@ -107,40 +107,64 @@ static func _awaiting_wedge(ctx: MoveCtx, a: Mover, b: Mover) -> bool:
 		and not Melee._wedge_face(ctx.wd, _pose(a), _pose(b)).is_empty()
 
 
-static func checkpoint(ctx: MoveCtx) -> Dictionary:
+# Dictionary.duplicate(true) still shares RefCounted shot records.
+static func _copy_hits(hits: Dictionary) -> Dictionary:
+	var result := {}
+	for shooter in hits:
+		result[shooter] = {}
+		for target in hits[shooter]:
+			var h: Shooting.ShotHit = hits[shooter][target]
+			var copy := Shooting.ShotHit.new(h.band,h.advantage,h.armoured,h.uphill,h.reach)
+			copy.profile = h.profile.duplicate(true)
+			result[shooter][target] = copy
+	return result
+
+
+static func checkpoint(ctx: MoveCtx, intermediate := false) -> Dictionary:
+	if not intermediate: ctx.rewind_points.clear()
 	var saved := {}
 	for m: Mover in ctx.movers:
-		var data := {"paid": m.paid.duplicate(), "marks": m.marks.duplicate(), "frames": m.frames.duplicate()}
-		data.merge({"planned_step":m.planned_step, "via":m.via.duplicate(),
-			"route_blocks":m.route_blocks, "mark_back":m.mark_back.duplicate()})
+		var data := {"fired_roofs":m.fired_roofs,"access":m.access,"leaving":m.leaving,"paid": m.paid, "marks": m.marks}
+		# During a segment the pose track is append-only. Keep a length
+		# instead of copying the growing track into every intermediate point.
+		if intermediate: data.frame_count = m.frames.size()
+		else: data.frames = m.frames
+		data.merge({"planned_step":m.planned_step, "via":m.via,
+			"route_blocks":m.route_blocks, "mark_back":m.mark_back})
 		if ctx.ranks:
 			data.shooting_profile = m.shooting_profile
 			var shape := {}
-			for field in ["w","d","formation","rank_depth","density","square_pitch","prior_depth"]:
+			for field in ["w","d","formation","rank_depth","density","square_pitch","prior_depth","garrison"]:
 				shape[field] = m.u.get(field)
 			data.merge({"w":m.w,"d":m.d,"rad":m.rad,"shape":shape})
 		if m.charge >= 0:
 			data.merge({"steps":m.steps, "charge":m.charge, "charge_goal":m.charge_goal,"joined":m.joined,"frontage":m.frontage})
 		for field: String in MOTION_FIELDS:
 			data[field] = m.get(field)
-		saved[m.id] = data
-	return {"frontage_state":ctx.frontage_state.duplicate(), "ranks":ctx.ranks.snapshot() if ctx.ranks else {}, "movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(),
-		"rides": ctx.rides.duplicate(true), "hits": ctx.hits.duplicate(true), "shots": ctx.shots.duplicate()}
+		saved[m.id] = data.duplicate(true)
+	return {"intermediate":intermediate, "frontage_state":ctx.frontage_state.duplicate(true), "ranks":ctx.ranks.snapshot() if ctx.ranks else {}, "movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(true),
+		"rides": ctx.rides.duplicate(true), "hits": _copy_hits(ctx.hits), "shots": ctx.shots.duplicate(true)}
 
 
 static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
+	for point: Dictionary in ctx.rewind_points:
+		if point.t>elapsed+0.000001: break
+		if point.t>=saved.t: saved = point
+	ctx.rewind_points.clear()
 	if ctx.ranks: ctx.ranks.restore(saved.ranks)
-	ctx.frontage_state = saved.frontage_state.duplicate()
+	ctx.frontage_state = saved.frontage_state.duplicate(true)
 	ctx.t = saved["t"]
 	ctx.tick = saved["tick"]
-	ctx.found = saved["found"]
-	ctx.rides = saved["rides"]
-	ctx.hits = saved["hits"]
-	ctx.shots = saved["shots"]
+	ctx.found = saved.found.duplicate(true)
+	ctx.rides = saved.rides.duplicate(true)
+	ctx.hits = _copy_hits(saved.hits)
+	ctx.shots = saved.shots.duplicate(true)
 	for m: Mover in ctx.movers:
-		var data: Dictionary = saved["movers"][m.id]
+		var data: Dictionary = saved["movers"][m.id].duplicate(true)
 		for field: String in data:
-			if field == "shape":
+			if field == "frame_count":
+				m.frames.resize(data.frame_count)
+			elif field == "shape":
 				for k in data.shape:
 					if data.shape[k]==null: m.u.erase(k)
 					else: m.u[k] = data.shape[k]
@@ -148,7 +172,7 @@ static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
 				m.set(field, data[field])
 		m.u["pos"] = m.pos
 		m.u["rot"] = m.rot
-	step_move(ctx, true, elapsed)
+	step_move(ctx, true, elapsed, not saved.get("intermediate",false))
 	for m: Mover in ctx.movers:
 		m.u["pos"] = m.pos
 		m.u["rot"] = m.rot
@@ -157,21 +181,39 @@ static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
 
 
 # Live turns interrupt at the first legal volley. Offline previews can finish without rulings.
-static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF) -> Dictionary:
+static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resumed := true) -> Dictionary:
 	ctx.wd.held_up = false
 	ctx.wd.attempts = {}
 	var n := ctx.movers.size()
-	var resumed := true
 	while ctx.t < MAX_TIME:
+		if ctx.cancel != null and ctx.cancel.try_wait():
+			return {}
 		if ctx.t + DT > stop_at + 0.000001:
 			return {}
+		# Store at most 48 snapshots. Thin older points on very long turns.
+		if ctx.cache_rewinds and ctx.ranks and not resumed and not is_finite(stop_at):
+			var every := 9
+			if ctx.rewind_points.size()>=2:
+				every = ctx.rewind_points[1].tick-ctx.rewind_points[0].tick
+			if ctx.tick%every==0:
+				ctx.rewind_points.append(checkpoint(ctx,true))
+				if ctx.rewind_points.size()>=48:
+					ctx.rewind_points = ctx.rewind_points.slice(1,48,2)
+		if ctx.ranks: Charge.limit_chases(ctx.movers)
 		if ctx.ranks and (resumed or ctx.tick%6==0):
 			Charge.update_frontage(ctx)
 		resumed = false
 		var active := false
 		for m: Mover in ctx.movers:
 			m.acted = false
-			var refresh := m.waiting_route or (not m.done and (ctx.tick % 6 == 0 or (m.rushing() and m.planned_step!=m.si)))
+			var refresh := m.observe_since>=0 or m.waiting_route or (not m.done and (ctx.tick % 6 == 0 or (m.rushing() and m.planned_step!=m.si)))
+			if m.chasing:
+				var target: Mover = ctx.by_id.get(m.charge)
+				if target==null or target.done or target.halted or m.halted or m.rout or Types.friends(ctx.wd,m,target):
+					Charge.end_chase(m)
+					refresh = false
+				else:
+					refresh = not m.charge_goal.is_finite() or m.done or ctx.tick%6==0
 			if m.charge>=0 and m.u.role=="commander" and not m.joined:
 				refresh = true
 			if refresh and not m.rout and not m.halted and (m.charge >= 0 or Charge.avoids_units(m)):

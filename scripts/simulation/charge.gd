@@ -74,7 +74,7 @@ static func update_frontage(ctx: Types.MoveCtx, initial := false) -> void:
 			nearby.append(other)
 			if charging:
 				signature.append([other.id,other.w,other.d])
-				if other.budget>0 and (not other.done or other.waiting_route) and not (ctx.ranks and ctx.ranks.groups[other.id].get("in_contact",false)):
+				if (other.budget>0 or other.chasing) and (not other.done or other.waiting_route) and not (ctx.ranks and ctx.ranks.groups[other.id].get("in_contact",false)):
 					free.append(other.id)
 			else:
 				var local := (other.pos-target.pos).rotated(-target.rot)
@@ -105,9 +105,13 @@ static func update_frontage(ctx: Types.MoveCtx, initial := false) -> void:
 
 static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Variant, lanes := {}) -> void:
 	m.charge = -1
+	m.chasing = false
 	m.frontage = lanes.get(m.id,{})
 	m.joined = false
 	m.charge_goal = Vector2.INF
+	m.sight_time = -1.0
+	m.sight_pos = Vector2.INF
+	m.observe_since = -1.0
 	m.route_blocks = []
 	m.planned_step = -1
 	m.partial_route = false
@@ -120,6 +124,11 @@ static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Va
 		m.steps = []
 		m.done = false
 		refresh(ctx, m)
+		# Before committing to an expensive wheel, sample the defender's
+		# actual opening motion. Keep the normal preview until then.
+		if not joining and m.frontage.is_empty() and m.steps.size()==1:
+			var angle := angle_difference(m.rot,m.pos.angle_to_point(m.charge_goal))
+			if absf(angle)>deg_to_rad(8.0): m.observe_since = ctx.t
 	elif not m.rout and avoids_units(m):
 		m.route_blocks = _live_blocks(ctx, m)
 
@@ -163,6 +172,7 @@ static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover, finishing_rush := f
 		return blocks
 	var body: Array = ctx.wd.weld_by_unit.get(m.id, [])
 	for other: Types.Mover in ctx.movers:
+		if m.si<m.steps.size() and m.steps[m.si].get("assault")==other.id: continue
 		if other == m or other.id == m.charge or other.id in body:
 			continue
 		var friendly := Types.friends(ctx.wd, m, other)
@@ -172,6 +182,145 @@ static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover, finishing_rush := f
 			continue
 		blocks.append([other.pos, other.rot, other.w, other.d, Geometry.is_wedge(other.u)])
 	return blocks
+
+
+# Only a confirmed fight with the ordered target unlocks further movement.
+# A chain of charges must still end at a mover with a finite order.
+static func begin_chase(ctx: Types.MoveCtx, m: Types.Mover, target: Types.Mover) -> void:
+	if m.halted or m.rout or m.u.role!="melee" or m.charge!=target.id: return
+	var lead := target
+	while lead.chasing and ctx.by_id.has(lead.charge):
+		lead = ctx.by_id[lead.charge]
+		if lead==m: return
+	m.chasing = true
+	m.observe_since = -1.0
+	m.charge_goal = Vector2.INF
+	m.done = false
+
+
+# Chasers may follow other chasers, but they cannot extend the turn by
+# themselves. Resolve this for the whole tick before updating any routes.
+static func limit_chases(movers: Array) -> void:
+	var chasing := false
+	for m: Types.Mover in movers:
+		if m.chasing:
+			chasing = true
+		elif not m.done and not m.halted and not m.blocked and m.budget>0 and m.si<m.steps.size():
+			return
+	if chasing:
+		for m: Types.Mover in movers:
+			if m.chasing: end_chase(m)
+
+
+static func end_chase(m: Types.Mover) -> void:
+	m.chasing = false
+	m.charge = -1
+	m.steps = []
+	m.si = 0
+	m.stage = 0
+	m.done = true
+	m.waiting_route = false
+	m.frontage = {}
+
+
+# Observe only resolved, visible positions. A plot preview, a newly spotted
+# enemy and a stationary defender all have zero lead.
+static func _observe(ctx: Types.MoveCtx, m: Types.Mover, target: Types.Mover) -> Vector2:
+	var elapsed := ctx.t - m.sight_time
+	var velocity := Vector2.ZERO
+	if m.sight_time >= 0 and elapsed > 0.0001:
+		velocity = (target.pos - m.sight_pos) / elapsed
+	m.sight_time = ctx.t
+	m.sight_pos = target.pos
+	m.sight_rot = target.rot
+	return velocity
+
+
+# Search forward in time: a crossing target can enter AND leave reach.
+# Charge the wheel before advancing, and limit travel by remaining MU.
+# If no contact is possible, head for the closest achievable pass.
+static func _intercept(wd: Types.World, m: Types.Mover, target: Types.Mover, velocity: Vector2) -> Vector2:
+	var speed := m.speed() * wd.ppm
+	var spin := deg_to_rad(float(m.u.turn_speed))
+	var budget := m.allowance() * wd.ppm * m.budget
+	if speed <= 0 or spin <= 0 or budget <= 0 or velocity.length() < wd.ppm * 0.1:
+		return target.pos
+	var offset := Vector2.ZERO
+	if m.frontage.has("goal"): offset = m.frontage.goal.rotated(target.rot)
+	var origin := target.pos + offset
+	var forward := Geometry.fwd(target.rot)
+	var wheel_cost := float(m.u.turn_cost) * wd.ppm / (PI * 0.5)
+	var horizon := budget / speed + PI / spin
+	# Never extrapolate through a wall or beyond the playable board.
+	var end := target.pos + velocity * horizon
+	if not Planner._clear(wd,target,target.pos,end,target.rot,false,velocity.dot(forward)<0):
+		var lo := 0.0
+		var hi := horizon
+		for i in 10:
+			var mid := (lo + hi) * 0.5
+			if Planner._clear(wd,target,target.pos,target.pos+velocity*mid,target.rot,false,velocity.dot(forward)<0):
+				lo = mid
+			else:
+				hi = mid
+		horizon = lo
+	var best := INF
+	var reachable := false
+	var when := 0.0
+	var previous := 0.0
+	var previous_gap := INF
+	for i in range(49):
+		var t := horizon * i / 48.0
+		var aim := origin + velocity * t
+		var dir := m.pos.direction_to(aim)
+		var turn := absf(angle_difference(m.rot,dir.angle()))
+		var remaining := maxf(0.0,budget-turn*wheel_cost)
+		var travel := minf(maxf(0.0,t-turn/spin)*speed, remaining)
+		# Aim into the enemy line so the leading files make sustained
+		# contact before the guide reaches the projected centre.
+		var depth := absf(dir.dot(forward))*target.d + absf(dir.cross(forward))*target.w
+		var distance := maxf(0.0,m.pos.distance_to(aim)-0.4*(m.d+depth))
+		if not wd.zones.is_empty() and distance>0.01:
+			distance = Planner._travel(wd,m,m.pos,m.pos+dir*distance,wd.zones,false)*speed
+		var gap := distance-travel
+		if gap<=0:
+			when = lerpf(previous,t,previous_gap/(previous_gap-gap)) if i>0 else 0.0
+			break
+		# Don't spend the wheel aiming past the last point we can
+		# physically reach if the defender stops or changes direction.
+		if distance<=remaining and not reachable:
+			reachable = true
+			best = INF
+		if gap<best and (not reachable or distance<=remaining):
+			best = gap
+			when = t
+		previous = t
+		previous_gap = gap
+	return target.pos + velocity * when
+
+
+# Avoid paying for another wheel when the current run already intersects
+# the defender. Compare their separation at the time of closest approach.
+static func _hold_line(wd: Types.World, m: Types.Mover, target: Types.Mover, velocity: Vector2, turning: bool) -> bool:
+	if not m.frontage.is_empty() or m.steps.size()!=1 or m.done:
+		return false
+	var line := m.charge_goal-m.pos
+	var gap := target.pos-m.pos
+	# Finish the inward run without wheeling through the defender.
+	if m.stage==1 and gap.length()<m.rad+target.rad and line.normalized().dot(gap.normalized())>0.7:
+		return true
+	if line.length()<=m.d or line.dot(gap)<=0:
+		return false
+	# A visible wheel briefly stops translation. Avoid swinging back
+	# toward the pivot while the defender is still changing direction.
+	if turning and velocity.length()<wd.ppm*0.5:
+		return line.normalized().dot(gap.normalized())>0.9
+	if m.stage!=1 or not wd.zones.is_empty() or velocity.length()<=wd.ppm*0.1:
+		return false
+	var speed := m.speed()*wd.ppm
+	var drift := line.normalized()*speed-velocity
+	var time := gap.dot(drift)/maxf(0.001,drift.length_squared())
+	var reach := minf(line.length(),m.allowance()*wd.ppm*m.budget)
+	return time>0 and time*speed<=reach and (gap-drift*time).length()<0.49*(m.d+target.d)
 
 
 # Replan from the current pose without refunding the cost of previous legs.
@@ -191,13 +340,52 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		return
 	var target: Types.Mover = ctx.by_id.get(m.charge)
 	var joining: bool = m.u.role=="commander"
-	if target == null or Types.friends(ctx.wd,m,target)!=joining or m.budget<=0 or (joining and Defs.is_routing(target.u)):
+	if not m.chasing and m.budget<=0 and not joining:
+		# A final step can exhaust MU before the contact dwell completes.
 		m.done = true
+		m.waiting_route = false
+		m.observe_since = -1.0
+		return
+	if target == null or Types.friends(ctx.wd,m,target)!=joining or (joining and (m.budget<=0 or Defs.is_routing(target.u))):
+		m.done = true
+		m.observe_since = -1.0
 		m.charge = -1
 		return
 	if not joining and not _visible(ctx,m,target):
+		if m.chasing:
+			end_chase(m)
+			return
+		m.sight_time = -1.0
+		m.observe_since = -1.0
 		if not m.charge_goal.is_finite(): m.done = true
 		return
+	var turning := m.sight_time>=0 and absf(angle_difference(m.sight_rot,target.rot))>0.01
+	var velocity := Vector2.ZERO if joining else _observe(ctx,m,target)
+	if m.chasing:
+		# Follow the moving opening directly. Returning to a staging point
+		# after contact would pull the wing away from the moving line.
+		var blocks := _live_blocks(ctx,m)
+		var goal := target.pos
+		if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
+		var lead := velocity * minf(0.4,m.pos.distance_to(goal)/maxf(0.01,m.speed()*ctx.wd.ppm))
+		m.steps = Planner.route(ctx.wd,m,goal+lead,blocks)
+		if m.steps.is_empty() and not lead.is_zero_approx():
+			m.steps = Planner.route(ctx.wd,m,goal,blocks)
+		m.charge_goal = goal if m.steps.is_empty() else m.steps[-1].p
+		m.route_blocks = blocks
+		m.si = 0
+		m.stage = 0
+		m.done = m.steps.is_empty()
+		m.waiting_route = false
+		return
+	if m.observe_since>=0:
+		if ctx.t==m.observe_since or (turning and ctx.t-m.observe_since<0.8):
+			return
+		m.observe_since = -1.0
+	# A defender being shoved by the first attacker isn't marching along
+	# that vector. Keep the remaining wings on their assigned openings.
+	if ctx.ranks and ctx.ranks.groups[target.id].get("in_contact",false):
+		velocity = Vector2.ZERO
 	# Once committed to the last inward leg, keep the line facing into
 	# contact while the defender is being jostled by the other attackers.
 	if m.frontage.has("normal") and m.si>0 and m.si==m.steps.size()-1:
@@ -205,14 +393,31 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		var drift: Vector2 = target.pos+m.frontage.goal.rotated(target.rot)-m.charge_goal
 		if drift.length()<m.w*0.4 and Geometry.fwd(m.rot).dot(inward)>0.95:
 			return
-	var goal := target.pos
-	if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
 	var blocks := _live_blocks(ctx, m)
-	if m.charge_goal.is_finite() and m.charge_goal.distance_to(goal) < (0.005 if joining else 0.5) and blocks == m.route_blocks:
+	if not joining and blocks==m.route_blocks and _hold_line(ctx.wd,m,target,velocity,turning):
+		return
+	if m.waiting_route and not joining and ctx.wd.zones.size()>100 and blocks==m.route_blocks:
+		var current_goal := target.pos
+		if m.frontage.has("goal"): current_goal += m.frontage.goal.rotated(target.rot)
+		if current_goal.distance_to(m.charge_goal)<m.d*0.25 and velocity.length_squared()>0.001:
+			return
+	var predicted := target.pos if joining else _intercept(ctx.wd,m,target,velocity)
+	var goal := predicted
+	if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
+	# A blocked charge through dense scenery need not repeat a failed
+	# search for every subpixel of target drift. Retry as the gap changes.
+	var tolerance := 0.005 if joining else 0.5
+	if not joining and ctx.wd.zones.size()>100:
+		if m.steps.size()>1: tolerance = maxf(tolerance,m.d*0.12)
+	if m.charge_goal.is_finite() and m.charge_goal.distance_to(goal) < tolerance and blocks == m.route_blocks:
 		return
 	m.route_blocks = blocks
+	m.steps = Frontage.path(ctx.wd,m,predicted,target.rot,Vector2(target.w,target.d),blocks)
+	if m.steps.is_empty() and predicted != target.pos:
+		# An avoided patch or another unit may occupy the predicted point.
+		goal = target.pos + (goal-predicted)
+		m.steps = Frontage.path(ctx.wd,m,target.pos,target.rot,Vector2(target.w,target.d),blocks)
 	m.charge_goal = goal
-	m.steps = Frontage.path(ctx.wd,m,target.pos,target.rot,Vector2(target.w,target.d),blocks)
 	m.si = 0
 	m.stage = 0
 	m.done = m.steps.is_empty()

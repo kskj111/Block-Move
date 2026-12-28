@@ -7,7 +7,7 @@ const Commanders = preload("res://scripts/core/commanders.gd")
 # Only copy sheet settings. Identity, side, orders, attachments and combat
 # history belong to the board. Fresh units start with full resources.
 static func fields(role: String, formation: String) -> Dictionary:
-	var result := {"yield_allies":{"t":"bool"}}
+	var result := {"yield_allies":{"t":"bool"},"snap":{"t":"bool"},"max_frontage":{"t":"bool"}}
 	if formation == "square":
 		result.square_pitch = {"t":"num","min":0.000001}
 		result.prior_depth = {"t":"int","max":120}
@@ -16,7 +16,7 @@ static func fields(role: String, formation: String) -> Dictionary:
 		schema += Commanders.FIELDS
 	for field in schema:
 		for key in [field.get("k",""), field.get("k2","")]:
-			if key in ["","team","casualties","org","morale","ammo","surplus"]:
+			if key in ["","team","momentum","casualties","org","morale","ammo","surplus"]:
 				continue
 			result[key] = field
 	return result
@@ -56,7 +56,7 @@ static func apply(unit: Dictionary, sheet: Dictionary) -> bool:
 				if not value is String: return false
 			_:
 				if not (value is int or value is float) or not is_finite(value): return false
-				if value < field.get("min",0) or value > field.get("max",1000000): return false
+				if value < field.get("min",0) or value > field.get("max",INF if key in ["mass","acceleration"] else 1000000): return false
 				if field.t == "int" or key == "density":
 					if value != int(value): return false
 					value = int(value)

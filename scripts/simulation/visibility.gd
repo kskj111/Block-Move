@@ -11,6 +11,7 @@ const Mover = Types.Mover
 # True when a block has been given a fire order and is able to fire, so it is
 # not keeping quiet inside hiding terrain.
 static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = false) -> bool:
+	if u.has("garrison") and u.get("roof_fired",false): return true
 	if str(u.get("role", "melee")) != "missile":
 		return false
 	if routing or Defs.is_routing(u):
@@ -23,14 +24,19 @@ static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = f
 
 
 static func _is_firing(m: Mover, orders: Dictionary) -> bool:
-	return _is_firing_dict(m.u, orders, m.rout)
+	return not m.fired_roofs.is_empty() or _is_firing_dict(m.u, orders, m.rout)
 
 
 # How far a block can spot: the map's setting, adjusted by the terrain it
 # stands in, so a hilltop sees further and a wood sees less.
 static func spot_range(wd: World, u: Dictionary, base: float) -> float:
+	# A garrison has multiple origins. Apply modifiers inside can_see.
+	if u.has("garrison"): return base
+	return _range_at(wd,u.pos,base)
+
+static func _range_at(wd: World, point: Vector2, base: float) -> float:
 	var out := base
-	for z: Dictionary in Terrain.zones_at(wd, u["pos"]):
+	for z: Dictionary in Terrain.zones_at(wd, point):
 		out += float(z.get("vision", 0.0))
 	return maxf(out, 0.0)
 
@@ -38,8 +44,23 @@ static func spot_range(wd: World, u: Dictionary, base: float) -> float:
 # Whether a block at "from" can see one at "to", over the range it can spot,
 # with any terrain that blocks sight getting in the way.
 static func can_see(wd: World, from: Dictionary, to: Dictionary, spot_mu: float, orders: Dictionary = {}) -> bool:
-	var a: Vector2 = from["pos"]
-	var b: Vector2 = to["pos"]
+	if from.has("garrison") or to.has("garrison"):
+		for source in _positions(from):
+			var reach := _range_at(wd,source,spot_mu) if from.has("garrison") else spot_mu
+			for target in _positions(to):
+				if _line_visible(wd,source,target,to,reach,orders): return true
+		return false
+	return _line_visible(wd,from.pos,to.pos,to,spot_mu,orders)
+
+static func _positions(u: Dictionary) -> Array:
+	if not u.has("garrison"): return [u.pos]
+	var points := {}
+	for i in mini(u.soldiers,u.garrison.cells.size()):
+		var cell: Dictionary = u.garrison.cells[i]
+		if cell.zone>=0 and not points.has(cell.zone): points[cell.zone] = cell.p
+	return points.values()
+
+static func _line_visible(wd: World, a: Vector2, b: Vector2, to: Dictionary, spot_mu: float, orders: Dictionary) -> bool:
 	# Negative vision on the target's terrain reduces how far away it can be spotted.
 	var hide_mod := 0.0
 	for tz: Dictionary in Terrain.zones_at(wd, b):

@@ -402,8 +402,8 @@ func _go() -> void:
 			found_quick = true
 	check("the slow and the quick block are both in a fight", found_slow and found_quick, str(Game.state["engagements"]))
 	check("the quicker fight is suggested first",
-		int(Game.state["engagements"][0]["a"]) == quick_red or int(Game.state["engagements"][0]["b"]) == quick_red,
-		str(Game.state["engagements"][0]))
+		not Game.state.engagements.is_empty() and (int(Game.state["engagements"][0]["a"]) == quick_red or int(Game.state["engagements"][0]["b"]) == quick_red),
+		str(Game.state["engagements"].front() if not Game.state.engagements.is_empty() else []))
 
 	if came_to_blows and Game.state["engagements"].size() == 2:
 		var first: Dictionary = Game.state["engagements"][0]

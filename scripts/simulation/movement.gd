@@ -56,6 +56,10 @@ static func make_mover(wd: World, u: Dictionary, steps: Array) -> Mover:
 	m.d = fp.y * wd.ppm
 	m.rad = 0.5 * sqrt(m.w * m.w + m.d * m.d) + 1.0
 	m.steps = Formation.direct_orders(steps)
+	if u.has("garrison"):
+		for cell in u.garrison.cells:
+			if cell.zone>=0 and cell.zone not in m.leaving: m.leaving.append(cell.zone)
+	m.access = m.leaving.duplicate()
 	m.ti = Terrain.terrain_info(wd, m.pos, u)
 	m.height = float(m.ti["h"])
 	m.done = steps.is_empty()
@@ -188,7 +192,7 @@ static func _hit(m: Mover, pos: Vector2, rot: float, wd: World, others: Array, r
 	var mw := Geometry.is_wedge(m.u)
 	if not Geometry._shape_in_rect(wd.rect, pos, rot, m.w, m.d, mw) and Geometry._shape_in_rect(wd.rect, m.pos, m.rot, m.w, m.d, mw):
 		return HIT_TERRAIN
-	if Terrain.hits_impassable(wd, pos, rot, m.w, m.d, mw) and not Terrain.hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw):
+	if Terrain.hits_impassable(wd, pos, rot, m.w, m.d, mw,m.access) and not Terrain.hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw,m.access):
 		return HIT_TERRAIN
 	var friend: Mover = null
 	for o: Mover in others:
@@ -334,7 +338,7 @@ static func _turn(m: Mover, want: float, time_left: float, wd: World, others: Ar
 			return -1.0
 		cost_per_rad = (tc / mv) / (PI * 0.5)
 	var step := minf(rem, tspeed * time_left)
-	if cost_per_rad > 0.0:
+	if cost_per_rad > 0.0 and not m.chasing:
 		var afford := m.budget / cost_per_rad
 		if afford < 1e-4:
 			m.done = true
@@ -379,7 +383,9 @@ static func _move(m: Mover, target: Vector2, back: bool, time_left: float, wd: W
 	if spd <= 0.0 or allow <= 0.0:
 		m.done = true
 		return -1.0
-	var afford := m.budget * allow * mult
+	# Keep spending the ordinary budget down to zero. The exemption only
+	# exists while following a contacted target, never in saved MU.
+	var afford := rem if m.chasing else m.budget * allow * mult
 	if afford < 0.01:
 		m.done = true
 		return -1.0
@@ -430,7 +436,7 @@ static func _plan_leg(wd: World, m: Mover, target: Vector2, back: bool) -> void:
 	if m.rout or m.charge >= 0 or m.preview_charge or m.pos.distance_to(target) < 0.01:
 		return
 	if not m.acting:
-		m.route_blocks = Charge.preview_blocks(wd,m,wd.units)
+		m.route_blocks = Charge.preview_blocks(wd,m,wd.units,m.steps[m.si].get("assault",-1))
 	var optional: bool = not m.route_blocks.is_empty() or m.u.get("avoid_difficult", false)
 	if not m.rushing() and not optional and (wd.imp.is_empty() or not m.u.get("avoid_impassable", true)):
 		return
@@ -472,6 +478,18 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 			m.done = true
 			break
 		var st: Dictionary = m.steps[m.si]
+		if not m.leaving.is_empty():
+			for e in wd.imp:
+				if e.has("z") and e.z.id in m.leaving and not e.bb.grow(m.rad).has_point(m.pos):
+					m.leaving.erase(e.z.id)
+		m.access = m.leaving.duplicate()
+		if st.has("assault") and not wd.units.get(st.assault,{}).has("garrison"):
+			m.done = true
+			break
+		if st.has("buildings") and m.si==m.steps.size()-1:
+			for e in wd.imp:
+				if e.has("z") and e.z.id in st.buildings and Geometry2D.is_point_in_polygon(st.p,e.poly):
+					m.access.append(e.z.id)
 		# Give the soldier solver a tick boundary to change its slot targets.
 		var changing := Formation.is_change(st)
 		if m.acting and m.si != initial_step and (st.has("reform") or changing):
@@ -569,9 +587,14 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 		m.done = true
 
 
-static func _act(m: Mover, wd: World, others: Array) -> void:
+static func _act(m: Mover, wd: World, others: Array, dt := DT) -> void:
+	if m.observe_since>=0 and not m.halted and not m.done:
+		# Time passes while watching a wheel, but no movement is spent.
+		m.acted = true
+		m.progressed = true
+		return
 	m.acting = true
-	advance(m, DT, wd, others)
+	advance(m, dt, wd, others)
 	m.acting = false
 	m.acted = true
 
@@ -714,7 +737,7 @@ static func _shift(m: Mover, delta: Vector2, wd: World, movers: Array, solid: bo
 	var mw := Geometry.is_wedge(m.u)
 	if not Geometry._shape_in_rect(wd.rect, np, m.rot, m.w, m.d, mw) and Geometry._shape_in_rect(wd.rect, m.pos, m.rot, m.w, m.d, mw):
 		return false
-	if Terrain.hits_impassable(wd, np, m.rot, m.w, m.d, mw) and not Terrain.hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw):
+	if Terrain.hits_impassable(wd, np, m.rot, m.w, m.d, mw,m.access) and not Terrain.hits_impassable(wd, m.pos, m.rot, m.w, m.d, mw,m.access):
 		return false
 	for o: Mover in movers:
 		if o == m:
@@ -832,7 +855,7 @@ static func _cluster_member_hit(m: Mover, want: Vector2, want_rot: float, wd: Wo
 	var mw := Geometry.is_wedge(m.u)
 	if not Geometry._shape_in_rect(wd.rect, want, want_rot, m.w, m.d, mw) and Geometry._shape_in_rect(wd.rect, m.pre_pos, m.pre_rot, m.w, m.d, mw):
 		return HIT_TERRAIN
-	if Terrain.hits_impassable(wd, want, want_rot, m.w, m.d, mw) and not Terrain.hits_impassable(wd, m.pre_pos, m.pre_rot, m.w, m.d, mw):
+	if Terrain.hits_impassable(wd, want, want_rot, m.w, m.d, mw,m.access) and not Terrain.hits_impassable(wd, m.pre_pos, m.pre_rot, m.w, m.d, mw,m.access):
 		return HIT_TERRAIN
 	for o: Mover in movers:
 		if o == m or ids.has(o.id):

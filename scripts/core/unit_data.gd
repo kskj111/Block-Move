@@ -102,7 +102,7 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"mc_medium_org": 0.0, "mc_medium_mor": 0.0,
 		"mc_long_org": 0.0, "mc_long_mor": 0.0,
 		"terr_rough": 0.0, "terr_impassable": 0.0, "terr_height": 0.0,
-		"terr_slope": 0.0, "terr_horrible": 0.0,
+		"terr_woods": 0.0, "terr_brush": 0.0, "terr_building": 0.0, "terr_slope": 0.0, "terr_horrible": 0.0,
 	}
 	return u
 

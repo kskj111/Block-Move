@@ -73,7 +73,9 @@ func start(main: Node, args: Dictionary):
 	picker.entry.text = "Guard"
 	picker.prompt.get_ok_button().pressed.emit()
 	check(picker.unit.text == "Guard","saved selection")
-	Game.gm_set_unit_field(id,"mass",9)
+	Game.gm_set_unit_field(id,"mass",29.25)
+	Game.gm_set_unit_field(id,"momentum",12.5)
+	Game.gm_set_unit_field(id,"acceleration",15.25)
 	picker.open_prompt(true)
 	picker.entry.text = "Guard"
 	picker.prompt.get_ok_button().pressed.emit()
@@ -90,9 +92,9 @@ func start(main: Node, args: Dictionary):
 	var delta := Server.Sync.changes(before,Server._state_for("green"))
 	var packet := Server.Sync.encode(var_to_bytes(delta))
 	var view := Server.Sync.patched(before,Server.Sync.decode(packet))
-	check(view.units.has(fresh) and view.units[fresh].name == "Guard" and view.units[fresh].mass == 9,"player state delta")
+	check(view.units.has(fresh) and view.units[fresh].name == "Guard" and view.units[fresh].mass == 29.25,"player state delta")
 	var copy: Dictionary = Game.state.units[fresh]
-	check(copy.name == "Guard" and copy.soldiers == 47 and copy.mass == 9 and copy.ammo == copy.ammo_max and copy.team == "green","reload and deploy")
+	check(copy.name == "Guard" and copy.soldiers == 47 and copy.mass == 29.25 and copy.acceleration == 15.25 and copy.momentum == 0 and copy.ammo == copy.ammo_max and copy.team == "green","reload and deploy")
 	check(original.name == NAMES[7] and original.ammo == 0,"source unchanged")
 	var invalid := restored.profile()
 	invalid.id = 7
@@ -115,7 +117,7 @@ func start(main: Node, args: Dictionary):
 	menu.about_to_popup.emit()
 	check(not menu.is_item_disabled(menu.get_item_index(Picker.Action.OVERWRITE)),"replace enabled for selected block")
 	menu.id_pressed.emit(Picker.Action.OVERWRITE)
-	check(picker.replace.visible and picker.profile().mass == 9,"explicit replacement waits for confirmation")
+	check(picker.replace.visible and picker.profile().mass == 29.25,"explicit replacement waits for confirmation")
 	picker.replace.get_ok_button().pressed.emit()
 	check(picker.profile().name == "Guard" and picker.profile().mass == 7,"replace under saved name")
 	menu.id_pressed.emit(Picker.Action.REMOVE_UNIT)
@@ -155,7 +157,7 @@ func start(main: Node, args: Dictionary):
 	menu.id_pressed.emit(Picker.Action.RESTORE)
 	picker.confirm.get_ok_button().pressed.emit()
 	check(picker.roster().size() == 8 and picker.faction.text == "Generic","restore deleted Generic")
-	check(Game.state.units.size() == count and original.name == NAMES[7] and copy.mass == 9,"deployed units unaffected")
+	check(Game.state.units.size() == count and original.name == NAMES[7] and copy.mass == 29.25,"deployed units unaffected")
 	var legacy := Picker.new()
 	legacy.path = picker.path + ".new"
 	legacy.legacy_path = picker.path + ".old"

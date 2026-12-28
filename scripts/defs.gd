@@ -28,6 +28,7 @@ const WEDGE_BACK := Geometry.WEDGE_BACK
 const PHASE_NAMES := {
 	"plot": "Plotting orders",
 	"paused": "Paused",
+	"calculating": "Calculating movement…",
 	"move": "Movement",
 	"breakthrough": "Breakthrough",
 	"missile": "Missile fire",
@@ -208,8 +209,9 @@ static func zone_fields() -> Array:
 		{"t": "str", "k": "name", "label": "Name"},
 		{"t": "enum", "k": "type", "label": "Kind", "opts": [
 			["rough", "Rough terrain"], ["impassable", "Impassable"],
-			["height", "Height"], ["slope", "Slope"], ["horrible", "Horrible engagement"]]},
-		{"t": "int", "k": "height", "label": "Level (Height, or top of Slope)", "min": 1, "max": 20},
+			["height", "Height"], ["slope", "Slope"], ["horrible", "Horrible engagement"], ["building", "Building"], ["woods", "Woods"], ["brush", "Brush"]]},
+		{"t": "int", "k": "frontage", "label": "Building frontage (ranks)", "min": 1, "max": 120},
+		{"t": "int", "k": "height", "label": "Height (level, slope top or building)", "min": 1, "max": 20},
 		{"t": "header", "label": "Advantage when defending (extra damage dealt to enemies outside this area)"},
 		{"t": "num", "k": "adv_defend", "label": "Bonus damage", "step": 1.0},
 		{"t": "header", "label": "Line of sight (never blocks a shot unless the shooter or the target stands higher). Tick as many as apply"},

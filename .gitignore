@@ -14,3 +14,7 @@
 # Anything the editor leaves lying about.
 *.tmp
 *.translation
+
+# Python tooling
+__pycache__/
+*.pyc

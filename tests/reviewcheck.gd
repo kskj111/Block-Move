@@ -34,8 +34,25 @@ func start(main: Node):
 	Game.resolve_turn()
 	Server._move_timer.stop()
 	check(st.phase=="move" and Server.rank_run.groups[uid].n==30,"live 30 soldier group")
-	for phase in ["move","paused","missile","melee","pursue","recover"]:
+	for phase in ["calculating","move","paused","missile","melee","pursue","recover"]:
 		st.phase = phase
+		var zid: int = st.zones[0].id
+		Server.set_zone_field(1,zid,"height",9)
+		Server.add_zone(1,"rough",poly)
+		Server.marker_zones(1,[{"type":"rough","poly":poly}],{})
+		Server.erase_zones(1,poly)
+		Server.merge_zones(1,[zid])
+		Server.delete_zone(1,zid)
+		Server.delete_zones(1,[zid])
+		check(st.zones==saved.zones,"locked terrain "+phase)
+		if phase in ["missile","melee","move","pursue"]:
+			Server.peers[42] = {"role":"spectator"}
+			Server.pause_action(42,"pause")
+			if phase in ["missile","melee"]:
+				Server.peers[42].role = "red"
+				Server.pause_action(42,"pause")
+			Server.peers.erase(42)
+			check(st.phase==phase,"pause permissions "+phase)
 		Server.set_unit_field(1,uid,"soldiers",120)
 		Server.set_unit_field(1,uid,"role","commander")
 		Server.place_units(1,[{"id":uid,"pos":Vector2.ZERO}])
@@ -66,7 +83,8 @@ func start(main: Node):
 	Game.gm_set_unit_field(uid,"role","commander")
 	Game.gm_set_unit_field(uid,"role","melee")
 	check(square.formation=="square" and square.get("square_pitch")==pitch and square.get("prior_depth")==3,"square survives commander role switch")
-	for broken in [{"map":{"w":0}},{"units":{1:{"soldiers":121}}},{"groups":[42]},{"orders":{1:{"steps":[{}]}}}]:
+	for broken in [{"units":{1:{"mass":INF}}},{"units":{1:{"role":[]}}},{"units":{1:{"org":NAN}}},
+		{"zones":[{"vision":INF}]},{"zones":[{"poly":PackedVector2Array([Vector2.INF])}]},{"map":{"w":0}},{"units":{1:{"soldiers":121}}},{"groups":[42]},{"orders":{1:{"steps":[{}]}}}]:
 		var file := StreamPeerBuffer.new()
 		file.put_var({"magic":"BlockMove","state":broken})
 		var old := Server.state.duplicate(true)

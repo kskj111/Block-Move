@@ -24,36 +24,61 @@ static func segment(tl: Dictionary) -> Dictionary:
 	result.shots = tl.shots.filter(func(shot): return shot[0] >= offset-0.45)
 	return result
 
-static func attach(timeline: Dictionary, history: Array, allowed: Dictionary) -> void:
-	# Stay below the decoder's 64 MiB limit. For exceptionally long turns
-	# thin visual samples only. The server still simulates every tick.
+static func attach(timeline: Dictionary, history: Array, allowed: Dictionary, sight: Array = []) -> void:
 	if history.is_empty(): return
 	var start := clampi(int(float(timeline.get("offset",0.0))*30),0,history.size()-1)
 	timeline["rank_start"] = start
-	var room := 60*1024*1024 - var_to_bytes(timeline).size()
 	var stride := 1
 	var frames := []
+	# Bound the first allocation. The actual wire size is checked in serialize().
 	var used := 0
 	for i in range(start,history.size()):
 		if (i-start)%stride!=0: continue
-		var frame := visible(history[i],allowed)
+		var frame := visible(history[i],allowed if sight.is_empty() else sight[i])
 		frames.append(frame)
-		var est := 64
-		for uid in frame:
-			var row: Dictionary = frame[uid]
-			est += 128 + (row.p as PackedVector2Array).size() * 16
-		used += est
-		while used>room:
-			if frames.size()<2: return
+		used += 64
+		for row: Dictionary in frame.values():
+			used += 256 + (row.p as PackedVector2Array).size() * (20 if row.has("angles") else 16)
+		if used>60*1024*1024 and frames.size()>1:
 			stride *= 2
 			frames = frames.slice(0,frames.size(),2)
 			used = 0
-			for f_row: Dictionary in frames:
-				used += 64
-				for uid in f_row:
-					used += 128 + (f_row[uid].p as PackedVector2Array).size() * 16
+			for kept: Dictionary in frames:
+				used += var_to_bytes(kept).size()
 	timeline["rank_frames"] = frames
 	timeline["rank_stride"] = stride
+
+
+# Measure the complete payload before compression, including optional angles,
+# frame keys, shot events and paths. Never thin the authoritative history.
+static func serialize(timeline: Dictionary, limit := 64*1024*1024-4) -> PackedByteArray:
+	var raw := var_to_bytes(timeline)
+	while raw.size()>limit:
+		var frames: Array = timeline.get("rank_frames",[])
+		if frames.size()>1:
+			timeline.rank_frames = frames.slice(0,frames.size(),2)
+			timeline.rank_stride *= 2
+		else:
+			# A very large army can overflow on poses alone. Preserve each
+			# path's first and last pose and all shot events.
+			var changed := false
+			var paths: Dictionary = timeline.frames.duplicate()
+			for uid in paths:
+				var path: PackedFloat32Array = paths[uid]
+				if path.size()<=8: continue
+				var reduced := PackedFloat32Array()
+				for i in range(0,path.size()-4,8):
+					reduced.append_array(path.slice(i,i+4))
+				reduced.append_array(path.slice(path.size()-4))
+				paths[uid] = reduced
+				changed = true
+			if not changed:
+				push_error("Minimum playback exceeds the network limit")
+				return PackedByteArray()
+			timeline.frames = paths
+		raw = var_to_bytes(timeline)
+	return raw
+
 
 # A saved layout is reusable only if the solver's slot and radius checks
 # also pass. Validate indices before it can be used by the solver or board.
@@ -66,8 +91,8 @@ static func restore_positions(saved: Dictionary, units: Dictionary) -> Dictionar
 		if row.slots.size()!=row.offsets.size() or row.slots.size()!=units[uid].get("soldiers",30): continue
 		if not row.get("r") is float or not is_finite(row.r) or row.r<=0: continue
 		var valid := true
-		for point: Vector2 in row.offsets:
-			if not point.is_finite():
+		for i in row.offsets.size():
+			if not row.offsets[i].is_finite() or not row.slots[i].is_finite():
 				valid = false
 				break
 		if valid:

@@ -22,7 +22,9 @@ func run(p_main: Node, args: Dictionary) -> void:
 	main = p_main
 	tree = main.get_tree()
 	port = int(args.get("port", "24567"))
-	if args.get("netcheck") == "sync":
+	if args.get("netcheck") == "garrison":
+		_garrison_check.call_deferred()
+	elif args.get("netcheck") == "sync":
 		_sync_check.call_deferred()
 	elif args.get("netcheck") == "pause":
 		_pause_check.call_deferred()
@@ -540,3 +542,58 @@ func _sync_check() -> void:
 		check("cached map reused", texture != null and texture == Game.map_texture)
 	print("SYNC %d failed" % fails)
 	tree.quit(1 if fails else 0)
+
+# Exercise the server echo, not the client's optimistic order preview.
+func _garrison_check() -> void:
+	var joined := await _until(func(): return Game.peer_list.size()==2,12)
+	check("garrison peers joined",joined)
+	if not joined:
+		tree.quit(1)
+		return
+	var center := Vector2(900,500)
+	if Game.is_gm():
+		var st := Defs.new_state()
+		st.map.spot_mu = 1.0
+		st.units[1] = Defs.new_unit(1,"red",Vector2(100,500))
+		st.units[2] = Defs.new_unit(2,"blue",center)
+		st.units[2].soldiers = 1
+		st.units[2].garrison = {"anchor":center,"pitch":12.0,"rot":0.0,"inside":1,"split":false,
+			"cells":[{"p":center,"zone":3,"angle":0.0,"limit":1,"depth":1}]}
+		for id in [3,4]:
+			var poly := PackedVector2Array()
+			for delta in [Vector2(-40,-40),Vector2(40,-40),Vector2(40,40),Vector2(-40,40)]:
+				poly.append(center+delta+Vector2(200*(id-3),0))
+			st.zones.append(Defs.new_zone(id,"building",poly))
+		var file := StreamPeerBuffer.new()
+		file.put_var({"magic":"BlockMove","state":st})
+		Game._upload("scenario","",file.data_array)
+		var done := await _until(func(): return Game.state.locked.red,12)
+		check("GM sees defender and completed orders",done and Game.state.units.has(2))
+	else:
+		var ready := await _until(func(): return Game.state.zones.size()==2,8)
+		check("defender hidden",ready and not Game.state.units.has(2))
+		# Draw a past sighting without a final unit dictionary and hover its soldier.
+		var board = main.board
+		var ghost := {"team":"blue","role":"melee","w":3.0,"d":2.0,"formation":"line"}
+		var row := {"p":PackedVector2Array([center]),"r":5.0,"sides":[-1],"depths":[0]}
+		board._tl = {"visible_enemies":{2:ghost},"rank_stride":1,"rank_frames":[{2:row}],
+			"frames":{2:PackedFloat32Array([0,center.x,center.y,0])},"duration":1.0}
+		board._mouse = (center-board.cam.position)*board._zoom()+board.get_viewport_rect().size*0.5
+		board.playing = true
+		board.queue_redraw()
+		await tree.process_frame
+		await tree.process_frame
+		check("sparse playback hover",board.rank_frame().has(2) and board.s2w(board._mouse).distance_to(center)<5)
+		board.playing = false
+		board._tl = {}
+		for id in [3,4]:
+			var step := {"p":center+Vector2(200*(id-3),0),"face":null,"back":false,"buildings":[id],"entry":0}
+			Game.edit_orders({1:{"steps":[step]}})
+			var accepted := await _until(func():
+				var route: Array = Game.state.orders.get(1,{}).get("steps",[])
+				return route.size()==1 and route[0].get("buildings")==[id],3)
+			check("same echo for building "+str(id),accepted and not Game.state.units.has(2))
+		Game.set_lock("red",true)
+		await _wait(0.5)
+	print("GARRISON %d failed" % fails)
+	tree.quit(int(fails>0))
