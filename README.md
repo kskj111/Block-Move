@@ -76,6 +76,16 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 
 ## Controls
 
+The Play panel sits at the lower left. Click a card to select a unit or Shift-click to add or remove it. Cards show remaining soldiers over the starting strength for the current magnitude. Hover a card for the unit name. Scroll for additional units. **Hide** folds the panel down to its top rail.
+
+For a group, the panel averages organization, morale, stamina and each penalty separately. Movement shows the lowest remaining MU and that unit's allowance. The movement penalty comes from stamina and the damage penalty comes from lost magnitude.
+
+Hover the small open diamond and click a formation. The larger diamond opens **Target**, **Overwatch**, **Fire at will**, **Hold fire**, **Reform** and **Inspect units**. Unavailable actions appear dimmed. Undo step, Clear move, Select all and Group sit below the two penalties.
+
+**Inspect units** opens a panel for the selection. Physical cohesion is the total number in the selected main bodies divided by their combined remaining strength. The table shows front, left, right and rear contact counts and momentum. Expand **Unit details** for the full report. Use **×** to dismiss the panel without losing the selection. **Play** opens settings and provides another way to inspect units.
+
+A half-filled checkbox means the selected units have different settings. **Maintain Formation** starts on for each unit and affects newly plotted moves. Players can adjust their own avoidance settings and cohesion while plotting. Drag a slider or type a value and press Enter. Density starts at 0 and cohesion at 1 on their respective scales. The lowest organization cap in the selection limits a group edit.
+
 | Action | How |
 | --- | --- |
 | Select a block | Left-click it |
@@ -91,6 +101,8 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 | Pick several terrain areas / combine them | In the Terrain tab: Ctrl-click each area, or drag a box over them; Ctrl+M combines them into one (they must all touch) |
 | Zoom, pan | Mouse wheel; middle-drag, WASD or arrow keys |
 | Fit the map / deselect | F / Esc |
+
+Right-click an eligible enemy or building to open the painted order menu. Click an action or use the arrow keys and Enter. Escape, right-click, or clicking outside closes the menu. The three **Placeholdertext** entries under **Charge enemy unit** have no effect. Building entry choices show what happens to the remaining soldiers on a second line.
 
 ## Game Master tabs
 

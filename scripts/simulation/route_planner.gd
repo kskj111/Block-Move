@@ -35,15 +35,22 @@ static func _clear(wd: Types.World, m: Types.Mover, a: Vector2, b: Vector2, faci
 		return false
 	if wd.imp.is_empty() and wd.rect.encloses(Rect2(a,Vector2.ZERO).grow(m.rad)):
 		return true
-	var sweep := Geometry._shape_poly(a, angle, m.w, m.d, wedge)
-	sweep.append_array(Geometry._shape_poly(b, angle, m.w, m.d, wedge))
-	sweep = Geometry2D.convex_hull(sweep)
-	sweep.resize(sweep.size() - 1)
+	# Most runners have distant blockers. Build the same hull only when
+	# an obstacle actually passes the original bounding-box test.
+	var sweep := PackedVector2Array()
 	var bounds := Rect2(a, b - a).abs().grow(m.rad)
 	for obstacle: Dictionary in wd.imp:
-		if bounds.intersects(obstacle["bb"]) and not Geometry2D.intersect_polygons(sweep, obstacle["poly"]).is_empty():
+		if not bounds.intersects(obstacle["bb"]): continue
+		if sweep.is_empty():
+			sweep = Geometry._shape_poly(a, angle, m.w, m.d, wedge)
+			sweep.append_array(Geometry._shape_poly(b, angle, m.w, m.d, wedge))
+			sweep = Geometry2D.convex_hull(sweep)
+			sweep.resize(sweep.size() - 1)
+		if not Geometry2D.intersect_polygons(sweep, obstacle["poly"]).is_empty():
 			return false
-	var turn := 0.0 if m.runner else angle_difference(facing, angle)
+	# Runners have zero turn and therefore zero pivot samples.
+	if m.runner: return true
+	var turn := angle_difference(facing, angle)
 	var samples := 0
 	var pivot := Rect2(a, Vector2.ZERO).grow(m.rad)
 	if not wd.rect.encloses(pivot) or wd.imp.any(func(e: Dictionary) -> bool: return pivot.intersects(e["bb"])):

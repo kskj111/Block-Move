@@ -71,7 +71,7 @@ static func square_orders(u: Dictionary, steps: Array) -> Array:
 		if is_change(step):
 			if step.has("shape_order"): holds = step.shape_order=="square"
 			allowed.append(step)
-		elif not holds: allowed.append(step)
+		elif not holds or step.has("regroup"): allowed.append(step)
 		elif step.has("reform"):
 			if step.has("rush"):
 				allowed.append(step)

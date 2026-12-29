@@ -1,0 +1,1127 @@
+diff --git a/FRAGMENTATION.md b/FRAGMENTATION.md
+new file mode 100644
+--- /dev/null
++++ b/FRAGMENTATION.md
+@@ -0,0 +1,60 @@
++# Dot Move physical fragmentation
++
++Built against Block-Move commit 0dc3844 on Godot 4.7.2. Use the same source revision on server and clients.
++
++## Play
++
++Select one field unit. The play panel shows Physical Cohesion, fragment count including the main body, main strength, disconnected headcount and Reform status. A thin gold halo marks detached soldiers. Select **Show fragment links** as GM to see the selected unit's connected trees, bounds and destination markers. The overlay computes links locally from visible figures.
++
++Choose **Reform** to replace the route, keep the facing and bring the formation together around the main body. **Cancel Reform** clears it. Plotting a new route also replaces it. Use the normal pause and edit rules to change an order during resolution. Reform uses the remaining movement allowance. A blocked or exhausted unit can end the move incomplete. Issue Reform again next turn if necessary. Normal regrouping runs during simulation time, including when another unit is moving. Garrison and roof-entry placement stay under the existing building rules. Commanders have no independent reform command.
++
++## Mechanics and tuning
++
++The constants at the top of `scripts/simulation/fragments.gd` control the defaults.
++
++| Constant | Default | Meaning |
++| --- | ---: | --- |
++| SEPARATION | 1.85 | Maximum connected distance in formation spacings |
++| RECONNECT | 1.40 | Distance to rejoin across a confirmed split |
++| INTERVAL | 0.5 | Simulation seconds between connectivity checks |
++| GRACE | 3.0 | Seconds of persistent separation after first observation |
++| SEPARATED | 0.25 | Fraction of all survivors required for a separated group |
++| ISOLATED | 0.10 | Minimum fraction for an isolated group |
++| TOLERANCE | 0.20 | Maximum slot error in pitches for Reform completion |
++
++The solver hashes actual positions by distance and joins neighboring figures. Verified rigid motion preserves connectivity without a rescan. The largest component takes precedence, with overlap used to retain identities and break ties. The selected unit reports 100 times main survivors divided by total survivors once a split is confirmed. Separated groups retain local offsets, isolated groups hold in contact, and stragglers target the nearest confirmed fragment center. Physical movement uses the existing terrain planner and swept discs. A narrow or blocked route can stall. Connectivity itself measures distance, so very thin walls need not break a link. There are no new damage modifiers, morale rolls, subunits or command permissions.
++
++## Changed source
++
++- `scripts/simulation/fragments.gd` handles connectivity, identity, timing, classification and destinations.
++- `scripts/simulation/soldiers.gd` handles movement, anchoring, Reform, casualties, recording and recovery of physical state.
++- `scripts/simulation/formation.gd` keeps the stationary order available in square.
++- `scripts/server.gd`, `scripts/server/scenario_manager.gd` and `scripts/server/rank_sync.gd` integrate order validation, casualty edits and optional save data. Saves without physical metadata rebuild from available offsets.
++- `scripts/main.gd` and `scripts/board.gd` add controls, status, selected-soldier halos and GM diagnostics.
++- `tests/fragmentcheck.gd` and `tests/fragmentui.gd` cover simulation and solo controls.
++
++## Verification
++
++Run Godot 4.7.2 from the project root with each argument list.
++
++```
++--headless -s tests/fragmentcheck.gd
++--headless -- --solo --fragmentui
++--headless -s tests/test_sim.gd
++--headless -s tests/perf_scale.gd
++```
++
++All 19 fragmentation and 9 UI checks passed, including a wedge splitting a screen and a rush dividing around impassable terrain from intact starting positions. Additional controlled fixtures cover grace, threshold hysteresis, multiple groups, a casualty removing a bridge, blocked returns, routing, completion, save/load and filtered playback. The 80-unit fixture used 1,600 soldiers and took 1.24 s for setup and 105 simulation ticks. The original simulation suite passed 427 checks.
++
++Other passing runs included soldier_rules, reformcheck, rankcheck, casualtycheck, ordercheck, playbackcheck, yieldcheck, charge_timing, librarycheck, volleycheck, commandercheck, buildings, contactslow, depthcheck, momentumloss, pressurecheck, maxfrontcheck, interceptcheck and inputcheck.
++
++| perf_scale case | Original ms | Modified ms |
++| --- | ---: | ---: |
++| Contact | 1638 | 1847 |
++| Rewind | 43 | 36 |
++| Large | 325 | 335 |
++| Terrain | 1387 | 1562 |
++
++Single runs on the same machine, rounded to milliseconds. All four hashes matched. These are indicative timings, not frame rates.
++
++Known failures on both builds were two frontagecheck assertions, massprogression and 39 flowcheck assertions at fixed 30 FPS. Matching failure counts do not imply identical combat details. Both live loopback attempts timed out joining the dedicated server. The solo server, permission refusal, save round trip and visibility-filtered serialization passed. Connected multiplayer and visual appearance still need in-game verification.
+diff --git a/scripts/board.gd b/scripts/board.gd
+--- a/scripts/board.gd
++++ b/scripts/board.gd
+@@ -17,6 +17,7 @@
+ var cam: Camera2D
+ var show_terrain := true
+ var mode := "orders"
++var fragment_debug := false
+ var sel_unit := -1
+ var sel_ids: Array = []
+ var sel_zone := -1
+@@ -434,7 +435,7 @@
+ 			var u: Dictionary = _units()[id]
+ 			var saved: Dictionary = _rank_positions()[id]
+ 			var g := Server.Soldiers.layout(u,ppm)
+-			if saved.slots!=g.spots or g.r!=saved.r: continue
++			if (saved.slots!=g.spots or g.r!=saved.r) and not (saved.has("physical") and saved.offsets.size()==g.spots.size()): continue
+ 			var local := (wp-Vector2(u.pos)).rotated(-float(u.rot))
+ 			for offset in saved.offsets:
+ 				if local.distance_to(offset)<=saved.r: return id
+@@ -2073,8 +2074,26 @@
+ 	if history.is_empty(): return {}
+ 	return history[mini(int(_tl_t*30),history.size()-1) if playing else -1]
+ 
++func _fragment_overlay(points: PackedVector2Array, info: Dictionary, gap: float, r: float, zoom: float):
++	var labels: PackedInt32Array = info.get("labels",PackedInt32Array())
++	var links := []
++	var parts := Server.Soldiers.Fragments.components(points,gap,labels,links)
++	for edge in links:
++		draw_line(points[edge.x],points[edge.y],Color("76edd58c"),1/zoom)
++	for part in parts:
++		var box := Rect2(points[part[0]],Vector2.ZERO)
++		for i in part: box = box.expand(points[i])
++		draw_rect(box.grow(r*1.3),Color("ffcd7399"),false,1/zoom)
++		if labels.is_empty(): continue
++		var id := labels[part[0]]
++		if info.targets.has(id):
++			var target: Vector2 = info.targets[id]
++			draw_dashed_line(box.get_center(),target,Color("ffcd73"),1/zoom,5/zoom)
++			draw_circle(target,r,Color("ffcd73"),false,1/zoom)
++
+ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float, d: float, frame: Dictionary, view: Rect2, zoom: float):
+ 	var data: Dictionary = frame.get(uid,{})
++	var info: Dictionary = data.get("physical",{})
+ 	var points := PackedVector2Array()
+ 	var angles := PackedFloat32Array()
+ 	var r: float
+@@ -2082,9 +2101,11 @@
+ 	if data.is_empty():
+ 		var g := Server.Soldiers.layout(u,_ppm())
+ 		var prev: Dictionary = _rank_positions().get(uid,{})
+-		var layout: PackedVector2Array = prev.offsets if prev.get("slots",null)==g.spots and prev.get("r",0)==g.r else g.spots
++		var split: bool = prev.has("physical") and prev.offsets.size()==g.spots.size()
++		var layout: PackedVector2Array = prev.offsets if split or (prev.get("slots",null)==g.spots and prev.get("r",0)==g.r) else g.spots
++		if split: info = prev.physical
+ 		for offset in layout: points.append(pos+offset.rotated(rot))
+-		r = g.r
++		r = minf(prev.r,g.r) if split else g.r
+ 		angles = g.get("angles",angles)
+ 	else:
+ 		points = data.p
+@@ -2101,6 +2122,12 @@
+ 	var visible_points := view.grow(r + maxf(2.0/zoom, r*0.24))
+ 	var has_data := not data.is_empty()
+ 	var line_width := maxf(1/zoom,r*0.24)
++	var selected := uid==sel_unit or uid in sel_ids
++	if selected and fragment_debug and Game.is_gm():
++		var gap: float = info.get("gap",0.0)
++		if gap<=0: gap = Server.Soldiers.Fragments.spacing(Server.Soldiers.layout(u,_ppm()))
++		_fragment_overlay(points,info,gap,r,zoom)
++		if data.has("anchor"): draw_circle(data.anchor,r*1.5,Color("76edd5"),false,2/zoom)
+ 	var normal_ring := Color("151d24")
+ 	var front_ring := Color("ffdb63")
+ 	var support_ring := Color("73eeff")
+@@ -2108,6 +2135,8 @@
+ 		var at := points[i]
+ 		if not visible_points.has_point(at): continue
+ 		var fighting: bool = has_data and data.sides[i]>=0
++		if selected and not info.is_empty() and info.targets.has(info.labels[i]):
++			draw_circle(at,r+1.5/zoom,Color("ffc576bd"))
+ 		var ring := normal_ring
+ 		if fighting: ring = front_ring if data.depths[i]==1 else support_ring
+ 		draw_circle(at,r,ring,true,-1,true)
+diff --git a/scripts/main.gd b/scripts/main.gd
+--- a/scripts/main.gd
++++ b/scripts/main.gd
+@@ -46,6 +46,8 @@
+ var lock_btns := {}
+ var btn_resolve: Button
+ var pause_button: Button
++var physical_label: Label
++var reform_button: Button
+ var rank_table: GridContainer
+ var rank_stamp := -1
+ var adjustments_label: Label
+@@ -159,7 +161,7 @@
+ 	elif args.has("join"):
+ 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
+ 	if not OS.has_feature("editor"): return
+-	for aid: String in ["building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
++	for aid: String in ["fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
+ 		if args.has(aid):
+ 			# Scripted solo checks inspect the replay immediately after resolve_turn().
+ 			Server.background_moves = false
+@@ -443,6 +445,11 @@
+ 	rush.tooltip_text = "Soldiers break formation for every move. They run to the destination at 1.5× speed, avoiding impassable terrain and units that do not yield. Ctrl + right-drag replaces plotted waypoints. Until formed, they resist pushes poorly and take +1 suggested organization damage in melee."
+ 	rush.toggled.connect(func(on: bool): board.break_ranks = on)
+ 	vb.add_child(rush)
++	physical_label = _wrapped("")
++	vb.add_child(physical_label)
++	reform_button = _button("Reform",_toggle_reform)
++	reform_button.tooltip_text = "Replace movement orders and gather around the main body. Uses the remaining movement allowance."
++	vb.add_child(reform_button)
+ 	rank_table = GridContainer.new()
+ 	rank_table.columns = 6
+ 	rank_table.tooltip_text = "Mom. = momentum. Clear movement adds acceleration per MU. Crossing another unit costs half its mass per MU. A stationary turn halves momentum."
+@@ -535,6 +542,13 @@
+ 	max_frontage = _player_option(vb,7,"max_frontage","Seek maximum frontage",
+ 		"Spread rear ranks along the enemy line and around its ends. More soldiers can fight directly, but fewer remain behind to resist a push.")
+ 	if gm:
++		var debug := CheckBox.new()
++		debug.text = "Show fragment links"
++		debug.button_pressed = board.fragment_debug
++		debug.toggled.connect(func(on: bool):
++			board.fragment_debug = on
++			board.queue_redraw())
++		vb.add_child(debug)
+ 		cb_auto_resolve = CheckBox.new()
+ 		cb_auto_resolve.text = "Resolve as soon as every side in play has locked"
+ 		cb_auto_resolve.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+@@ -546,12 +560,39 @@
+ 	vb.add_child(_wrapped(HELP_ORDERS))
+ 
+ 
++func _toggle_reform():
++	var uid := board.sel_unit
++	if not Game.can_control(uid): return
++	var steps: Array = Game.get_orders(uid).steps
++	var cancel: bool = not steps.is_empty() and steps[0].has("regroup")
++	Game.edit_orders({uid:{"steps":[] if cancel else [{"p":Game.state.units[uid].pos,"regroup":true}]}})
++
++func _physical_status(frame: Dictionary):
++	var uid := board.sel_unit
++	var unit: Dictionary = Game.state.units.get(uid,{})
++	physical_label.visible = not unit.is_empty() and board.sel_ids.size()<=1
++	reform_button.visible = physical_label.visible and Game.can_control(uid) and unit.role!="commander" and not unit.has("garrison")
++	if not physical_label.visible: return
++	var row: Dictionary = frame.get(uid,board._rank_positions().get(uid,{}))
++	var data: Dictionary = row.get("physical",{})
++	var total: int = row.p.size() if row.has("p") else unit.get("soldiers",30)
++	var count: int = data.get("count",1)
++	var strength: int = data.strength if count>1 else total
++	var steps: Array = Game.get_orders(uid).steps
++	var queued: bool = not steps.is_empty() and steps[0].has("regroup")
++	reform_button.text = "Cancel Reform" if queued else "Reform"
++	var status: String = row.get("rally","Regrouping" if count>1 else "Idle")
++	if queued and Game.state.phase in ["plot","paused"]: status = "Ordered"
++	if Defs.is_routing(unit): status = "Routing"
++	physical_label.text = "Physical Cohesion  %.1f%%   ·   Fragments  %d\nMain body  %d/%d   ·   Disconnected  %d\nReform  %s" % [100.0*strength/maxi(total,1),count,strength,total,total-strength,status]
++
+ func _process(_delta: float):
+ 	if not is_instance_valid(rank_table): return
+ 	var frame: Dictionary = board.rank_frame()
+ 	var stamp: int = Game.rev*100000 + (int(board._tl_t*30) if board.playing else 0)
+ 	if stamp==rank_stamp: return
+ 	rank_stamp = stamp
++	_physical_status(frame)
+ 	var rows := [["Formation","Front","Left","Right","Rear","Mom."]]
+ 	var colors := [Color("ffdb76")]
+ 	for uid in Game.state.units:
+@@ -1159,6 +1200,7 @@
+ 
+ 	var uid := board.sel_unit
+ 	var has_unit: bool = st["units"].has(uid)
++	if is_instance_valid(physical_label): _physical_status(board.rank_frame())
+ 	var who := Defs.allies_text(st.get("allies", []))
+ 	lbl_allies.text = "Allies: %s" % who if who != "" else "Every side is against every other."
+ 	var grp: Array = board.group()
+diff --git a/scripts/server.gd b/scripts/server.gd
+--- a/scripts/server.gd
++++ b/scripts/server.gd
+@@ -925,6 +925,10 @@
+ 
+ func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
+ 	var clean := _clean_orders(o)
++	if not clean.steps.is_empty() and clean.steps[0].has("regroup"):
++		var unit: Dictionary = state.units[uid]
++		if unit.has("garrison") or unit.role=="commander" or Defs.is_routing(unit): return
++		clean.steps[0].p = unit.pos
+ 	if state.phase=="plot" and state.units[uid].has("commander") and o.get("detach")==true:
+ 		clean["detach"] = true
+ 	if state.units[uid].role=="commander":
+@@ -1699,6 +1703,22 @@
+ 	if before==u.soldiers: return
+ 	if rank_run!=null and rank_run.groups.has(uid):
+ 		rank_positions[uid] = rank_run.reduce_strength(u,Sim.make_world(state).ppm)
++	elif rank_positions.get(uid,{}).has("physical") and rank_positions[uid].offsets.size()==before:
++		# Plot-phase casualty edits have no running solver. Retire the last
++		# saved slots and keep every survivor at its actual position.
++		var prior: Dictionary = rank_positions[uid]
++		var g := Soldiers.layout(u,Sim.make_world(state).ppm)
++		g.n = u.soldiers
++		g.physical = prior.physical
++		g.clock = prior.physical.clock
++		var offsets: PackedVector2Array = prior.offsets.slice(0,g.n)
++		var points := PackedVector2Array()
++		for at in offsets: points.append(u.pos+at.rotated(u.rot))
++		Soldiers.Fragments.sample(g,points,0.0)
++		rank_positions[uid] = {"slots":g.spots,"offsets":offsets,"loose":prior.get("loose",false),"r":g.r}
++		if g.has("physical"):
++			g.physical.clock = g.clock
++			rank_positions[uid].physical = g.physical
+ 	else:
+ 		rank_positions.erase(uid)
+ 
+diff --git a/scripts/server/rank_sync.gd b/scripts/server/rank_sync.gd
+--- a/scripts/server/rank_sync.gd
++++ b/scripts/server/rank_sync.gd
+@@ -1,4 +1,5 @@
+ extends RefCounted
++const Fragments = preload("../simulation/fragments.gd")
+ 
+ # Always filter before serializing. Clients never simulate or receive hidden units.
+ static func visible(frame: Dictionary, allowed: Dictionary) -> Dictionary:
+@@ -97,4 +98,12 @@
+ 				break
+ 		if valid:
+ 			result[uid] = {"slots":row.slots,"offsets":row.offsets,"r":row.r,"loose":row.get("loose")==true}
++			if Fragments.valid(row.get("physical"),row.slots.size()):
++				var data: Dictionary = row.physical
++				var g := {"n":row.slots.size(),"pitch":row.r*2,"spots":row.slots,"widths":[],
++					"physical":{"main":data.main,"clock":data.clock,"ages":data.ages,"labels":data.labels}}
++				var points := PackedVector2Array()
++				for offset in row.offsets: points.append(units[uid].pos+offset.rotated(units[uid].rot))
++				Fragments.rebuild(g,points)
++				result[uid].physical = g.physical
+ 	return result
+diff --git a/scripts/server/scenario_manager.gd b/scripts/server/scenario_manager.gd
+--- a/scripts/server/scenario_manager.gd
++++ b/scripts/server/scenario_manager.gd
+@@ -24,7 +24,9 @@
+ 				"back": s.get("back") == true,
+ 				"face": float(face) if Defs.num_valid(face) else null,
+ 			})
+-			if s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
++			if s.get("regroup")==true:
++				steps[-1] = {"p":s.p,"face":null,"back":false,"regroup":true}
++			elif s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
+ 				steps[-1].buildings = [s.buildings[0]]
+ 				steps[-1].assault = s.assault
+ 				steps[-1].face = null
+@@ -45,6 +47,8 @@
+ 			elif s.get("reform") is int and (steps[-1].face!=null or s.get("rush")==true):
+ 				steps[-1]["reform"] = clampi(s.reform, 1, 120)
+ 				if s.get("rush")==true: steps[-1]["rush"] = true
++	# A replacement route supersedes a stationary Reform.
++	if steps.size()>1: steps = steps.filter(func(step): return not step.has("regroup"))
+ 	var fire := {"mode": "none"}
+ 	var rf = o.get("fire")
+ 	if rf is Dictionary:
+diff --git a/scripts/simulation/formation.gd b/scripts/simulation/formation.gd
+--- a/scripts/simulation/formation.gd
++++ b/scripts/simulation/formation.gd
+@@ -71,7 +71,7 @@
+ 		if is_change(step):
+ 			if step.has("shape_order"): holds = step.shape_order=="square"
+ 			allowed.append(step)
+-		elif not holds: allowed.append(step)
++		elif not holds or step.has("regroup"): allowed.append(step)
+ 		elif step.has("reform"):
+ 			if step.has("rush"):
+ 				allowed.append(step)
+diff --git a/scripts/simulation/fragments.gd b/scripts/simulation/fragments.gd
+new file mode 100644
+--- /dev/null
++++ b/scripts/simulation/fragments.gd
+@@ -0,0 +1,197 @@
++extends RefCounted
++
++# Distances in formation spacings, times in simulation seconds.
++const SEPARATION := 1.85
++const RECONNECT := 1.40
++const INTERVAL := 0.5
++const GRACE := 3.0
++const SEPARATED := 0.25
++const ISOLATED := 0.10
++const TOLERANCE := 0.20
++
++static func kind(count: int, total: int) -> String:
++	if count >= total * SEPARATED: return "Separated"
++	if count >= total * ISOLATED: return "Isolated"
++	return "Stragglers"
++
++# The pitch is the smaller axis. Include row depth and actual file spacing
++# for stretched lines. Square ranks already share a single pitch.
++static func spacing(g: Dictionary) -> float:
++	var gap: float = g.pitch
++	if not g.has("angles"):
++		var start := 0
++		for width in g.widths:
++			if width>1: gap = maxf(gap,g.spots[start].distance_to(g.spots[start+1]))
++			if start>0: gap = maxf(gap,absf(g.spots[start].x-g.spots[start-1].x))
++			start += width
++	return gap
++
++static func root(parent: PackedInt32Array, i: int) -> int:
++	while i!=parent[i]:
++		parent[i] = parent[parent[i]]
++		i = parent[i]
++	return i
++
++# Local indices in the solver's packed order. Debug drawing can request
++# the spanning forest without adding any edges to network playback.
++static func components(points: PackedVector2Array, gap: float, labels: PackedInt32Array, links: Variant = null) -> Array:
++	var grid := {}
++	var parent := PackedInt32Array()
++	var reach := gap*SEPARATION
++	var join := gap*RECONNECT
++	for i in points.size():
++		parent.append(i)
++		var key := Vector2i((points[i]/reach).floor())
++		for x in range(key.x-1,key.x+2):
++			for y in range(key.y-1,key.y+2):
++				var bucket: Variant = grid.get(Vector2i(x,y))
++				if bucket==null: continue
++				for j: int in bucket:
++					var limit := reach if labels.is_empty() or labels[i]==labels[j] else join
++					if points[i].distance_squared_to(points[j])>limit*limit: continue
++					var a := root(parent,i)
++					var b := root(parent,j)
++					if a==b: continue
++					parent[a] = b
++					if links!=null: links.append(Vector2i(i,j))
++		if not grid.has(key): grid[key] = []
++		grid[key].append(i)
++	var groups := {}
++	for i in points.size():
++		var id := root(parent,i)
++		if not groups.has(id): groups[id] = []
++		groups[id].append(i)
++	return groups.values()
++
++static func valid(data: Variant, n: int) -> bool:
++	if not data is Dictionary or not data.get("labels") is PackedInt32Array or not data.get("ages") is PackedFloat32Array: return false
++	if data.labels.size()!=n or data.ages.size()!=n or not data.get("main") is int: return false
++	if not data.get("clock") is float or not (data.clock>=0 and data.clock<INTERVAL): return false
++	for i in n:
++		if data.labels[i]<0 or data.labels[i]>100000000 or not (data.ages[i]>=0 and data.ages[i]<=GRACE): return false
++	return data.main in data.labels
++
++static func save(g: Dictionary) -> Dictionary:
++	var data: Dictionary = g.physical.duplicate(true)
++	data.clock = g.get("clock",0.0)
++	# positions() serializes by assigned slot, unlike live playback.
++	for k in g.n:
++		var i: int = g.assignment[k]-g.start
++		data.labels[k] = g.physical.labels[i]
++		data.ages[k] = g.physical.ages[i]
++	return data
++
++static func sample(g: Dictionary, points: PackedVector2Array, elapsed: float) -> void:
++	var old: Dictionary = g.get("physical",{})
++	var prior: PackedInt32Array = old.get("labels",PackedInt32Array())
++	var gap := spacing(g)
++	# Only confirmed breaks need the smaller join radius.
++	var parts := components(points,gap,prior if old.get("count",1)>1 else PackedInt32Array())
++	if parts.size()==1:
++		g.erase("physical")
++		g.erase("parts")
++		g.erase("return_path")
++		return
++	var main: int = old.get("main",0)
++	var votes := []
++	var next := 1
++	for part in parts:
++		var counts := {}
++		for i in part:
++			var id := prior[i] if not prior.is_empty() else 0
++			counts[id] = counts.get(id,0)+1
++			next = maxi(next,id+1)
++		votes.append(counts)
++	var order := range(parts.size())
++	order.sort_custom(func(a,b):
++		if parts[a].size()!=parts[b].size(): return parts[a].size()>parts[b].size()
++		return votes[a].get(main,0)>votes[b].get(main,0))
++	var labels := PackedInt32Array()
++	var ages := PackedFloat32Array()
++	labels.resize(g.n)
++	ages.resize(g.n)
++	var used := {}
++	var old_main_age := 0.0
++	for k in order:
++		var best := 0
++		var chosen := -1
++		for id in votes[k]:
++			if not used.has(id) and votes[k][id]>best:
++				best = votes[k][id]
++				chosen = id
++		if chosen<0:
++			chosen = next
++			next += 1
++		used[chosen] = true
++		if k==order[0]:
++			main = chosen
++			# A casualty or merger can promote a previously detached body.
++			if not old.is_empty() and main!=old.main:
++				for i in parts[k]:
++					if prior[i]==main: old_main_age = maxf(old_main_age,old.ages[i])
++		for i in parts[k]:
++			labels[i] = chosen
++			if chosen!=main and not prior.is_empty():
++				if prior[i]!=old.main:
++					ages[i] = minf(GRACE,old.ages[i]+elapsed)
++				elif main!=old.main:
++					ages[i] = minf(GRACE,old_main_age+elapsed)
++	g.physical = {"labels":labels,"ages":ages,"main":main,"clock":0.0}
++	rebuild(g,points)
++
++static func rebuild(g: Dictionary, points: PackedVector2Array):
++	var data: Dictionary = g.physical
++	var parts := {}
++	for i in points.size():
++		var id: int = data.labels[i]
++		if not parts.has(id): parts[id] = {"members":[],"center":Vector2.ZERO,"ready":false}
++		var part: Dictionary = parts[id]
++		part.members.append(i)
++		part.center += points[i]
++		if data.ages[i]>=GRACE: part.ready = true
++	var body: Dictionary = parts[data.main]
++	for id in parts:
++		var part: Dictionary = parts[id]
++		part.center /= part.members.size()
++		part.kind = "Main" if id==data.main else kind(part.members.size(),g.n)
++		if part.kind=="Separated":
++			part.offsets = {}
++			for k in part.members: part.offsets[k] = points[k]-part.center
++	g.parts = parts
++	data.strength = body.members.size()
++	data.count = 1
++	data.gap = spacing(g)
++	data.targets = {}
++	var centers := []
++	var need_nearest := false
++	for part in parts.values():
++		if part.ready or part.kind=="Main": centers.append(part)
++		if part.ready and part.kind=="Stragglers": need_nearest = true
++	if need_nearest:
++		# Sweep outwards on the widest axis. Once the projected gap
++		# exceeds the best distance, no further center can win.
++		var box := Rect2(body.center,Vector2.ZERO)
++		for part in centers: box = box.expand(part.center)
++		var axis := box.size.max_axis_index()
++		centers.sort_custom(func(a,b): return a.center[axis]<b.center[axis])
++		for index in centers.size():
++			var part: Dictionary = centers[index]
++			if part.kind!="Stragglers": continue
++			var best: float = part.center.distance_squared_to(body.center)
++			for step in [-1,1]:
++				var j: int = index+step
++				while j>=0 and j<centers.size():
++					var candidate: Vector2 = centers[j].center
++					var dx: float = candidate[axis]-part.center[axis]
++					if dx*dx>=best: break
++					var distance: float = candidate.distance_squared_to(part.center)
++					if distance<best:
++						part.target = candidate
++						best = distance
++					j += step
++	for id in parts:
++		var part: Dictionary = parts[id]
++		if id==data.main or not part.ready: continue
++		data.count += 1
++		if not part.has("target"): part.target = body.center
++		data.targets[id] = part.target
+diff --git a/scripts/simulation/soldiers.gd b/scripts/simulation/soldiers.gd
+--- a/scripts/simulation/soldiers.gd
++++ b/scripts/simulation/soldiers.gd
+@@ -7,6 +7,7 @@
+ const Terrain = preload("terrain_effects.gd")
+ const Movement = preload("movement.gd")
+ const Melee = preload("melee.gd")
++const Fragments = preload("fragments.gd")
+ const DWELL := 6
+ const CONTACT_SPEED := 0.4
+ const CONTACT_SECONDS := 1
+@@ -347,7 +348,11 @@
+ 			if not Types.friends(ctx.wd,m,other): g.enemy[other.id] = true
+ 		groups[m.id] = g
+ 		var prior: Dictionary = previous.get(m.id,{})
+-		var carry: bool = prior.get("slots",null)==g.spots and prior.get("r",0)==g.r
++		var carried_split: bool = Fragments.valid(prior.get("physical"),g.n) and prior.get("offsets",[]).size()==g.n
++		var carry: bool = carried_split or (prior.get("slots",null)==g.spots and prior.get("r",0)==g.r)
++		# Organisation changes can alter radius and spacing between turns.
++		# Keep split soldiers in place and grow their discs as space opens.
++		if carried_split: g.r = minf(g.r,prior.r)
+ 		g.loose = m.rout or (carry and prior.get("loose",false))
+ 		for k in g.n:
+ 			var at: Vector2 = prior.offsets[k] if carry else g.spots[k]
+@@ -357,6 +362,13 @@
+ 			radius.append(g.r)
+ 			cell = maxf(cell,g.r*5)
+ 		if m.u.has("garrison"): _hold_building(m,g)
++		elif carry:
++			if carried_split:
++				g.physical = prior.physical.duplicate(true)
++				g.clock = g.physical.clock
++				Fragments.rebuild(g,p.slice(g.start,g.start+g.n))
++			else:
++				Fragments.sample(g,p.slice(g.start,g.start+g.n),0.0)
+ 	shove.resize(p.size())
+ 	capture(ctx,[])
+ 
+@@ -391,6 +403,7 @@
+ 		for i in g.assignment:
+ 			offsets.append((p[i]-m.pos).rotated(-m.rot))
+ 		result[m.id] = {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
++		if g.has("physical"): result[m.id].physical = Fragments.save(g)
+ 	return result
+ 
+ # Retire figures from the end of this group's packed range. Other groups
+@@ -424,15 +437,20 @@
+ 	for i in g.assignment:
+ 		radius[i] = g.r
+ 		offsets.append((p[i]-u.pos).rotated(-u.rot))
++	if not u.has("garrison"): Fragments.sample(g,p.slice(g.start,g.start+g.n),0.0)
+ 	if not history.is_empty() and history[-1].has(u.id):
+ 		var row: Dictionary = history[-1][u.id]
+ 		for field in ["p","sides","depths"]: row[field] = row[field].slice(0,g.n)
+ 		row.r = g.r
++		row.erase("physical")
++		if g.has("physical"): row.physical = g.physical
+ 		if g.has("angles"): row.angles = assigned_angles(g)
+ 		row.counts = [0,0,0,0]
+ 		for side in row.sides:
+ 			if side>=0: row.counts[side] += 1
+-	return {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
++	var saved := {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
++	if g.has("physical"): saved.physical = Fragments.save(g)
++	return saved
+ 
+ func neighbors(skip_groups: Dictionary = {}, short_reach := false) -> Array:
+ 	var count := p.size()
+@@ -690,9 +708,9 @@
+ 		elif Movement.Planner._clear(g.run_world,probe,p[i],target,0.0):
+ 			path = [{"p":target}]
+ 		else:
+-			path = Movement.Planner.route(ctx.wd,probe,target,m.route_blocks,false)
++			path = Movement.Planner.route(ctx.wd,probe,target,g.get("blocks",m.route_blocks),false)
+ 		if path.is_empty():
+-			var fallback := Movement.Planner.approach(ctx.wd,probe,target,m.route_blocks,false)
++			var fallback := Movement.Planner.approach(ctx.wd,probe,target,g.get("blocks",m.route_blocks),false)
+ 			routes[i] = {"failed":true,"target":target,"fallback":fallback}
+ 			return fallback
+ 		routes[i] = path
+@@ -883,6 +901,18 @@
+ 		if subdivisions>1: _refresh_pairs(rigid,near,pairs)
+ 	_advance_rigid(ctx,rigid)
+ 	_resolve_centers(ctx,rigid)
++	for m: Types.Mover in ctx.movers:
++		var g: Dictionary = groups[m.id]
++		if g.has("cells") or g.has("entering"):
++			g.erase("parts")
++			g.erase("physical")
++			continue
++		# A verified rigid transform preserves every edge.
++		if rigid.has(m.id) or g.n<2: continue
++		g.clock = g.get("clock",0.0)+Movement.DT
++		if g.clock+0.000001>=Fragments.INTERVAL:
++			g.clock = maxf(0,g.clock-Fragments.INTERVAL)
++			Fragments.sample(g,p.slice(g.start,g.start+g.n),Fragments.INTERVAL)
+ 	capture(ctx,pairs,near)
+ 
+ 
+@@ -903,6 +933,33 @@
+ 	var resize_discs := false
+ 	var short_reach := true
+ 
++
++func _start_rally(m: Types.Mover, g: Dictionary):
++	g.rally = true
++	g.on_slots = false
++	g.reforming = false
++	g.dressing = false
++	g.lag = Vector2.ZERO
++	g.anchor = m.pos
++	if g.has("physical"):
++		g.anchor = Vector2.ZERO
++		var members: Array = g.parts[g.physical.main].members
++		for k in members: g.anchor += p[g.start+k]/members.size()
++	assign_slots(g,m.rot)
++
++func _finish_rally(m: Types.Mover, g: Dictionary):
++	var aligned := not g.has("physical")
++	if aligned:
++		for i in g.assignment:
++			if p[i].distance_to(g.anchor+local_slot[i].rotated(m.rot))>g.pitch*Fragments.TOLERANCE:
++				aligned = false
++				break
++	if aligned or m.budget<=0:
++		g.rally = false
++		g.rally_result = "Complete" if aligned else "Incomplete"
++		m.done = true
++		m.si = m.steps.size()
++		if aligned: g.loose = false
+ 
+ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots: PackedFloat32Array) -> SweepFlags:
+ 	var flags := SweepFlags.new()
+@@ -931,6 +988,9 @@
+ 		var rushing: bool = not g.dressing and order.get("rush",false) and not m.halted and not m.done and m.budget>0
+ 		var origin := m.pos
+ 		prev_rots[mi] = m.rot
++		var rally: bool = order.has("regroup") and not m.rout and not Defs.is_routing(m.u) and not m.halted and not m.done and m.charge<0
++		if rally and not g.get("rally",false): _start_rally(m,g)
++		if not rally: g.rally = false
+ 		var at_front: bool = order.has("reform") and m.stage==2 and m.via.is_empty()
+ 		if rushing:
+ 			# Keep route timing independent of the scattered soldiers' centroid.
+@@ -945,10 +1005,16 @@
+ 			m.pos = g.guide
+ 			origin = m.pos
+ 		origins[mi] = origin
+-		if not g.dressing:
++		if rally:
++			m.progressed = true
++			m.acted = true
++			g.rally_stride = minf(m.speed()*dt,m.budget*m.allowance())*ctx.wd.ppm*(1.0-float(m.ti.pen))
++			if m.allowance()<=0 or m.speed()<=0: m.budget = 0.0
++			else: m.budget = maxf(0,m.budget-m.speed()*dt/m.allowance())
++		elif not g.dressing:
+ 			Movement._act(m,ctx.wd,[],dt)
+ 			if rushing: g.guide = m.pos
+-			if m.si>leg and m.si==m.steps.size() and not m.steps[-1].has("assault") and m.steps[-1].has("buildings") and m.pos.distance_to(m.steps[-1].p)<0.01:
++			if not g.has("physical") and m.si>leg and m.si==m.steps.size() and not m.steps[-1].has("assault") and m.steps[-1].has("buildings") and m.pos.distance_to(m.steps[-1].p)<0.01:
+ 				_enter(ctx,m,g,m.steps[-1])
+ 			elif m.si>leg: g.approach = m.pos
+ 			if is_change(order) and m.si>leg:
+@@ -976,6 +1042,7 @@
+ 			var rate := Movement.RUSH_SPEED if rushing or (g.dressing and g.fast) else 1.0
+ 			g.stride = m.speed()*ctx.wd.ppm*dt*rate*(1.0-float(m.ti.pen))
+ 		if g.reforming and m.budget<=0 and g.setting_ticks==0: g.stride = g.march
++		if rally: g.stride = g.rally_stride
+ 		# Steering checks empty spots beyond contact.
+ 		if m.u.get("snap",false) or g.has("cells"):
+ 			flags.short_reach = false
+@@ -1019,7 +1086,7 @@
+ 	for mi in mover_count:
+ 		var m: Types.Mover = ctx.movers[mi]
+ 		var g: Dictionary = groups[m.id]
+-		if g.loose or g.reforming or g.dressing or g.running or m.rout or g.has("yield_origin"):
++		if g.rally or g.has("physical") or g.loose or g.reforming or g.dressing or g.running or m.rout or g.has("yield_origin"):
+ 			g.on_slots = false
+ 			continue
+ 		if not is_equal_approx(g.r,g.target_r) or joining.has(m.id) or joining_targets.has(m.id):
+@@ -1080,7 +1147,12 @@
+ 		var largest := 0.0
+ 		for other: Types.Mover in ctx.movers:
+ 			var body: Dictionary = groups[other.id]
+-			largest = maxf(largest,other.rad+body.stride+body.r*2.5+2.0)
++			# Outlying discs can lie far outside the nominal unit footprint.
++			body.extent = other.rad
++			if not rigid.has(other.id):
++				for i in body.assignment:
++					body.extent = maxf(body.extent,other.pos.distance_to(p_arr[i])+body.r)
++			largest = maxf(largest,body.extent+body.stride+body.r*2.5+2.0)
+ 		for mi in mover_count:
+ 			var a: Types.Mover = ctx.movers[mi]
+ 			if not rigid.has(a.id): continue
+@@ -1094,7 +1166,7 @@
+ 				var d2 := ap.distance_squared_to(b.pos)
+ 				if d2>limit: continue
+ 				var gb: Dictionary = groups[b.id]
+-				var reach: float = ar+b.rad+gb.stride+gb.r*2.5+1.0
++				var reach: float = ar+gb.extent+gb.stride+gb.r*2.5+1.0
+ 				if d2<=reach*reach:
+ 					dropped.append(a.id)
+ 					break
+@@ -1103,6 +1175,45 @@
+ 			groups[id].on_slots = false
+ 	return rigid
+ 
++
++# Override only voluntary goals. Shoves, contact and the swept collision
++# solver still run for every figure, including defenders holding their ground.
++func _regroup(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, near: Array, goals: PackedVector2Array):
++	var data: Dictionary = g.physical
++	if data.count<2 and not g.get("rally",false): return
++	if m.rout or Defs.is_routing(m.u) or g.crossing or g.has("entering") or g.has("cells"): return
++	if not g.has("return_path") or g.get("clock",0.0)<Movement.DT:
++		var blocks := Movement.Charge._live_blocks(ctx,m,true)
++		var probe := Movement.Planner.runner(m,m.pos,g.r)
++		g.return_path = {"routes":{},"blocks":blocks,"run_world":Movement.Planner._planning_world(ctx.wd,probe,blocks)}
++	var nav: Dictionary = g.return_path
++	var speed := m.speed()*Movement.DT*_contact_speed(g,ctx.tick)*ctx.wd.ppm
++	if m.allowance()<=0: speed = 0.0
++	var body: Dictionary = g.parts[data.main]
++	for id in g.parts:
++		var part: Dictionary = g.parts[id]
++		if id==data.main or (not part.ready and not g.get("rally",false)): continue
++		var defend := false
++		if part.kind=="Isolated":
++			for k in part.members:
++				var i: int = g.start+k
++				for j in near[i]:
++					if g.enemy.has(ids[j]) and p[i].distance_to(p[j])<=(radius[i]+radius[j])*1.16:
++						defend = true
++						break
++				if defend: break
++		var target: Vector2 = part.get("target",body.center)
++		for k in part.members:
++			var i: int = g.start+k
++			if defend:
++				goals[i] = p[i]
++				continue
++			var dest := target
++			if part.kind=="Separated":
++				# Translate the local cluster, preserving its internal offsets.
++				dest += part.offsets[k]
++			g.return_speed[i] = speed*(1.0-float(Terrain.terrain_info(ctx.wd,p[i],m.u).pen))
++			goals[i] = dest if nav.run_world.imp.is_empty() else run_goal(ctx,m,nav,i,dest)
+ 
+ func _plan_steps(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: PackedVector2Array) -> int:
+ 	var subdivisions := 1
+@@ -1118,14 +1229,14 @@
+ 		update_radius(g,near)
+ 		var aim: Variant = order.get("face",null)
+ 		var facing: float = float(aim) if rushing and aim!=null else m.rot
+-		if (g.reforming or g.has("yield_origin")) and ctx.tick%4==0: uncross(g,facing)
++		if (g.rally or g.reforming or g.has("yield_origin")) and ctx.tick%4==0: uncross(g,facing)
+ 		var center: Vector2 = m.pos+g.lag
+ 		if g.has("yield_origin"):
+ 			if g.march>0.0031622776:
+ 				g.yield_origin = m.pos
+ 			else:
+ 				center = g.yield_origin
+-		if g.dressing: center = g.anchor
++		if g.dressing or g.rally: center = g.anchor
+ 		elif rushing: center = order.p
+ 		subdivisions = maxi(subdivisions,ceili(g.stride*(1.12 if g.running else 1.0)/(g.r*0.55)))
+ 		var navigating: bool = g.has("entering") or rushing or (g.dressing and g.fast)
+@@ -1151,6 +1262,12 @@
+ 					goals[i] = run_goal(ctx,m,g,i,goals[i])
+ 	subdivisions = _yield_files(ctx,goals,subdivisions)
+ 	steer(ctx,near,goals)
++	for m: Types.Mover in ctx.movers:
++		var g: Dictionary = groups[m.id]
++		if g.has("return_speed"): g.erase("return_speed")
++		if g.has("physical"):
++			g.return_speed = {}
++			_regroup(ctx,m,g,near,goals)
+ 	return subdivisions
+ 
+ 
+@@ -1237,7 +1354,7 @@
+ 		for m: Types.Mover in ctx.movers:
+ 			if rigid.has(m.id): continue
+ 			var body: Dictionary = groups[m.id]
+-			if body.reforming or body.loose or body.running:
++			if body.has("physical") or body.reforming or body.loose or body.running:
+ 				all_rigid = false
+ 				break
+ 	# Isolated ranks can reuse a single grid across several sweeps.
+@@ -1318,6 +1435,7 @@
+ 	var g: Dictionary
+ 	var group_stride := 0.0
+ 	var running := false
++	var returning: Dictionary
+ 	var run_world: Types.World
+ 	var gaps := PackedVector2Array()
+ 	var clearances := PackedFloat64Array()
+@@ -1327,17 +1445,20 @@
+ 			g = groups[mid_i]
+ 			group_stride = g.stride
+ 			running = g.running
++			returning = g.get("return_speed",{})
+ 			run_world = g.get("run_world",ctx.wd)
+ 			last_id = mid_i
+ 		var stride := group_stride
+ 		# Stable individual paces break up even a straight run to an identical line.
+ 		if running: stride *= 0.88+0.02*((i*7+mid_i)%13)
++		var returning_now: bool = returning.has(i) and not g.crossing
++		if returning_now: stride = minf(stride,returning[i])
+ 		var origin := p_arr[i]
+ 		var ri := r_arr[i]
+ 		var aim := goals[i]-origin
+ 		var delta := (aim.limit_length(stride/subdivisions)+shove[i]/subdivisions).limit_length(ri*0.55)
+ 		if delta.length_squared()>0.00001:
+-			var world := run_world
++			var world: Types.World = g.return_path.run_world if returning_now else run_world
+ 			var has_imp_w := wd_has_imp if world == ctx.wd else not world.imp.is_empty()
+ 			# A moving blocker can overtake a runner. Allow them to leave
+ 			# its footprint while retaining physical soldier collisions.
+@@ -1443,10 +1564,20 @@
+ 			for k in g.n: p[g.start+k] = g.cells[k].p
+ 		elif not rigid.has(m.id):
+ 			mean = Vector2.ZERO
+-			for i in range(g.start,g.start+g.n):
+-				mean += (p[i] if m.rout else p[i]-local_slot[i].rotated(m.rot))/g.n
++			if g.has("physical") and g.physical.count>1 and not m.rout and not g.crossing:
++				# Only the main body's slot errors steer the command reference.
++				var members: Array = g.parts[g.physical.main].members
++				for k in members:
++					var i: int = g.start+k
++					mean += (p[i]-local_slot[i].rotated(m.rot))/members.size()
++			else:
++				for i in range(g.start,g.start+g.n):
++					mean += (p[i] if m.rout else p[i]-local_slot[i].rotated(m.rot))/g.n
+ 			g.lag = (g.lag+m.pos-mean).limit_length(minf(m.d*0.65,g.r*5)) if g.march>0.001 else Vector2.ZERO
+-		if not m.rout and (g.dressing or g.loose):
++		if g.rally and not g.crossing:
++			mean = g.anchor
++			_finish_rally(m,g)
++		elif not m.rout and (g.dressing or g.loose):
+ 			var desired: Vector2 = g.anchor if g.dressing else g.get("yield_origin",mean)
+ 			var error := 0.0
+ 			for i in g.assignment:
+@@ -1600,7 +1731,7 @@
+ 	if fights.is_empty(): return
+ 	for m: Types.Mover in ctx.movers:
+ 		var g: Dictionary = groups[m.id]
+-		if g.loose or g.dressing or m.rout: continue
++		if g.rally or g.loose or g.dressing or m.rout: continue
+ 		if m.u.get("max_frontage",false) and not Geometry.is_square(m.u) and g.widths.size()>1 and ctx.by_id.has(g.contact_target):
+ 			_spread_front(m,g,groups[g.contact_target],goals)
+ 		if not m.u.get("snap",false) or g.cohesion==10: continue
+@@ -1771,6 +1902,11 @@
+ 				table[key].count += 1
+ 			g_depths = depths.slice(g.start,g.start+g.n)
+ 		frame[m.id] = {"momentum":g.momentum,"p":p.slice(g.start,g.start+g.n),"sides":sides,"depths":g_depths,"counts":counts,"r":g.r,"loose":g.loose}
++		if g.has("physical"): frame[m.id].physical = g.physical
++		if g.get("rally",false):
++			frame[m.id].rally = "Reforming"
++			frame[m.id].anchor = g.anchor
++		elif g.has("rally_result"): frame[m.id].rally = g.rally_result
+ 		if g.has("angles") and not m.rout: frame[m.id].angles = assigned_angles(g)
+ 	for key in table:
+ 		var hit: Dictionary = table[key]
+diff --git a/tests/fragmentcheck.gd b/tests/fragmentcheck.gd
+new file mode 100644
+--- /dev/null
++++ b/tests/fragmentcheck.gd
+@@ -0,0 +1,166 @@
++extends SceneTree
++
++const Defs = preload("res://scripts/defs.gd")
++const Sim = preload("res://scripts/sim.gd")
++const Ranks = preload("res://scripts/simulation/soldiers.gd")
++const F = Ranks.Fragments
++const Sync = preload("res://scripts/server/rank_sync.gd")
++const Scenario = preload("res://scripts/server/scenario_manager.gd")
++var failures := 0
++
++func check(ok: bool, label: String):
++	if not ok: failures += 1
++	print("PASS " if ok else "FAIL ",label)
++
++func army(count := 1) -> Dictionary:
++	var st := Defs.new_state()
++	st.map.merge({"w":6000,"h":4000,"width_mu":300},true)
++	for i in count:
++		var u := Defs.new_unit(i+1,"red",Vector2(500+i%10*500,500+i/10*450))
++		u.merge({"rot":0.0,"speed":2.0,"move":14.0,"soldiers":20,"w":5.0,"d":4.0,"rank_depth":4},true)
++		st.units[i+1] = u
++	return st
++
++func start(st: Dictionary, saved := {}):
++	var ctx := Sim.start_move(st)
++	ctx.ranks = Ranks.new()
++	ctx.ranks.setup(ctx,saved)
++	return ctx
++
++# Fixture positions only. No generated fragment IDs or synthetic battle events.
++func split(st: Dictionary, distance := 100.0) -> Dictionary:
++	var saved := {}
++	for id in st.units:
++		var shape := Ranks.layout(st.units[id],20)
++		var offsets: PackedVector2Array = shape.spots.duplicate()
++		for k in range(15,20): offsets[k].x -= distance
++		saved[id] = {"offsets":offsets,"slots":shape.spots,"r":shape.r}
++	return saved
++
++func advance(ctx, ticks: int):
++	for tick in ticks:
++		for m in ctx.movers:
++			m.pre_pos = m.pos
++			m.pre_rot = m.rot
++		ctx.ranks.act(ctx,true)
++		ctx.tick += 1
++
++func battlefield(obstacle: bool):
++	var st := Defs.new_state()
++	preload("res://scripts/simulation/soldier_demo.gd").populate(st)
++	st.units.erase(3)
++	st.units.erase(4)
++	st.map.w = 2000
++	st.map.width_mu = 100
++	st.units[2].pos = Vector2(710,200)
++	st.units[2].move = 40
++	st.units[2].speed = 2
++	st.units[2].avoid_impassable = false
++	st.orders[2].steps[0].p = Vector2(100,200)
++	if obstacle:
++		st.units.erase(1)
++		st.orders[2].steps[0].rush = true
++		st.orders[2].steps[0].reform = 20
++		st.zones.append(Defs.new_zone(1,"impassable",PackedVector2Array([
++			Vector2(225,174),Vector2(550,174),Vector2(550,226),Vector2(225,226)])))
++	else:
++		st.units[1].pos = Vector2(300,200)
++		st.units[1].move = 40
++		st.units[1].speed = 3
++		st.orders[1].steps[0].p = Vector2(1350,200)
++	var ctx = start(st)
++	Sim.step_move(ctx,true)
++	check(not ctx.ranks.history[0][2].has("physical") and ctx.ranks.history.any(
++		func(frame): return frame[2].get("physical",{}).get("count",1)>1),
++		"intact screen splits around terrain" if obstacle else "wedge penetration splits intact screen")
++
++func _initialize():
++	battlefield(true)
++	battlefield(false)
++	for face in [0.0,-PI/2]:
++		var st := army()
++		st.orders[1] = {"steps":[{"p":Vector2(740,500),"face":face,"back":false}]}
++		var ctx = start(st)
++		Sim.step_move(ctx,true)
++		check(ctx.ranks.history.all(func(frame): return not frame[1].has("physical")) and absf(ctx.by_id[1].rot-face)<0.01,"march / wheel %.1f"%face)
++	var st := army()
++	var saved := split(st,300)
++	var ctx = start(st,saved)
++	advance(ctx,89)
++	check(ctx.ranks.groups[1].physical.count==1,"three second grace")
++	advance(ctx,1)
++	var g: Dictionary = ctx.ranks.groups[1]
++	check(g.physical.count==2 and g.physical.strength==15 and g.parts[g.physical.labels[19]].kind=="Separated","75% cohesion, separated at exactly 25%")
++	var id: int = g.physical.labels[19]
++	var pts: PackedVector2Array = g.spots.duplicate()
++	for k in range(15,20): pts[k].x -= 12
++	F.sample(g,pts,0.5)
++	check(g.physical.labels[19]==id,"stable identity in hysteresis band")
++	F.sample(g,g.spots,0.5)
++	check(not g.has("physical"),"reconnect")
++	var many := split(st,330)
++	for k in range(17,20): many[1].offsets[k].y += 200 if k<19 else 400
++	ctx = start(st,many)
++	advance(ctx,90)
++	g = ctx.ranks.groups[1]
++	check(g.physical.count==4 and g.parts[g.physical.labels[15]].kind=="Isolated" and g.parts[g.physical.labels[19]].kind=="Stragglers","two isolated groups and a straggler")
++	var before: Vector2 = ctx.ranks.p[19]
++	var nearest: Vector2 = g.parts[g.physical.labels[17]].center
++	advance(ctx,10)
++	check(ctx.ranks.p[19].distance_to(nearest)<before.distance_to(nearest),"straggler closes on nearest group")
++	st.units[1].pos = ctx.by_id[1].pos
++	st.rank_positions = ctx.ranks.positions(ctx)
++	var buf := StreamPeerBuffer.new()
++	buf.put_var({"magic":"BlockMove","version":1,"state":st})
++	var loaded: Dictionary = Scenario.decode(buf.data_array).scenario.state
++	var restored = start(loaded,Sync.restore_positions(loaded.rank_positions,loaded.units))
++	check(restored.ranks.groups[1].physical.count==4 and restored.ranks.p[19].distance_to(ctx.ranks.p[19])<0.001,"scenario round trip")
++	var tl := {"frames":{},"shots":[]}
++	Sync.attach(tl,ctx.ranks.history,{1:true})
++	var wire: Dictionary = bytes_to_var(Sync.serialize(tl))
++	check(wire.rank_frames[-1][1].physical.count==4 and Sync.visible(ctx.ranks.history[-1],{}).is_empty(),"filtered playback serialization")
++	st = army()
++	st.orders[1] = Scenario.clean_orders({"steps":[{"p":st.units[1].pos,"regroup":true}]})
++	ctx = start(st,split(st,130))
++	var result := Sim.step_move(ctx,true)
++	print("reform ",result.duration," ",ctx.ranks.history[-1][1].get("rally")," ",ctx.by_id[1].pos)
++	check(ctx.ranks.history[-1][1].get("rally")=="Complete" and not ctx.ranks.groups[1].has("physical"),"Reform completes automatically")
++	st.zones.append(Defs.new_zone(1,"impassable",PackedVector2Array([Vector2(375,0),Vector2(400,0),Vector2(400,4000),Vector2(375,4000)])))
++	ctx = start(st,split(st,160))
++	Sim.step_move(ctx,true)
++	check(ctx.ranks.history.all(func(frame): return frame[1].p[19].x<375) and ctx.ranks.groups[1].physical.count==2,"impassable strip holds split")
++	st.zones.clear()
++	st.units[2] = Defs.new_unit(2,"blue",Vector2(405,500))
++	st.units[2].merge({"rot":PI,"soldiers":20,"rank_depth":2,"w":10.0,"d":2.0},true)
++	ctx = start(st,split({ "units":{1:st.units[1]} },160))
++	Sim.step_move(ctx,true)
++	var overlaps := false
++	for frame in ctx.ranks.history:
++		for a in frame[1].p:
++			for b in frame[2].p:
++				if a.distance_to(b)+0.01<frame[1].r+frame[2].r: overlaps = true
++	check(not overlaps and ctx.ranks.history.any(func(frame): return frame[1].get("physical",{}).get("count",1)>1),"enemy penetration blocks direct return")
++	st.units[1].morale = 0
++	ctx = start(st,split({"units":{1:st.units[1]}},160))
++	Sim.step_move(ctx,true)
++	check(ctx.by_id[1].rout and not ctx.ranks.history[-1][1].has("rally"),"routing overrides Reform")
++	st = army()
++	saved = split(st,250)
++	# Last figure bridges two clusters until retired by reduce_strength.
++	saved[1].offsets[19] = Vector2(-44,0)
++	for i in range(15,19): saved[1].offsets[i] = Vector2(-76,20*(i-16))
++	ctx = start(st,saved)
++	check(not ctx.ranks.groups[1].has("physical"),"live bridge")
++	st.units[1].soldiers = 19
++	ctx.ranks.reduce_strength(st.units[1],20)
++	var group: Dictionary = ctx.ranks.groups[1]
++	for i in 6: F.sample(group,ctx.ranks.p.slice(0,19),0.5)
++	check(group.physical.strength==15 and group.n==19,"casualty splits surviving ranks")
++	st = army(80)
++	var t := Time.get_ticks_usec()
++	ctx = start(st,split(st,365))
++	advance(ctx,105)
++	print("80 units / 1600 soldiers / 105 ticks us ",Time.get_ticks_usec()-t)
++	check(ctx.ranks.groups.values().all(func(body): return body.get("physical",{}).get("count",1)==2),"large fragmented army")
++	print("Fragment failures ",failures)
++	quit(int(failures))
+diff --git a/tests/fragmentui.gd b/tests/fragmentui.gd
+new file mode 100644
+--- /dev/null
++++ b/tests/fragmentui.gd
+@@ -0,0 +1,50 @@
++extends RefCounted
++# Run with --headless -- --solo --fragmentui
++var failed := false
++
++func check(ok: bool, message: String):
++	print("FAIL " if not ok else "PASS ",message)
++	if not ok: failed = true
++
++func run(main: Node, _args: Dictionary):
++	start.call_deferred(main)
++
++func start(main: Node):
++	var tree := main.get_tree()
++	await tree.process_frame
++	Game.gm_set_auto_resolve(false)
++	var uid := Game.add_unit("red",Vector2(500,500))
++	var u: Dictionary = Game.state.units[uid]
++	main.board.select(uid)
++	Game.edit_orders({uid:{"steps":[{"p":Vector2(600,500),"back":false,"face":null}]}})
++	main.reform_button.pressed.emit()
++	check(Game.get_orders(uid).steps[0].has("regroup"),"Reform replaces movement")
++	main.reform_button.pressed.emit()
++	check(Game.get_orders(uid).steps.is_empty(),"cancel Reform")
++	main.reform_button.pressed.emit()
++	Game.edit_orders({uid:{"steps":Game.get_orders(uid).steps+[{"p":Vector2(700,500)}]}})
++	check(Game.get_orders(uid).steps.size()==1 and Game.get_orders(uid).steps[0].p.x==700,"route overrides Reform")
++	var ppm := Server.Sim.make_world(Game.state).ppm
++	var g := Server.Soldiers.layout(u,ppm)
++	g.n = g.spots.size()
++	var points: PackedVector2Array = g.spots.duplicate()
++	for i in range(g.n/2,g.n): points[i].x -= ppm*12
++	for i in 7: Server.Soldiers.Fragments.sample(g,points,0.5)
++	Server.rank_positions[uid] = {"slots":g.spots,"offsets":points,"r":g.r,"physical":g.physical}
++	main.reform_button.pressed.emit()
++	var path := OS.get_environment("TEMP").path_join("fragment-%d.bmsave"%OS.get_process_id())
++	check(Game.save_scenario(path)=="","save scenario")
++	check(Game.load_scenario(path)=="Scenario loaded.","load scenario")
++	DirAccess.remove_absolute(path)
++	main.board.select(uid)
++	main.board.fragment_debug = true
++	main.board.queue_redraw()
++	await tree.process_frame
++	check(main.physical_label.text.contains("50.0%") and main.physical_label.text.contains("Ordered"),"selection and saved order")
++	check(Server.rank_positions[uid].physical.count==2,"server restores both groups")
++	Server.set_orders(999,uid,{"steps":[]})
++	check(Game.get_orders(uid).steps[0].has("regroup"),"unauthorized edit refused")
++	Game.resolve_turn()
++	check(Server.rank_run.history.any(func(frame): return frame[uid].get("rally")=="Reforming"),"authoritative playback")
++	print("FRAGMENT UI ", "FAIL" if failed else "PASS")
++	tree.quit(int(failed))

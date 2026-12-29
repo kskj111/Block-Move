@@ -24,7 +24,9 @@ static func clean_orders(o: Dictionary) -> Dictionary:
 				"back": s.get("back") == true,
 				"face": float(face) if Defs.num_valid(face) else null,
 			})
-			if s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
+			if s.get("regroup")==true:
+				steps[-1] = {"p":s.p,"face":null,"back":false,"regroup":true}
+			elif s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
 				steps[-1].buildings = [s.buildings[0]]
 				steps[-1].assault = s.assault
 				steps[-1].face = null
@@ -45,6 +47,8 @@ static func clean_orders(o: Dictionary) -> Dictionary:
 			elif s.get("reform") is int and (steps[-1].face!=null or s.get("rush")==true):
 				steps[-1]["reform"] = clampi(s.reform, 1, 120)
 				if s.get("rush")==true: steps[-1]["rush"] = true
+	# A replacement route supersedes a stationary Reform.
+	if steps.size()>1: steps = steps.filter(func(step): return not step.has("regroup"))
 	var fire := {"mode": "none"}
 	var rf = o.get("fire")
 	if rf is Dictionary:

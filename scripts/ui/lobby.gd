@@ -13,7 +13,7 @@ var _status: Label
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
-	bg.color = Color(0.08, 0.08, 0.1)
+	bg.color = preload("theme.gd").DEEP
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	var cc := CenterContainer.new()
@@ -21,6 +21,7 @@ func _ready() -> void:
 	add_child(cc)
 	var panel := PanelContainer.new()
 	cc.add_child(panel)
+	preload("theme.gd").paint(panel)
 	var mc := MarginContainer.new()
 	for side: String in ["left", "right", "top", "bottom"]:
 		mc.add_theme_constant_override("margin_" + side, 22)

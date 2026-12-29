@@ -7,6 +7,7 @@ const Defs = preload("../defs.gd")
 const Terrain = preload("terrain_effects.gd")
 const Movement = preload("movement.gd")
 const Melee = preload("melee.gd")
+const Fragments = preload("fragments.gd")
 const DWELL := 6
 const CONTACT_SPEED := 0.4
 const CONTACT_SECONDS := 1
@@ -29,6 +30,8 @@ const FIELDS := [
 	{"t":"int","k":"cohesion","label":"Cohesion","min":1,"max":10}]
 
 var groups := {}
+var split_events := {}
+const Splinters = preload("splinters.gd")
 var joining := {}
 var ids := PackedInt32Array()
 var p := PackedVector2Array()
@@ -167,6 +170,7 @@ func update_radius(g: Dictionary, near: Array):
 # into rows, this can shift a whole chain of soldiers to free a central slot.
 func assign_slots(g: Dictionary, facing: float):
 	var n: int = g.n
+	var spots: PackedVector2Array = g.spots
 	var u := PackedFloat64Array()
 	var v := PackedFloat64Array()
 	var match_slot := PackedInt32Array()
@@ -193,7 +197,7 @@ func assign_slots(g: Dictionary, facing: float):
 			var dest := 0
 			for k in range(1,n+1):
 				if used[k]: continue
-				var cost := start[i-1].distance_squared_to(g.spots[k-1])-u[i]-v[k]
+				var cost := start[i-1].distance_squared_to(spots[k-1])-u[i]-v[k]
 				if cost<best[k]:
 					best[k] = cost
 					via[k] = j
@@ -347,7 +351,11 @@ func setup(ctx: Types.MoveCtx, previous: Dictionary = {}):
 			if not Types.friends(ctx.wd,m,other): g.enemy[other.id] = true
 		groups[m.id] = g
 		var prior: Dictionary = previous.get(m.id,{})
-		var carry: bool = prior.get("slots",null)==g.spots and prior.get("r",0)==g.r
+		var carried_split: bool = Fragments.valid(prior.get("physical"),g.n) and prior.get("offsets",[]).size()==g.n
+		var carry: bool = carried_split or (prior.get("slots",null)==g.spots and prior.get("r",0)==g.r)
+		# Organisation changes can alter radius and spacing between turns.
+		# Keep split soldiers in place and grow their discs as space opens.
+		if carried_split: g.r = minf(g.r,prior.r)
 		g.loose = m.rout or (carry and prior.get("loose",false))
 		for k in g.n:
 			var at: Vector2 = prior.offsets[k] if carry else g.spots[k]
@@ -357,6 +365,13 @@ func setup(ctx: Types.MoveCtx, previous: Dictionary = {}):
 			radius.append(g.r)
 			cell = maxf(cell,g.r*5)
 		if m.u.has("garrison"): _hold_building(m,g)
+		elif carry:
+			if carried_split:
+				g.physical = prior.physical.duplicate(true)
+				g.clock = g.physical.clock
+				Fragments.rebuild(g,p.slice(g.start,g.start+g.n))
+			else:
+				Fragments.sample(g,p.slice(g.start,g.start+g.n),0.0)
 	shove.resize(p.size())
 	capture(ctx,[])
 
@@ -391,6 +406,7 @@ func positions(ctx: Types.MoveCtx) -> Dictionary:
 		for i in g.assignment:
 			offsets.append((p[i]-m.pos).rotated(-m.rot))
 		result[m.id] = {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
+		if g.has("physical"): result[m.id].physical = Fragments.save(g)
 	return result
 
 # Retire figures from the end of this group's packed range. Other groups
@@ -424,15 +440,20 @@ func reduce_strength(u: Dictionary, ppm: float) -> Dictionary:
 	for i in g.assignment:
 		radius[i] = g.r
 		offsets.append((p[i]-u.pos).rotated(-u.rot))
+	if not u.has("garrison"): Fragments.sample(g,p.slice(g.start,g.start+g.n),0.0)
 	if not history.is_empty() and history[-1].has(u.id):
 		var row: Dictionary = history[-1][u.id]
 		for field in ["p","sides","depths"]: row[field] = row[field].slice(0,g.n)
 		row.r = g.r
+		row.erase("physical")
+		if g.has("physical"): row.physical = g.physical
 		if g.has("angles"): row.angles = assigned_angles(g)
 		row.counts = [0,0,0,0]
 		for side in row.sides:
 			if side>=0: row.counts[side] += 1
-	return {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
+	var saved := {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
+	if g.has("physical"): saved.physical = Fragments.save(g)
+	return saved
 
 func neighbors(skip_groups: Dictionary = {}, short_reach := false) -> Array:
 	var count := p.size()
@@ -559,10 +580,29 @@ func neighbors(skip_groups: Dictionary = {}, short_reach := false) -> Array:
 					if dx * dx + dy * dy <= reach * reach:
 						neighbors_i.append(j)
 						near[j].append(i)
-	# Cross-group neighbors via group AABB broadphase.
+	# Cross-group neighbors via group AABB broadphase and per-group grids.
 	var num_g := g_ids.size()
 	var any_close := false
 	_touching_groups.clear()
+	var max_group_r := 0.0
+	for gi in num_g:
+		if g_max_r[gi] > max_group_r: max_group_r = g_max_r[gi]
+	var minimum_cell := maxf(max_group_r * 5.0, 0.001)
+	var next_grid := PackedInt32Array()
+	next_grid.resize(count)
+	next_grid.fill(-1)
+	var g_cols := PackedInt32Array()
+	g_cols.resize(num_g)
+	var g_heads := []
+	g_heads.resize(num_g)
+	var g_offsets := []
+	g_offsets.resize(num_g)
+	var g_ox := PackedFloat64Array()
+	g_ox.resize(num_g)
+	var g_oy := PackedFloat64Array()
+	g_oy.resize(num_g)
+	var cell_sizes := PackedFloat64Array()
+	cell_sizes.resize(num_g)
 	for a in num_g:
 		var a_min_x := g_min_x[a]
 		var a_max_x := g_max_x[a]
@@ -576,32 +616,69 @@ func neighbors(skip_groups: Dictionary = {}, short_reach := false) -> Array:
 			if a_max_x + pad < g_min_x[b] or g_max_x[b] + pad < a_min_x: continue
 			if a_max_y + pad < g_min_y[b] or g_max_y[b] + pad < a_min_y: continue
 			any_close = true
-			var b_s := g_start[b]
-			var connected := false
-			var b_e := g_end[b]
 			var bx0 := maxf(a_min_x, g_min_x[b]) - pad
 			var bx1 := minf(a_max_x, g_max_x[b]) + pad
 			var by0 := maxf(a_min_y, g_min_y[b]) - pad
 			var by1 := minf(a_max_y, g_max_y[b]) + pad
-			var b_cands := PackedInt32Array()
-			for j in range(b_s, b_e):
-				var pj := px_arr[j]
-				if pj.x >= bx0 and pj.x <= bx1 and pj.y >= by0 and pj.y <= by1:
-					b_cands.append(j)
-			if b_cands.is_empty(): continue
+			# Only the second group is queried. Build once, on first overlap.
+			# Wider cells admit extra candidates, never a smaller search radius.
+			# Bound each axis to 32 intervals plus padding even for distant files.
+			if g_cols[b] == 0:
+				var span := maxf(g_max_x[b]-g_min_x[b], g_max_y[b]-g_min_y[b])
+				var grid_cell := maxf(minimum_cell, span / 32.0)
+				cell_sizes[b] = grid_cell
+				var s: int = g_start[b]
+				var e: int = g_end[b]
+				var min_x: float = g_min_x[b] - 2.0 * grid_cell
+				var min_y: float = g_min_y[b] - 2.0 * grid_cell
+				var cols := int((g_max_x[b] - min_x) / grid_cell) + 5
+				var rows := int((g_max_y[b] - min_y) / grid_cell) + 5
+				var heads := PackedInt32Array()
+				heads.resize(cols * rows)
+				heads.fill(-1)
+				for j in range(s, e):
+					var cx := int((px_arr[j].x - min_x) / grid_cell)
+					var cy := int((px_arr[j].y - min_y) / grid_cell)
+					var idx := cy * cols + cx
+					next_grid[j] = heads[idx]
+					heads[idx] = j
+				g_cols[b] = cols
+				g_heads[b] = heads
+				g_offsets[b] = PackedInt32Array([-cols - 1, -cols, -cols + 1, -1, 0, 1, cols - 1, cols, cols + 1])
+				g_ox[b] = min_x
+				g_oy[b] = min_y
+			var b_cell := cell_sizes[b]
+			var b_ox: float = g_ox[b]
+			var b_oy: float = g_oy[b]
+			var b_heads: PackedInt32Array = g_heads[b]
+			var b_cols: int = g_cols[b]
+			var b_offs: PackedInt32Array = g_offsets[b]
+			var connected := false
 			for i in range(a_s, a_e):
 				var at := px_arr[i]
 				if at.x < bx0 or at.x > bx1 or at.y < by0 or at.y > by1: continue
 				var ri := rad_arr[i]
-				var neighbors_i: Array = near[i]
-				for j: int in b_cands:
-					var pj := px_arr[j]
-					var dx := at.x - pj.x
-					var reach := (ri + rad_arr[j]) * 2.5
-					if absf(dx) > reach: continue
-					var dy := at.y - pj.y
-					if dx * dx + dy * dy <= reach * reach:
-						connected = true
+				var cx := int((at.x - b_ox) / b_cell)
+				var cy := int((at.y - b_oy) / b_cell)
+				var cell_index := cy * b_cols + cx
+				var matched: Variant = null
+				for off: int in b_offs:
+					var j: int = b_heads[cell_index + off]
+					while j >= 0:
+						var pj := px_arr[j]
+						var dx := at.x - pj.x
+						var reach := (ri + rad_arr[j]) * 2.5
+						if absf(dx) <= reach:
+							var dy := at.y - pj.y
+							if dx * dx + dy * dy <= reach * reach:
+								if matched == null: matched = []
+								matched.append(j)
+						j = next_grid[j]
+				if matched != null:
+					connected = true
+					if matched.size() > 1: matched.sort()
+					var neighbors_i: Array = near[i]
+					for j: int in matched:
 						neighbors_i.append(j)
 						near[j].append(i)
 			if connected:
@@ -690,9 +767,9 @@ func run_goal(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, i: int, target:
 		elif Movement.Planner._clear(g.run_world,probe,p[i],target,0.0):
 			path = [{"p":target}]
 		else:
-			path = Movement.Planner.route(ctx.wd,probe,target,m.route_blocks,false)
+			path = Movement.Planner.route(ctx.wd,probe,target,g.get("blocks",m.route_blocks),false)
 		if path.is_empty():
-			var fallback := Movement.Planner.approach(ctx.wd,probe,target,m.route_blocks,false)
+			var fallback := Movement.Planner.approach(ctx.wd,probe,target,g.get("blocks",m.route_blocks),false)
 			routes[i] = {"failed":true,"target":target,"fallback":fallback}
 			return fallback
 		routes[i] = path
@@ -883,6 +960,27 @@ func act(ctx: Types.MoveCtx, active: bool):
 		if subdivisions>1: _refresh_pairs(rigid,near,pairs)
 	_advance_rigid(ctx,rigid)
 	_resolve_centers(ctx,rigid)
+	for m: Types.Mover in ctx.movers:
+		var g: Dictionary = groups[m.id]
+		if g.has("cells") or g.has("entering"):
+			g.erase("parts")
+			g.erase("physical")
+			continue
+		# A verified rigid transform preserves every edge.
+		if rigid.has(m.id) or g.n<2: continue
+		# Stationary melee normally settles before even one sample.
+		if ctx.tick==0 and ctx.wd.asks and g.has("physical"):
+			Splinters.observe(ctx,m,g,0.0)
+		g.clock = g.get("clock",0.0)+Movement.DT
+		if g.clock+0.000001>=Fragments.INTERVAL:
+			g.clock = maxf(0,g.clock-Fragments.INTERVAL)
+			Fragments.sample(g,p.slice(g.start,g.start+g.n),Fragments.INTERVAL)
+			if ctx.wd.asks:
+				var parts := Splinters.observe(ctx,m,g)
+				if not parts.is_empty(): split_events[m.id] = parts
+		# Allow at most one grace window for an existing separation.
+		if ctx.wd.asks and ctx.tick*Movement.DT<Splinters.SECONDS and g.has("physical") and not g.physical.get("separation",{}).is_empty():
+			settle = maxi(settle,2)
 	capture(ctx,pairs,near)
 
 
@@ -903,6 +1001,33 @@ class SweepFlags:
 	var resize_discs := false
 	var short_reach := true
 
+
+func _start_rally(m: Types.Mover, g: Dictionary):
+	g.rally = true
+	g.on_slots = false
+	g.reforming = false
+	g.dressing = false
+	g.lag = Vector2.ZERO
+	g.anchor = m.pos
+	if g.has("physical"):
+		g.anchor = Vector2.ZERO
+		var members: Array = g.parts[g.physical.main].members
+		for k in members: g.anchor += p[g.start+k]/members.size()
+	assign_slots(g,m.rot)
+
+func _finish_rally(m: Types.Mover, g: Dictionary):
+	var aligned := not g.has("physical")
+	if aligned:
+		for i in g.assignment:
+			if p[i].distance_to(g.anchor+local_slot[i].rotated(m.rot))>g.pitch*Fragments.TOLERANCE:
+				aligned = false
+				break
+	if aligned or m.budget<=0:
+		g.rally = false
+		g.rally_result = "Complete" if aligned else "Incomplete"
+		m.done = true
+		m.si = m.steps.size()
+		if aligned: g.loose = false
 
 func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots: PackedFloat32Array) -> SweepFlags:
 	var flags := SweepFlags.new()
@@ -931,6 +1056,25 @@ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots:
 		var rushing: bool = not g.dressing and order.get("rush",false) and not m.halted and not m.done and m.budget>0
 		var origin := m.pos
 		prev_rots[mi] = m.rot
+		var rally: bool = order.has("regroup") and not m.rout and not Defs.is_routing(m.u) and not m.halted and not m.done and m.charge<0
+		if rally and not g.get("rally",false): _start_rally(m,g)
+		g.seeking = false
+		if g.has("parked") and not order.has("regroup"): g.erase("parked")
+		if rally and m.u.has("splinter_group_id"):
+			var target := Splinters.joining(ctx,m)
+			if target>=0:
+				g.family_order = m.budget>0 and m.allowance()>0 and not g.get("in_contact",false)
+				if not g.family_order:
+					m.done = true
+					rally = false
+				elif target!=m.id:
+					g.seeking = true
+					g.anchor = ctx.by_id[target].pre_pos
+					if Splinters.close(ctx,g,groups[target]):
+						g.parked = true
+						m.done = true
+						rally = false
+		if not rally: g.rally = false
 		var at_front: bool = order.has("reform") and m.stage==2 and m.via.is_empty()
 		if rushing:
 			# Keep route timing independent of the scattered soldiers' centroid.
@@ -945,10 +1089,16 @@ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots:
 			m.pos = g.guide
 			origin = m.pos
 		origins[mi] = origin
-		if not g.dressing:
+		if rally:
+			m.progressed = true
+			m.acted = true
+			g.rally_stride = minf(m.speed()*dt,m.budget*m.allowance())*ctx.wd.ppm*(1.0-float(m.ti.pen))
+			if m.allowance()<=0 or m.speed()<=0: m.budget = 0.0
+			else: m.budget = maxf(0,m.budget-m.speed()*dt/m.allowance())
+		elif not g.dressing:
 			Movement._act(m,ctx.wd,[],dt)
 			if rushing: g.guide = m.pos
-			if m.si>leg and m.si==m.steps.size() and not m.steps[-1].has("assault") and m.steps[-1].has("buildings") and m.pos.distance_to(m.steps[-1].p)<0.01:
+			if not g.has("physical") and m.si>leg and m.si==m.steps.size() and not m.steps[-1].has("assault") and m.steps[-1].has("buildings") and m.pos.distance_to(m.steps[-1].p)<0.01:
 				_enter(ctx,m,g,m.steps[-1])
 			elif m.si>leg: g.approach = m.pos
 			if is_change(order) and m.si>leg:
@@ -976,6 +1126,8 @@ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots:
 			var rate := Movement.RUSH_SPEED if rushing or (g.dressing and g.fast) else 1.0
 			g.stride = m.speed()*ctx.wd.ppm*dt*rate*(1.0-float(m.ti.pen))
 		if g.reforming and m.budget<=0 and g.setting_ticks==0: g.stride = g.march
+		if rally: g.stride = g.rally_stride
+		if g.get("parked",false): g.stride = 0.0
 		# Steering checks empty spots beyond contact.
 		if m.u.get("snap",false) or g.has("cells"):
 			flags.short_reach = false
@@ -1019,7 +1171,7 @@ func _rigid_groups(ctx: Types.MoveCtx, active: bool, joining_targets: Dictionary
 	for mi in mover_count:
 		var m: Types.Mover = ctx.movers[mi]
 		var g: Dictionary = groups[m.id]
-		if g.loose or g.reforming or g.dressing or g.running or m.rout or g.has("yield_origin"):
+		if g.rally or g.has("physical") or g.loose or g.reforming or g.dressing or g.running or m.rout or g.has("yield_origin"):
 			g.on_slots = false
 			continue
 		if not is_equal_approx(g.r,g.target_r) or joining.has(m.id) or joining_targets.has(m.id):
@@ -1080,7 +1232,12 @@ func _rigid_groups(ctx: Types.MoveCtx, active: bool, joining_targets: Dictionary
 		var largest := 0.0
 		for other: Types.Mover in ctx.movers:
 			var body: Dictionary = groups[other.id]
-			largest = maxf(largest,other.rad+body.stride+body.r*2.5+2.0)
+			# Outlying discs can lie far outside the nominal unit footprint.
+			body.extent = other.rad
+			if not rigid.has(other.id):
+				for i in body.assignment:
+					body.extent = maxf(body.extent,other.pos.distance_to(p_arr[i])+body.r)
+			largest = maxf(largest,body.extent+body.stride+body.r*2.5+2.0)
 		for mi in mover_count:
 			var a: Types.Mover = ctx.movers[mi]
 			if not rigid.has(a.id): continue
@@ -1094,7 +1251,7 @@ func _rigid_groups(ctx: Types.MoveCtx, active: bool, joining_targets: Dictionary
 				var d2 := ap.distance_squared_to(b.pos)
 				if d2>limit: continue
 				var gb: Dictionary = groups[b.id]
-				var reach: float = ar+b.rad+gb.stride+gb.r*2.5+1.0
+				var reach: float = ar+gb.extent+gb.stride+gb.r*2.5+1.0
 				if d2<=reach*reach:
 					dropped.append(a.id)
 					break
@@ -1103,6 +1260,45 @@ func _rigid_groups(ctx: Types.MoveCtx, active: bool, joining_targets: Dictionary
 			groups[id].on_slots = false
 	return rigid
 
+
+# Override only voluntary goals. Shoves, contact and the swept collision
+# solver still run for every figure, including defenders holding their ground.
+func _regroup(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, near: Array, goals: PackedVector2Array):
+	var data: Dictionary = g.physical
+	if data.count<2 and not g.get("rally",false): return
+	if m.rout or Defs.is_routing(m.u) or g.crossing or g.has("entering") or g.has("cells"): return
+	if not g.has("return_path") or g.get("clock",0.0)<Movement.DT:
+		var blocks := Movement.Charge._live_blocks(ctx,m,true)
+		var probe := Movement.Planner.runner(m,m.pos,g.r)
+		g.return_path = {"routes":{},"blocks":blocks,"run_world":Movement.Planner._planning_world(ctx.wd,probe,blocks)}
+	var nav: Dictionary = g.return_path
+	var speed := m.speed()*Movement.DT*_contact_speed(g,ctx.tick)*ctx.wd.ppm
+	if m.allowance()<=0: speed = 0.0
+	var body: Dictionary = g.parts[data.main]
+	for id in g.parts:
+		var part: Dictionary = g.parts[id]
+		if id==data.main or (not part.ready and not g.get("rally",false)): continue
+		var defend := false
+		if part.kind=="Isolated":
+			for k in part.members:
+				var i: int = g.start+k
+				for j in near[i]:
+					if g.enemy.has(ids[j]) and p[i].distance_to(p[j])<=(radius[i]+radius[j])*1.16:
+						defend = true
+						break
+				if defend: break
+		var target: Vector2 = part.get("target",body.center)
+		for k in part.members:
+			var i: int = g.start+k
+			if defend:
+				goals[i] = p[i]
+				continue
+			var dest := target
+			if part.kind=="Separated":
+				# Translate the local cluster, preserving its internal offsets.
+				dest += part.offsets[k]
+			g.return_speed[i] = speed*(1.0-float(Terrain.terrain_info(ctx.wd,p[i],m.u).pen))
+			goals[i] = dest if nav.run_world.imp.is_empty() else run_goal(ctx,m,nav,i,dest)
 
 func _plan_steps(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: PackedVector2Array) -> int:
 	var subdivisions := 1
@@ -1118,17 +1314,17 @@ func _plan_steps(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: Pack
 		update_radius(g,near)
 		var aim: Variant = order.get("face",null)
 		var facing: float = float(aim) if rushing and aim!=null else m.rot
-		if (g.reforming or g.has("yield_origin")) and ctx.tick%4==0: uncross(g,facing)
+		if (g.rally or g.reforming or g.has("yield_origin")) and ctx.tick%4==0: uncross(g,facing)
 		var center: Vector2 = m.pos+g.lag
 		if g.has("yield_origin"):
 			if g.march>0.0031622776:
 				g.yield_origin = m.pos
 			else:
 				center = g.yield_origin
-		if g.dressing: center = g.anchor
+		if g.dressing or g.rally: center = g.anchor
 		elif rushing: center = order.p
 		subdivisions = maxi(subdivisions,ceili(g.stride*(1.12 if g.running else 1.0)/(g.r*0.55)))
-		var navigating: bool = g.has("entering") or rushing or (g.dressing and g.fast)
+		var navigating: bool = g.seeking or g.has("entering") or rushing or (g.dressing and g.fast)
 		if g.dressing and g.fast and ctx.tick%6==0:
 			m.route_blocks = Movement.Charge._live_blocks(ctx,m,true)
 		if navigating and g.get("blockers")!=m.route_blocks:
@@ -1151,6 +1347,12 @@ func _plan_steps(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: Pack
 					goals[i] = run_goal(ctx,m,g,i,goals[i])
 	subdivisions = _yield_files(ctx,goals,subdivisions)
 	steer(ctx,near,goals)
+	for m: Types.Mover in ctx.movers:
+		var g: Dictionary = groups[m.id]
+		if g.has("return_speed"): g.erase("return_speed")
+		if g.has("physical") and not g.get("parked",false):
+			g.return_speed = {}
+			_regroup(ctx,m,g,near,goals)
 	return subdivisions
 
 
@@ -1237,7 +1439,7 @@ func _sweep(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: PackedVec
 		for m: Types.Mover in ctx.movers:
 			if rigid.has(m.id): continue
 			var body: Dictionary = groups[m.id]
-			if body.reforming or body.loose or body.running:
+			if body.has("physical") or body.reforming or body.loose or body.running:
 				all_rigid = false
 				break
 	# Isolated ranks can reuse a single grid across several sweeps.
@@ -1318,6 +1520,7 @@ func _move_discs(ctx: Types.MoveCtx, ordered: PackedInt32Array, near: Array, goa
 	var g: Dictionary
 	var group_stride := 0.0
 	var running := false
+	var returning: Dictionary
 	var run_world: Types.World
 	var gaps := PackedVector2Array()
 	var clearances := PackedFloat64Array()
@@ -1327,17 +1530,20 @@ func _move_discs(ctx: Types.MoveCtx, ordered: PackedInt32Array, near: Array, goa
 			g = groups[mid_i]
 			group_stride = g.stride
 			running = g.running
+			returning = g.get("return_speed",{})
 			run_world = g.get("run_world",ctx.wd)
 			last_id = mid_i
 		var stride := group_stride
 		# Stable individual paces break up even a straight run to an identical line.
 		if running: stride *= 0.88+0.02*((i*7+mid_i)%13)
+		var returning_now: bool = returning.has(i) and not g.crossing
+		if returning_now: stride = minf(stride,returning[i])
 		var origin := p_arr[i]
 		var ri := r_arr[i]
 		var aim := goals[i]-origin
 		var delta := (aim.limit_length(stride/subdivisions)+shove[i]/subdivisions).limit_length(ri*0.55)
 		if delta.length_squared()>0.00001:
-			var world := run_world
+			var world: Types.World = g.return_path.run_world if returning_now else run_world
 			var has_imp_w := wd_has_imp if world == ctx.wd else not world.imp.is_empty()
 			# A moving blocker can overtake a runner. Allow them to leave
 			# its footprint while retaining physical soldier collisions.
@@ -1443,10 +1649,20 @@ func _resolve_centers(ctx: Types.MoveCtx, rigid: Dictionary):
 			for k in g.n: p[g.start+k] = g.cells[k].p
 		elif not rigid.has(m.id):
 			mean = Vector2.ZERO
-			for i in range(g.start,g.start+g.n):
-				mean += (p[i] if m.rout else p[i]-local_slot[i].rotated(m.rot))/g.n
+			if g.has("physical") and g.physical.count>1 and not m.rout and not g.crossing:
+				# Only the main body's slot errors steer the command reference.
+				var members: Array = g.parts[g.physical.main].members
+				for k in members:
+					var i: int = g.start+k
+					mean += (p[i]-local_slot[i].rotated(m.rot))/members.size()
+			else:
+				for i in range(g.start,g.start+g.n):
+					mean += (p[i] if m.rout else p[i]-local_slot[i].rotated(m.rot))/g.n
 			g.lag = (g.lag+m.pos-mean).limit_length(minf(m.d*0.65,g.r*5)) if g.march>0.001 else Vector2.ZERO
-		if not m.rout and (g.dressing or g.loose):
+		if g.rally and not g.crossing:
+			if not g.seeking: mean = g.anchor
+			_finish_rally(m,g)
+		elif not m.rout and (g.dressing or g.loose):
 			var desired: Vector2 = g.anchor if g.dressing else g.get("yield_origin",mean)
 			var error := 0.0
 			for i in g.assignment:
@@ -1542,100 +1758,411 @@ func walk(wd: Types.World, i: int, near: Array, delta: Vector2):
 
 # Feed reserves out around the files already fighting. Use temporary
 # walking goals only: the saved formation and collision radii stay intact.
-func _spread_front(m: Types.Mover, g: Dictionary, enemy: Dictionary, goals: PackedVector2Array):
+# Reservations use global soldier indices and defender-local directions. They
+# live in groups so checkpoints restore both ownership and the next waypoint.
+const EDGE_PERIOD := 4
+
+func _edge_clear(ctx: Types.MoveCtx, i: int, a: Vector2, b: Vector2, obstacles: Array) -> bool:
+	var r := radius[i]
+	if not ctx.wd.rect.grow(-r).has_point(b): return false
+	for k: int in obstacles:
+		if k==i or dead.has(ids[k]): continue
+		var gap := radius[k]+r
+		if Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
+			return false
+	if not ctx.wd.imp.is_empty():
+		var steps := maxi(1,ceili(a.distance_to(b)/r))
+		for step in steps:
+			if Terrain.hits_impassable(ctx.wd,a.lerp(b,(step+1.0)/steps),0,r*2/0.98,r*2/0.98,false,groups[ids[i]].access):
+				return false
+	return true
+
+
+func _edge_clear_grid(ctx: Types.MoveCtx, i: int, a: Vector2, b: Vector2,
+		grid: Dictionary, cell_size: float, max_radius: float) -> bool:
+	var r := radius[i]
+	if not ctx.wd.rect.grow(-r).has_point(b): return false
+	var reach := r+max_radius+0.01
+	var x0 := int(floor((minf(a.x,b.x)-reach)/cell_size))
+	var x1 := int(floor((maxf(a.x,b.x)+reach)/cell_size))
+	var y0 := int(floor((minf(a.y,b.y)-reach)/cell_size))
+	var y1 := int(floor((maxf(a.y,b.y)+reach)/cell_size))
+	for cy in range(y0,y1+1):
+		for cx in range(x0,x1+1):
+			var bucket: Variant = grid.get(Vector2i(cx,cy))
+			if bucket==null: continue
+			for k: int in bucket:
+				if k==i: continue
+				var gap := radius[k]+r
+				if Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
+					return false
+	return true
+
+
+func _edge_route(ctx: Types.MoveCtx, i: int, spot: Vector2, forward: Vector2,
+		grid: Dictionary, cell_size: float, max_radius: float, flank: bool, nearby: Array) -> Vector2:
+	# Try straight, then step out of the file before turning in, or
+	# advance through a gap before moving along the fighting edge.
+	var offset := spot-p[i]
+	var along := forward*forward.dot(offset)
+	var across := offset-along
+	var bends := [spot,spot-along,p[i]+along]
+	if flank: bends.append(spot-along+across.normalized()*radius[i]*1.5)
+	for bend: Vector2 in bends:
+		# Packed files usually fail at the first neighbor.
+		if not _edge_clear(ctx,i,p[i],bend,nearby): continue
+		if not _edge_clear_grid(ctx,i,p[i],bend,grid,cell_size,max_radius): continue
+		if bend==spot: return bend
+		if not _edge_clear_grid(ctx,i,bend,spot,grid,cell_size,max_radius): continue
+		if _edge_clear(ctx,i,bend,spot,[]): return bend
+	return Vector2.INF
+
+
+# Travel is a search radius, never an allowance. Leave enough room for
+# the nearest file to round a corner even at maximum cohesion.
+static func _flank_reach(g: Dictionary) -> float:
+	return g.r*(3.0+1.2*(10-g.cohesion)+1.2*maxi(0,5-g.cohesion))
+
+
+# Project the actual connected body onto the approach axis. Detached
+# stragglers must not move the corner for the rest of the formation.
+func _contact_span(enemy: Dictionary, forward: Vector2) -> Vector2:
+	var span := Vector2(INF,-INF)
+	var members: Array = enemy.parts[enemy.physical.main].members if enemy.has("physical") and enemy.physical.count>1 else range(enemy.n)
+	for k in members:
+		var j: int = enemy.start+k
+		var along := p[j].dot(forward)
+		span.x = minf(span.x,along-radius[j])
+		span.y = maxf(span.y,along+radius[j])
+	return span
+
+
+static func _wing_limit(g: Dictionary, span: Vector2) -> float:
+	var freedom := (10.0-float(g.cohesion))/5.0
+	return span.x+g.r*1.5+freedom*(span.y-span.x+g.r*2.0)
+
+
+func _spread_front(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, free: Dictionary,
+		offers: Array, near: Array):
+	var spread: bool = m.u.get("max_frontage",false) and not Geometry.is_square(m.u)
+	var snap: bool = m.u.get("snap",false)
+	var reach := _flank_reach(g)
+	var r: float = g.r
+	var f := Geometry.fwd(m.rot)
+	var previous: Dictionary = g.get("openings",{})
+	for id in g.enemy:
+		if not ctx.by_id.has(id) or not fights.has(Movement._pair_key(m.id,id)): continue
+		var target: Types.Mover = ctx.by_id[id]
+		if not Movement.Charge._visible(ctx,m,target): continue
+		var enemy: Dictionary = groups[id]
+		var limit := _wing_limit(g,_contact_span(enemy,f)) if snap and g.cohesion>5 else INF
+		var front := Geometry.fwd(target.rot)
+		for j in range(enemy.start,enemy.start+enemy.n):
+			for side in 4:
+				var axis := front.rotated(side*PI/2)
+				var spot := p[j]+axis*(r+radius[j])*1.045
+				if spot.dot(f)>limit: continue
+				# Maximum frontage follows the engaged edge around its ends.
+				# Only flank seeking can peel away behind that edge.
+				var edge: bool = spread and axis.dot(f)<0.5 and (spot-m.pos).dot(f)>-m.d*0.5
+				if not edge and (not snap or side==0): continue
+				var occupant := -1
+				for k in near[j]:
+					if spot.distance_to(p[k])>=r+radius[k]: continue
+					if not free.has(k) or occupant>=0:
+						occupant = -2
+						break
+					occupant = k
+				if occupant==-2: continue
+				for i: int in free:
+					if occupant>=0 and occupant!=i: continue
+					var distance := p[i].distance_to(spot)
+					var flank: bool = snap and side!=0 and (free[i] or g.cohesion<=3) and distance+(3*r if side==2 else 0)<reach
+					if not flank and not edge: continue
+					if distance>maxf(m.w,m.d)+6*r: continue
+					var key := Vector2i(j,side)
+					var keep: bool = previous.has(i) and previous[i].key==key
+					var cost: float = distance-(3*r if keep else 0.0)-(r*(10-g.cohesion)/5.0 if flank else 0.0)
+					if edge and axis.dot(f)>-0.5: cost += r
+					offers.append({"i":i,"key":key,"spot":spot,"cost":cost,"edge":edge,"flank":flank,"f":f})
+
+
+func _reserve_edges(ctx: Types.MoveCtx, offers: Array, near: Array):
+	var cheaper := func(a,b):
+		if a.cost!=b.cost: return a.cost<b.cost
+		if a.i!=b.i: return a.i<b.i
+		return a.key<b.key
+	offers.sort_custom(cheaper)
+	var max_radius := 0.0
+	for k in p.size():
+		if not dead.has(ids[k]) and radius[k]>max_radius: max_radius = radius[k]
+	var cell_size := maxf(max_radius*2.0,1.0)
+	var obstacles := {}
+	for k in p.size():
+		if dead.has(ids[k]): continue
+		var key := Vector2i(int(floor(p[k].x/cell_size)),int(floor(p[k].y/cell_size)))
+		if obstacles.has(key): obstacles[key].append(k)
+		else: obstacles[key] = [k]
+	var taken := {}
+	var taken_grid := {}
+	var index := 0
+	while index<offers.size():
+		var bid: Dictionary = offers[index]
+		index += 1
+		var i: int = bid.i
+		var g: Dictionary = groups[ids[i]]
+		if g.openings.has(i) or (not bid.edge and g.flank_left<=0): continue
+		var clear := true
+		if not taken.is_empty():
+			var reach := 1.02*(radius[i]+max_radius)+0.01
+			var spot: Vector2 = bid.spot
+			var x0 := int(floor((spot.x-reach)/cell_size))
+			var x1 := int(floor((spot.x+reach)/cell_size))
+			var y0 := int(floor((spot.y-reach)/cell_size))
+			var y1 := int(floor((spot.y+reach)/cell_size))
+			for cy in range(y0,y1+1):
+				if not clear: break
+				for cx in range(x0,x1+1):
+					var bucket: Variant = taken_grid.get(Vector2i(cx,cy))
+					if bucket==null: continue
+					for k: int in bucket:
+						if spot.distance_to(taken[k])<1.02*(radius[i]+radius[k]):
+							clear = false
+							break
+					if not clear: break
+		if not clear: continue
+		var via: Vector2 = bid.via if bid.has("via") else _edge_route(ctx,i,bid.spot,bid.f,obstacles,cell_size,max_radius,bid.key.y%2==1,near[i])
+		if not via.is_finite(): continue
+		var travel := p[i].distance_to(via)+via.distance_to(bid.spot)
+		if not bid.edge and travel+(3*radius[i] if bid.key.y==2 else 0)>=_flank_reach(g): continue
+		# Straight-line cost is a lower bound. Requeue a detour at
+		# its actual length before accepting it over a closer file.
+		if via!=bid.spot and not bid.has("via"):
+			bid = bid.duplicate()
+			bid.via = via
+			bid.cost += travel-p[i].distance_to(bid.spot)
+			offers.insert(maxi(index,offers.bsearch_custom(bid,cheaper)),bid)
+			continue
+		if bid.flank and not bid.edge: g.flank_left -= 1
+		taken[i] = bid.spot
+		var tkey := Vector2i(int(floor(bid.spot.x/cell_size)),int(floor(bid.spot.y/cell_size)))
+		if taken_grid.has(tkey): taken_grid[tkey].append(i)
+		else: taken_grid[tkey] = [i]
+		g.openings[i] = {"key":bid.key,"via":via if via!=bid.spot else Vector2.INF}
+
+
+static func _half_extent(m: Types.Mover, axis: Vector2) -> float:
+	return 0.5*(absf(axis.dot(Geometry.side(m.rot)))*m.w+absf(axis.dot(Geometry.fwd(m.rot)))*m.d)
+
+
+# Fold surplus files around an engaged enemy. Rear files follow the same line.
+func _fold_wings(m: Types.Mover, enemy: Types.Mover, g: Dictionary, free: Dictionary, near: Array, goals: PackedVector2Array):
 	var forward := Geometry.fwd(m.rot)
-	var side := Geometry.side(m.rot)
-	var left := INF
-	var right := -INF
-	var front := INF
-	var back := -INF
-	for j in range(enemy.start,enemy.start+enemy.n):
-		var offset := p[j]-m.pos
-		var x := offset.dot(forward)
-		var y := offset.dot(side)
-		front = minf(front,x)
-		back = maxf(back,x)
-		left = minf(left,y)
-		right = maxf(right,y)
-	if back<=0: return
-	# Aim inside the outer envelope so staggered files can close.
-	# The collision solver still enforces the full soldier radii.
-	var gap: float = g.r+enemy.r
-	var pitch: float = 2.06*g.r
-	var depths: PackedInt32Array = history[-1][m.id].depths
-	var files: int = g.widths[0]
-	var first := files
-	var half_front := maxf(m.w*0.5,files*pitch*0.5)
-	for row in range(1,g.widths.size()):
-		var width: int = g.widths[row]
-		# Alternate the middle file of odd ranks between wings.
-		var split := (width+row%2)/2
-		for col in width:
-			var i: int = g.assignment[first+col]
-			if depths[i-g.start]==1:
-				# Maintain contact instead of immediately returning to the rear.
-				goals[i] = p[i] + g.drive*g.march
+	var lateral := Geometry.side(m.rot)
+	var half_width := _half_extent(enemy,lateral)
+	var half_depth := _half_extent(enemy,forward)
+	var offset := (m.pos-enemy.pos).dot(lateral)
+	var front: float = g.spots[0].x
+	var spread: bool = m.u.get("max_frontage",false) and not Geometry.is_square(m.u)
+	var remaining: int = g.get("flank_left",0)
+	var snap: bool = m.u.get("snap",false)
+	var discipline := maxf(0.0,(float(g.cohesion)-5.0)/5.0) if snap else 0.0
+	var span := _contact_span(groups[enemy.id],forward) if snap else Vector2.ZERO
+	var reach := _flank_reach(g)
+	for i: int in free:
+		var file := offset+local_slot[i].y
+		var overhang := absf(file)-half_width
+		if overhang<=0.0: continue
+		var outside: float = half_width+radius[i]+front-local_slot[i].x
+		var along := minf(overhang-half_depth,half_depth)
+		outside += maxf(0.0,overhang-2.0*half_depth)
+		var slot := enemy.pos+forward*along+lateral*signf(file)*outside
+		if discipline>0:
+			# Give each file its own place along a curve. Capping depth
+			# per file left a straight shelf beyond the first corner.
+			var length := maxf(overhang,0.5*m.w+signf(file)*offset-half_width)
+			var arc := length/lerpf(PI*0.5,PI/3,discipline)
+			var angle := overhang/arc
+			var rank := front-local_slot[i].x
+			var depth := span.x-radius[i]+arc-(arc+rank)*cos(angle)
+			var lane := half_width+(arc+rank)*sin(angle)
+			slot = slot.lerp(forward*depth+lateral*(enemy.pos.dot(lateral)+signf(file)*lane),discipline)
+			goals[i] = p[i].move_toward(slot,g.stride)
+			continue
+		elif snap and g.cohesion<5:
+			# Turn the longest overhangs behind the actual rear rank.
+			var curl := (5.0-float(g.cohesion))/4.0
+			var extra := overhang*(1.0+curl)-(span.y-span.x)
+			if extra>0.0:
+				var behind := span.y+radius[i]
+				var lane := maxf(radius[i],half_width+radius[i]-extra)
+				# Clear the outside of the fighting files before turning in.
+				if p[i].dot(forward)<behind-radius[i]*0.25:
+					lane = half_width+3.2*radius[i]+front-local_slot[i].x
+				slot = forward*behind+lateral*(enemy.pos.dot(lateral)+signf(file)*lane)
+		if not spread:
+			if g.get("openings",{}).has(i): continue
+			if remaining<=0 or (not free[i] and g.cohesion>3) or p[i].distance_to(slot)>=reach:
+				# Files too far away to reserve a fighting position still
+				# follow the wing, instead of dressing on the original line.
+				var tip := clampf(overhang/maxf(radius[i],0.5*m.w+signf(file)*offset-half_width),0.0,1.0)
+				if tip>0.5 and (p[i]-slot).dot(lateral)*signf(file)>radius[i]:
+					var inward := -signf(file)*lateral
+					var supported := false
+					for j: int in near[i]:
+						if ids[j]!=m.id: continue
+						var gap := p[j]-p[i]
+						if gap.dot(inward)>radius[i] and gap.length()<2.6*radius[i]:
+							supported = true
+							break
+					if not supported: goals[i] = p[i].move_toward(slot,g.stride)
 				continue
-			var sign_y := -1.0 if col<split else 1.0
-			var wing := split-1-col if col<split else col-split
-			var across := half_front+((first-files)*0.5+wing+0.5)*pitch
-			var edge := maxf(0,right if sign_y>0 else -left)
-			var lateral := across
-			var advance := front-gap
-			if across>edge:
-				# Fill the side from near to far. Keep excess reserves in
-				# support instead of sending them all to the far corner.
-				var around := maxf(0,across-edge-pitch*0.5)
-				var length := back-front+pitch
-				lateral = edge+0.9*gap+floorf(around/length)*pitch
-				advance = minf(back,front+fmod(around,length))
-			var at := p[i]-m.pos
-			if at.dot(side)*sign_y<lateral-pitch:
-				advance = minf(advance,at.dot(forward))
-			goals[i] = m.pos+side*(sign_y*lateral)+forward*advance
-		first += width
+			remaining -= 1
+		goals[i] = p[i].move_toward(slot,g.stride)
+
+
+# Start the bend from the outside. Stagger the following files so the
+# tips have room to pass in front of their neighbours without clipping.
+func _lead_wings(ctx: Types.MoveCtx, m: Types.Mover, enemy: Types.Mover, g: Dictionary, free: Dictionary, goals: PackedVector2Array):
+	if not m.u.get("snap",false) or g.drive.dot(g.forward)<=0.0: return
+	var elapsed: int = ctx.tick-g.get("curl_start",-100)
+	if elapsed<1 or elapsed>8 or g.get("curl_enemy",-1)!=enemy.id: return
+	var side := Geometry.side(m.rot)
+	# When the opponent is crossing the line as fast as it closes,
+	# leave a wider gap behind the leaders for the passing flank.
+	var drive: Vector2 = groups[enemy.id].drive
+	var stationary := drive.is_zero_approx()
+	var crossing := absf(drive.dot(side))>=absf(drive.dot(g.forward))-0.001
+	# A stationary line leaves time for a longer stagger. Against a
+	# closing line hand back to local contact steering almost immediately.
+	var duration := 8 if stationary else (5 if crossing else 2)
+	if elapsed>duration: return
+	var delay := 0.65 if stationary else (0.5 if crossing else 0.25)
+	var pitch: float = m.w/g.widths[0]
+	var edge := (m.w-pitch)*0.5
+	var inward := (m.pos-enemy.pos).dot(side)
+	var half := _half_extent(enemy,side)
+	for i: int in free:
+		var y := local_slot[i].y
+		if absf(y)<=m.w/6.0 or (inward+y)*signf(y)<=half: continue
+		var file := maxi(0,roundi((edge-absf(y))/pitch))
+		var turn := clampf((elapsed-file*(2 if stationary else 1))/3.0,0.0,1.0)
+		var angle := turn*lerpf(1.05,0.45,(g.cohesion-1.0)/9.0)
+		var step: Vector2 = g.forward.rotated(-signf(y)*angle)
+		goals[i] = p[i]+step*g.stride*(1.0 if file==0 else 1.0-delay+delay*turn)
+		if g.has("openings"): g.openings.erase(i)
 
 
 func steer(ctx: Types.MoveCtx, near: Array, goals: PackedVector2Array):
 	if fights.is_empty(): return
+	var offers := []
+	var active := {}
+	var occupied := {}
+	var wings := {}
+	var refresh := ctx.tick%EDGE_PERIOD==0
 	for m: Types.Mover in ctx.movers:
 		var g: Dictionary = groups[m.id]
-		if g.loose or g.dressing or m.rout: continue
-		if m.u.get("max_frontage",false) and not Geometry.is_square(m.u) and g.widths.size()>1 and ctx.by_id.has(g.contact_target):
-			_spread_front(m,g,groups[g.contact_target],goals)
-		if not m.u.get("snap",false) or g.cohesion==10: continue
-		var limit := roundi(g.n*(10-g.cohesion)/9.0)
+		var spread: bool = m.u.get("max_frontage",false) and not Geometry.is_square(m.u)
+		if not (spread or m.u.get("snap",false)): continue
+		if g.rally or g.loose or g.dressing or m.rout or g.crossing or g.has("cells") or g.has("entering") or Geometry.is_wedge(m.u):
+			g.erase("support_center")
+			g.erase("openings")
+			continue
+		var free := {}
+		var anchor := Vector2.ZERO
+		var contacts := 0
+		# _regroup owns disconnected parts, including the isolated
+		# defense exception. Do not reserve their places during grace.
+		var detached := {}
+		if g.has("physical") and g.physical.count>1:
+			for part in g.parts:
+				if part==g.physical.main: continue
+				for k in g.parts[part].members: detached[g.start+k] = true
 		for i in range(g.start,g.start+g.n):
-			if limit<=0: break
-			var tied := false
+			if detached.has(i): continue
+			var tied := -1
+			var solo := true
 			for j in near[i]:
 				if g.enemy.has(ids[j]) and p[i].distance_to(p[j])<=(radius[i]+radius[j])*1.16:
-					tied = true
+					if tied<0 or p[i].distance_squared_to(p[j])<p[i].distance_squared_to(p[tied]):
+						tied = j
 				if ids[i]==ids[j] and g.drive.dot(p[j]-p[i])>radius[i] and p[i].distance_to(p[j])<radius[i]*2.6:
-					tied = true
-			if tied: continue
-			var best: float = radius[i]*(10-g.cohesion)*1.8
-			var goal := goals[i]
-			for enemy in g.enemy:
-				if not ctx.by_id.has(enemy) or not fights.has(Movement._pair_key(m.id,enemy)): continue
-				var other: Dictionary = groups[enemy]
-				var f := Geometry.fwd(ctx.by_id[enemy].rot)
-				for j in range(other.start,other.start+other.n):
-					for axis in [f.orthogonal(),-f.orthogonal(),-f]:
-						var spot: Vector2 = p[j]+axis*(radius[i]+radius[j])*1.03
-						var cost := goals[i].distance_to(spot)+(radius[i]*3 if axis==-f else 0.0)
-						if cost>=best: continue
-						var clear := true
-						for k in near[j]:
-							if k!=i and spot.distance_to(p[k])<radius[i]+radius[k]:
-								clear = false
-								break
-						if clear:
-							goal = spot
-							best = cost
-			if goal!=goals[i]:
-				goals[i] = goal
-				limit -= 1
+					solo = false
+			if tied>=0:
+				var normal := p[i].direction_to(p[tied])
+				var enemy: Types.Mover = ctx.by_id[ids[tied]]
+				var lateral := Geometry.side(m.rot)
+				var wing := (m.pos-enemy.pos).dot(lateral)+local_slot[i].y
+				var turned: bool = (absf(wing)>_half_extent(enemy,lateral)
+						and normal.dot(lateral)*signf(wing)<-0.7 and g.drive.dot(g.forward)>0.0)
+				var other: Dictionary = groups[enemy.id]
+				var oblique: bool = (absf(g.drive.cross(other.drive))>0.01
+						or absf((m.pos-enemy.pos).dot(lateral))>radius[i])
+				if (oblique and g.drive.dot(g.forward)>0.0 and other.drive.dot(other.forward)>0.0
+						and g.drive.dot(other.drive)<0.0 and Movement.Charge._visible(ctx,m,enemy)):
+					var drift: Vector2 = other.drive*other.march
+					goals[i] = p[i]+drift.slide(normal)+normal*g.march
+				else:
+					goals[i] = p[i]+(normal if turned else g.drive)*g.march
+				anchor += p[i]
+				contacts += 1
+			else: free[i] = solo
+		# Feed unassigned files toward support behind the engaged files.
+		var offset := contacts>0 and absf((anchor/contacts-m.pos).dot(Geometry.side(m.rot)))>m.w*0.12
+		var opposed := ctx.by_id.has(g.contact_target) and absf(g.forward.dot(groups[g.contact_target].forward))>0.5
+		if spread and contacts and opposed and (offset or g.has("support_center")):
+			var center: Vector2 = anchor/contacts-Geometry.fwd(m.rot)*m.d*0.35
+			g.support_center = g.get("support_center",m.pos).move_toward(center,g.stride)
+			center = g.support_center
+			for i in free:
+				goals[i] = p[i].move_toward(center+local_slot[i].rotated(m.rot),g.stride)
+		else: g.erase("support_center")
+		if contacts and ctx.by_id.has(g.contact_target) and g.drive.dot(g.forward)>=0.0:
+			var target: Types.Mover = ctx.by_id[g.contact_target]
+			if Movement.Charge._visible(ctx,m,target):
+				wings[m.id] = target
+		active[m.id] = free
+		if refresh:
+			if not free.is_empty(): _spread_front(ctx,m,g,free,offers,near)
+			g.openings = {}
+			g.flank_left = mini(g.n,maxi(2,roundi(g.n*(10-g.cohesion)/9.0)))
+	if not offers.is_empty(): _reserve_edges(ctx,offers,near)
+	for id in active:
+		var g: Dictionary = groups[id]
+		if wings.has(id):
+			_fold_wings(ctx.by_id[id],wings[id],g,active[id],near,goals)
+			_lead_wings(ctx,ctx.by_id[id],wings[id],g,active[id],goals)
+		for i in g.get("openings",{}).keys():
+			var slot: Dictionary = g.openings[i]
+			var j: int = slot.key.x
+			var target: Types.Mover = ctx.by_id.get(ids[j])
+			if (not active[id].has(i) or not target or not g.enemy.has(ids[j])
+					or j>=groups[ids[j]].start+groups[ids[j]].n
+					or not Movement.Charge._visible(ctx,ctx.by_id[id],target)):
+				g.openings.erase(i)
+				continue
+			var axis := Geometry.fwd(target.rot).rotated(slot.key.y*PI/2)
+			var dest := p[j]+axis*(radius[i]+radius[j])*1.045
+			# The defender can push a reserved place into another file
+			# between auction ticks. Release it before steering.
+			var blocked := false
+			for k in near[j]:
+				if k!=i and dest.distance_to(p[k])<radius[k]+radius[i]:
+					blocked = true
+					break
+			for k in occupied:
+				if dest.distance_to(occupied[k])<radius[k]+radius[i]:
+					blocked = true
+					break
+			if blocked or not ctx.wd.rect.grow(-radius[i]).has_point(dest) or Terrain.hits_impassable(ctx.wd,dest,0,radius[i]*2/0.98,radius[i]*2/0.98,false,g.access):
+				g.openings.erase(i)
+				continue
+			occupied[i] = dest
+			if slot.via.is_finite() and p[i].distance_to(slot.via)>radius[i]*0.2:
+				goals[i] = slot.via
+			else:
+				slot.via = Vector2.INF
+				goals[i] = dest
 
 
 static func face(rot: float, gap: Vector2) -> int:
@@ -1735,6 +2262,7 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 		var g: Dictionary = groups[m.id]
 		g.in_contact = false
 		g.contact_target = -1
+		if ctx.tick-g.get("curl_last",-100)>DWELL: g.erase("curl_enemy")
 		var sides := PackedInt32Array()
 		var counts := [0,0,0,0]
 		var g_depths := PackedInt32Array()
@@ -1753,6 +2281,11 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 				var j: int = nearest[root]
 				if depths[i]==1 and (g.contact_target<0 or ids[j]==m.charge):
 					g.contact_target = ids[j]
+				if depths[i]==1 and m.u.get("snap",false) and absf(local_slot[i].y)<=m.w/6.0:
+					if not g.has("curl_enemy"):
+						g.curl_enemy = ids[j]
+						g.curl_start = ctx.tick
+					if g.curl_enemy==ids[j]: g.curl_last = ctx.tick
 				var side := 0 if g.has("cells") else face(m.rot,p[j]-p[root])
 				sides.append(side)
 				counts[side] += 1
@@ -1771,6 +2304,11 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 				table[key].count += 1
 			g_depths = depths.slice(g.start,g.start+g.n)
 		frame[m.id] = {"momentum":g.momentum,"p":p.slice(g.start,g.start+g.n),"sides":sides,"depths":g_depths,"counts":counts,"r":g.r,"loose":g.loose}
+		if g.has("physical"): frame[m.id].physical = g.physical
+		if g.get("rally",false):
+			frame[m.id].rally = "Reforming"
+			frame[m.id].anchor = g.anchor
+		elif g.has("rally_result"): frame[m.id].rally = g.rally_result
 		if g.has("angles") and not m.rout: frame[m.id].angles = assigned_angles(g)
 	for key in table:
 		var hit: Dictionary = table[key]
@@ -1876,6 +2414,7 @@ func snapshot() -> Dictionary:
 		"fights":fights.duplicate(true),"settle":settle,"dead":dead.duplicate()}
 
 func restore(data: Dictionary):
+	split_events.clear()
 	groups = data.groups.duplicate(true)
 	for id in groups:
 		if groups[id].has("applied"): groups[id].applied = data.groups[id].applied

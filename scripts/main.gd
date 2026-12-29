@@ -12,6 +12,8 @@ const MeleePopup = preload("res://scripts/ui/melee_popup.gd")
 const MissilePopup = preload("res://scripts/ui/missile_popup.gd")
 const RecoveryPopup = preload("res://scripts/ui/recovery_popup.gd")
 const UiTheme = preload("res://scripts/ui/theme.gd")
+const PlayOrders = preload("res://scripts/ui/play_orders.gd")
+var play_orders: PlayOrders
 
 const PANEL_W := 350.0
 const TAB_MODES: Array[String] = ["orders", "units", "terrain", "none"]
@@ -23,6 +25,7 @@ const HELP_ORDERS := """Orders
  - Drag from a block, or from its last ghost, to plot a move. The block turns to face the way it travels. A selected group moves together and keeps its shape, stopping short if any block cannot make the full distance.
  - Hold Shift while dragging to back up instead.
  - Select melee blocks and right-click an enemy to charge. Right-click your block while paused to alter orders.
+ - Right-click your unit to inspect it. For related splinters, select the units and right-click the one they should reform around.
  - Right-drag to set facing. With one unit selected, Ctrl + right-drag draws its new front rank.
  - Choose Line, Wedge or Square to plot a switch for 1 MU. Density changes cost no MU.
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
@@ -46,6 +49,8 @@ var btn_lock: Button
 var lock_btns := {}
 var btn_resolve: Button
 var pause_button: Button
+var physical_label: Label
+var reform_button: Button
 var rank_table: GridContainer
 var rank_stamp := -1
 var adjustments_label: Label
@@ -64,7 +69,19 @@ var btn_undo: Button
 var btn_clear: Button
 var btn_select_all: Button
 var btn_group: Button
-var fire_box: VBoxContainer
+var fire_actions: Array[Button] = []
+var inspector: VBoxContainer
+var inspect_title: Label
+var inspect_side: Label
+var splinter_note: Label
+var play_scroll: ScrollContainer
+var play_settings: VBoxContainer
+var glossary: VBoxContainer
+var glossary_button: Button
+var detail_button: Button
+var side_panel: PanelContainer
+var side_buttons: HBoxContainer
+var close_side: Button
 var form_row: HBoxContainer
 var formation_pick: OptionButton
 var density_pick: OptionButton
@@ -145,6 +162,8 @@ func _ready() -> void:
 	Game.unit_added.connect(_on_unit_added)
 	Game.zone_added.connect(_on_zone_added)
 	board.selection_changed.connect(_refresh)
+	board.inspect_requested.connect(_inspect_units)
+	get_viewport().size_changed.connect(_fit_inspector)
 	_handle_args(args)
 
 
@@ -159,7 +178,7 @@ func _handle_args(args: Dictionary) -> void:
 	elif args.has("join"):
 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
 	if not OS.has_feature("editor"): return
-	for aid: String in ["building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
+	for aid: String in ["popupcheck","hudcheck","splinternet","splinterui","fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
 		if args.has(aid):
 			# Scripted solo checks inspect the replay immediately after resolve_turn().
 			Server.background_moves = false
@@ -176,6 +195,7 @@ func _on_session_started() -> void:
 
 
 func _on_session_ended(reason: String) -> void:
+	board.side_open = false
 	terrain_controls.clear()
 	if hud != null:
 		hud.queue_free()
@@ -190,6 +210,10 @@ func _on_session_ended(reason: String) -> void:
 func _on_notice(text: String) -> void:
 	if is_instance_valid(order_limits) and order_limits.visible:
 		order_limits.text = text
+		if not order_limits.is_visible_in_tree() and is_instance_valid(banner):
+			banner.text = text
+			get_tree().create_timer(3.0).timeout.connect(func():
+				if is_instance_valid(hud) and banner.text==text: banner.text = _banner_text())
 	if map_status != null:
 		map_status.text = text
 
@@ -260,6 +284,7 @@ func _build_hud() -> void:
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	top.custom_minimum_size.y = 42
 	hud.add_child(top)
+	UiTheme.paint(top)
 	var top_margin := MarginContainer.new()
 	top_margin.add_theme_constant_override("margin_left", 10)
 	top_margin.add_theme_constant_override("margin_right", 10)
@@ -271,10 +296,11 @@ func _build_hud() -> void:
 	lbl_turn.add_theme_font_size_override("font_size", 17)
 	hb.add_child(lbl_turn)
 	lbl_locks = Label.new()
+	lbl_locks.clip_text = true
+	lbl_locks.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lbl_locks.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_locks.size_flags_stretch_ratio = 3.0
 	hb.add_child(lbl_locks)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(spacer)
 	lbl_players = Label.new()
 	lbl_players.clip_text = true
 	lbl_players.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -317,13 +343,34 @@ func _build_hud() -> void:
 	side.anchor_right = 1.0
 	side.anchor_bottom = 1.0
 	side.offset_left = -PANEL_W
-	side.offset_top = 44
+	side.offset_top = 85
 	side.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	hud.add_child(side)
+	side_panel = side
+	UiTheme.paint(side)
+	side_buttons = HBoxContainer.new()
+	side_buttons.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	side_buttons.offset_left = -PANEL_W
+	side_buttons.offset_right = -4
+	side_buttons.offset_top = 48
+	side_buttons.alignment = BoxContainer.ALIGNMENT_END
+	hud.add_child(side_buttons)
+	for i in (4 if gm else 1):
+		var title: String = ["Play","Units","Terrain","Map"][i] if gm else "Glossary"
+		var tab_button := _button(title,_open_side.bind(i) if gm else _toggle_glossary)
+		if not gm: glossary_button = tab_button
+		tab_button.toggle_mode = true
+		tab_button.add_theme_stylebox_override("pressed",UiTheme.brush())
+		side_buttons.add_child(tab_button)
+	close_side = _button("×",_close_side)
+	close_side.tooltip_text = "Close panel and return to Play"
+	side_buttons.add_child(close_side)
 	var play := _tab("Play")
 	_build_play(play, gm)
 	if gm:
 		tabs = TabContainer.new()
+		tabs.tabs_visible = false
+		tabs.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
 		side.add_child(tabs)
 		tabs.add_child(play.get_parent())
 		var units := _tab("Units")
@@ -335,10 +382,13 @@ func _build_hud() -> void:
 		var map_tab := _tab("Map")
 		_build_map(map_tab)
 		tabs.add_child(map_tab.get_parent())
-		tabs.tab_changed.connect(func(i: int) -> void: board.set_mode(TAB_MODES[i]))
+		tabs.tab_changed.connect(func(i: int) -> void:
+			board.set_mode(TAB_MODES[i])
+			_show_side(i))
 	else:
 		tabs = null
 		side.add_child(play.get_parent())
+	_close_side()
 
 	# Log
 	var log_panel := PanelContainer.new()
@@ -350,11 +400,19 @@ func _build_hud() -> void:
 	log_panel.offset_bottom = -8
 	log_panel.self_modulate = Color(1, 1, 1, 0.85)
 	hud.add_child(log_panel)
+	UiTheme.paint(log_panel)
 	log_box = RichTextLabel.new()
 	log_box.scroll_following = true
 	log_box.add_theme_font_size_override("normal_font_size", 13)
 	log_panel.add_child(log_box)
 	_log_key = ""
+	play_orders = PlayOrders.new()
+	hud.add_child(play_orders)
+	var commands := fire_actions.duplicate()
+	commands.append(reform_button)
+	commands.append(_button("Inspect units",_inspect_units))
+	play_orders.build(board,log_panel,{"yield_allies":yield_allies,"snap":seek_flanks,"max_frontage":max_frontage},
+		commands,[btn_undo,btn_clear,btn_select_all,btn_group])
 
 	# Combat pop-ups, centred over the map area
 	melee = MeleePopup.new()
@@ -368,6 +426,7 @@ func _build_hud() -> void:
 	shooting_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	shooting_bar.add_theme_stylebox_override("panel", UiTheme.popup_box())
 	hud.add_child(shooting_bar)
+	UiTheme.paint(shooting_bar)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 10)
 	shooting_bar.add_child(actions)
@@ -387,6 +446,7 @@ func _build_hud() -> void:
 		p.add_theme_stylebox_override("panel", UiTheme.popup_box())
 		p.visible = false
 		hud.add_child(p)
+		UiTheme.paint(p)
 	_update_server_label()
 
 	dlg = FileDialog.new()
@@ -397,6 +457,59 @@ func _build_hud() -> void:
 
 	board.set_mode("orders")
 
+
+func _show_side(index: int):
+	board.side_open = true
+	side_panel.anchor_bottom = 1.0
+	side_panel.offset_bottom = 0
+	play_settings.show()
+	inspector.hide()
+	glossary.visible = not Game.is_gm()
+	if Game.is_gm(): glossary_button.set_pressed_no_signal(false)
+	side_panel.show()
+	close_side.show()
+	for i in side_buttons.get_child_count()-1:
+		side_buttons.get_child(i).set_pressed_no_signal(i==index)
+	if index==0:
+		play_scroll.scroll_vertical = 0
+		_fit_inspector()
+
+func _toggle_glossary():
+	if Game.is_gm():
+		glossary.visible = glossary_button.button_pressed
+		_fit_inspector()
+	elif glossary_button.button_pressed:
+		_open_side(0)
+	else:
+		_close_side()
+
+func _open_side(index: int):
+	if is_instance_valid(tabs): tabs.current_tab = index
+	_show_side(index)
+
+func _inspect_units():
+	_open_side(0)
+	if not Game.is_gm(): glossary_button.set_pressed_no_signal(false)
+	play_settings.hide()
+	inspector.show()
+	detail_button.set_pressed_no_signal(false)
+	info.hide()
+	_fit_inspector()
+
+func _fit_inspector():
+	if not is_instance_valid(side_panel) or not side_panel.is_visible_in_tree(): return
+	var section := inspector if inspector.visible else play_settings
+	if not section.is_visible_in_tree(): return
+	side_panel.anchor_bottom = 0.0
+	side_panel.offset_bottom = minf(get_viewport().get_visible_rect().size.y-8,
+		side_panel.offset_top+section.get_combined_minimum_size().y+30)
+
+func _close_side():
+	if is_instance_valid(tabs): tabs.current_tab = 0
+	board.side_open = false
+	side_panel.hide()
+	close_side.hide()
+	for button in side_buttons.get_children(): button.set_pressed_no_signal(false)
 
 func _player_option(vb: VBoxContainer, index: int, key: String, label: String, tip: String) -> CheckBox:
 	var box := CheckBox.new()
@@ -411,12 +524,6 @@ func _player_option(vb: VBoxContainer, index: int, key: String, label: String, t
 	return box
 
 
-func _refresh_option(box: CheckBox, key: String, selected: Array) -> void:
-	box.visible = not selected.is_empty()
-	box.set_pressed_no_signal(box.visible and selected.all(func(id):
-		return Game.get_orders(id).get(key,Game.state.units[id].get(key,false))))
-
-
 func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	# Like the Map tab, this one is taller than the panel and gets a scroll
 	# area of its own.
@@ -429,8 +536,31 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	col.add_theme_constant_override("separation", 6)
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(col)
+	play_scroll = sc
 	vb = col
-	vb.add_child(_wrapped("Ctrl + right-drag to draw a front rank. Reverse to flip facing. Gold rings show direct contact. Cyan rings show support. Both count as fighting."))
+	inspector = VBoxContainer.new()
+	inspector.add_theme_constant_override("separation",7)
+	vb.add_child(inspector)
+	inspector.minimum_size_changed.connect(_fit_inspector)
+	inspector.resized.connect(_fit_inspector)
+	play_settings = VBoxContainer.new()
+	play_settings.add_theme_constant_override("separation",6)
+	vb.add_child(play_settings)
+	play_settings.minimum_size_changed.connect(_fit_inspector)
+	vb = play_settings
+	glossary = VBoxContainer.new()
+	glossary.add_theme_constant_override("separation",9)
+	var heading := _wrapped("Glossary",false)
+	heading.add_theme_font_size_override("font_size",21)
+	heading.add_theme_color_override("font_color",UiTheme.GOLD)
+	glossary.add_child(heading)
+	inspect_title = _wrapped("",false)
+	inspect_title.add_theme_font_size_override("font_size",22)
+	inspect_title.add_theme_color_override("font_color",UiTheme.GOLD)
+	inspector.add_child(inspect_title)
+	inspect_side = _wrapped("",false)
+	inspector.add_child(inspect_side)
+	glossary.add_child(_wrapped("Ctrl + right-drag to draw a front rank. Reverse to flip facing. Gold rings show direct contact. Cyan rings show support. Both count as fighting.",false))
 	var outlines := CheckBox.new()
 	outlines.text = "Show terrain outlines"
 	outlines.button_pressed = board.show_terrain
@@ -438,19 +568,45 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb.add_child(outlines)
 	var rush := CheckBox.new()
 	rush.name = "BreakRanks"
+	rush.hide()
 	rush.text = "Break ranks and reform"
 	rush.button_pressed = board.break_ranks
 	rush.tooltip_text = "Soldiers break formation for every move. They run to the destination at 1.5× speed, avoiding impassable terrain and units that do not yield. Ctrl + right-drag replaces plotted waypoints. Until formed, they resist pushes poorly and take +1 suggested organization damage in melee."
 	rush.toggled.connect(func(on: bool): board.break_ranks = on)
-	vb.add_child(rush)
+	inspector.add_child(rush)
+	var status_row := HBoxContainer.new()
+	inspector.add_child(status_row)
+	var fields := Label.new()
+	fields.text = "Physical cohesion\nMain body\nFragments\nDisconnected\nReform"
+	fields.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status_row.add_child(fields)
+	physical_label = Label.new()
+	physical_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	physical_label.add_theme_color_override("font_color",UiTheme.GOLD)
+	status_row.add_child(physical_label)
+	for label in [fields,physical_label]:
+		label.add_theme_constant_override("line_spacing",9)
+	status_row.draw.connect(func():
+		for i in range(1,5):
+			var y := roundf((status_row.size.y+9.0)*i/5.0)-4
+			status_row.draw_line(Vector2(0,y),Vector2(status_row.size.x,y),Color("ab935a55")))
+	splinter_note = _wrapped("")
+	inspector.add_child(splinter_note)
+	inspector.add_child(HSeparator.new())
+	reform_button = _button("Reform",_toggle_reform)
+	reform_button.tooltip_text = "Replace movement orders and gather around the main body. Uses the remaining movement allowance."
+
 	rank_table = GridContainer.new()
 	rank_table.columns = 6
 	rank_table.tooltip_text = "Mom. = momentum. Clear movement adds acceleration per MU. Crossing another unit costs half its mass per MU. A stationary turn halves momentum."
 	rank_table.add_theme_constant_override("h_separation",9)
-	vb.add_child(rank_table)
+	rank_table.add_theme_constant_override("v_separation",7)
+	inspector.add_child(rank_table)
+	inspector.add_child(HSeparator.new())
 	rank_stamp = -1
 	adjustments_label = Label.new()
 	vb.add_child(adjustments_label)
+	adjustments_label.visible = not gm
 	if gm:
 		_peer_key = ""
 		pause_after = CheckBox.new()
@@ -473,31 +629,25 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	info = RichTextLabel.new()
 	info.bbcode_enabled = true
 	info.fit_content = true
-	info.custom_minimum_size.y = 120
-	vb.add_child(info)
-	var row := HFlowContainer.new()
-	vb.add_child(row)
-	btn_undo = _button("Undo step", func() -> void: board.undo_step())
-	btn_clear = _button("Clear move", func() -> void: board.clear_orders())
-	row.add_child(btn_undo)
-	row.add_child(btn_clear)
-	btn_select_all = _button("Select all", func() -> void: board.select_all_of_side())
-	row.add_child(btn_select_all)
-	btn_group = _button("Group (Ctrl+G)", func() -> void: board.toggle_group())
-	row.add_child(btn_group)
+	detail_button = Button.new()
+	detail_button.text = "Unit details"
+	detail_button.add_theme_stylebox_override("pressed",UiTheme.brush())
+	detail_button.toggle_mode = true
+	detail_button.toggled.connect(info.set_visible)
+	inspector.add_child(detail_button)
+	inspector.add_child(info)
+	btn_undo = _button("Undo step",board.undo_step)
+	btn_clear = _button("Clear move",board.clear_orders)
+	btn_select_all = _button("Select all",board.select_all_of_side)
+	btn_group = _button("Group",board.toggle_group)
+	btn_group.tooltip_text = "Group or ungroup selected units (Ctrl+G)"
 	lbl_allies = _wrapped("")
-	vb.add_child(lbl_allies)
-	fire_box = VBoxContainer.new()
-	fire_box.add_theme_constant_override("separation", 4)
-	vb.add_child(fire_box)
-	var fire_row := HBoxContainer.new()
-	fire_box.add_child(fire_row)
-	fire_row.add_child(_button("Target (T)", func() -> void: board.start_fire_pick("target")))
-	fire_row.add_child(_button("Overwatch (O)", func() -> void: board.start_fire_pick("area")))
-	var fire_row2 := HBoxContainer.new()
-	fire_box.add_child(fire_row2)
-	fire_row2.add_child(_button("At will (V)", func() -> void: board.fire_at_will()))
-	fire_row2.add_child(_button("Hold (H)", func() -> void: board.hold_fire()))
+	glossary.add_child(lbl_allies)
+	fire_actions = [
+		_button("Target (T)",board.start_fire_pick.bind("target")),
+		_button("Overwatch (O)",board.start_fire_pick.bind("area")),
+		_button("Fire at will (V)",board.fire_at_will),
+		_button("Hold fire (H)",board.hold_fire)]
 	form_row = HBoxContainer.new()
 	vb.add_child(form_row)
 	var fl := Label.new()
@@ -526,25 +676,118 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb.add_child(density_row)
 	vb.move_child(density_row,3)
 	order_limits = _wrapped("")
-	vb.add_child(order_limits)
-	vb.move_child(order_limits,4)
+	glossary.add_child(order_limits)
 	yield_allies = _player_option(vb,5,"yield_allies","Yield to allied units",
 		"Let allies pass through. Both units break ranks and risk +1 organization damage in melee until they reform. Stays on until unchecked.")
 	seek_flanks = _player_option(vb,6,"snap","Seek exposed flanks",
-		"Free soldiers seek exposed sides and rear positions in melee. Lower cohesion lets more soldiers leave their files.")
+		"On contact, wings turn in around exposed sides. Cohesion 10 keeps a shallow bend. Cohesion 1 lets soldiers range behind the enemy.")
 	max_frontage = _player_option(vb,7,"max_frontage","Seek maximum frontage",
 		"Spread rear ranks along the enemy line and around its ends. More soldiers can fight directly, but fewer remain behind to resist a push.")
 	if gm:
+		var debug := CheckBox.new()
+		debug.text = "Show fragment links"
+		debug.button_pressed = board.fragment_debug
+		debug.toggled.connect(func(on: bool):
+			board.fragment_debug = on
+			board.queue_redraw())
+		vb.add_child(debug)
 		cb_auto_resolve = CheckBox.new()
 		cb_auto_resolve.text = "Resolve as soon as every side in play has locked"
 		cb_auto_resolve.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		cb_auto_resolve.button_pressed = bool(Game.state.get("auto_resolve", true))
 		cb_auto_resolve.toggled.connect(func(on: bool) -> void: Game.gm_set_auto_resolve(on))
 		vb.add_child(cb_auto_resolve)
-	vb.add_child(HSeparator.new())
-	vb.add_child(_wrapped("Buildings · Select one unit, then right-click a roof. Shift-click to mark several roofs first. Gold dots show fighting positions. Grey dots show reserves or overflow."))
-	vb.add_child(_wrapped(HELP_ORDERS))
+	if gm:
+		glossary_button = _button("Glossary",_toggle_glossary)
+		glossary_button.toggle_mode = true
+		glossary_button.add_theme_stylebox_override("pressed",UiTheme.brush())
+		vb.add_child(glossary_button)
+		glossary.hide()
+	vb.add_child(glossary)
+	glossary.add_child(HSeparator.new())
+	glossary.add_child(_wrapped("Buildings · Select one unit, then right-click a roof. Shift-click to mark several roofs first. Gold dots show fighting positions. Grey dots show reserves or overflow.",false))
+	glossary.add_child(_wrapped(HELP_ORDERS,false))
 
+
+func _reform_selection(uid: int) -> Array:
+	var units: Dictionary = Game.state.units
+	if not units.has(uid) or not Game.can_control(uid): return []
+	var result := [uid]
+	if board.sel_ids.size()<=1 and not units[uid].has("splinter_group_id"): return result
+	var multiple: bool = board.sel_ids.size()>1
+	for id in (board.sel_ids if multiple else units.keys()):
+		if id==uid: continue
+		if units.has(id) and Server.Soldiers.Splinters.related(units[uid],units[id]) and Game.can_control(id) and Server.Soldiers.Splinters.eligible(units[id]):
+			result.append(id)
+		elif multiple: return []
+	return result
+
+func _toggle_reform():
+	var uid := board.sel_unit
+	if not Game.can_control(uid): return
+	var steps: Array = Game.get_orders(uid).steps
+	var cancel: bool = not steps.is_empty() and steps[0].has("regroup")
+	var ids := _reform_selection(uid)
+	var edits := {}
+	var anchor: int = Game.get_orders(uid).get("reform_target_id",uid) if cancel else uid
+	for id in ids:
+		if cancel and id!=uid and Game.get_orders(id).get("reform_target_id",-1)!=anchor: continue
+		edits[id] = {"steps":[] if cancel else [{"p":Game.state.units[id].pos,"regroup":true,"face":null,"back":false}]}
+		if not cancel and ids.size()>1: edits[id].reform_target_id = uid
+	Game.edit_orders(edits)
+
+func _physical_status(frame: Dictionary):
+	var uid := board.sel_unit
+	var unit: Dictionary = Game.state.units.get(uid,{})
+	var ids := board.sel_ids.filter(func(id): return Game.state.units.has(id))
+	var valid := not unit.is_empty() and not ids.is_empty()
+	reform_button.disabled = not valid or _reform_selection(uid).is_empty() or unit.role=="commander" or unit.has("garrison")
+	reform_button.text = "Reform"
+	physical_label.get_parent().visible = valid
+	splinter_note.hide()
+	inspect_title.text = "All units"
+	inspect_side.visible = valid
+	if not valid: return
+	inspect_title.text = unit.name if ids.size()==1 else "%d units selected" % ids.size()
+	var total := 0
+	var strength := 0
+	var count := 0
+	var status := ""
+	var team: String = unit.team
+	var shape := ""
+	for id in ids:
+		var u: Dictionary = Game.state.units[id]
+		var row: Dictionary = frame.get(id,board._rank_positions().get(id,{}))
+		var data: Dictionary = row.get("physical",{})
+		var n: int = row.p.size() if row.has("p") else u.soldiers
+		var fragments: int = data.get("count",1)
+		total += n
+		strength += data.get("strength",n) if fragments>1 else n
+		count += fragments
+		var steps: Array = Game.get_orders(id).steps
+		var state: String = row.get("rally","Regrouping" if fragments>1 else "Idle")
+		if not steps.is_empty() and steps[0].has("regroup") and Game.state.phase in ["plot","paused"]: state = "Ordered"
+		if Defs.is_routing(u): state = "Routing"
+		status = state if status=="" or status==state else "Mixed"
+		if team!=u.team: team = ""
+		var planned: String = board.planned_unit(id).formation
+		shape = planned if shape=="" or shape==planned else "mixed formations"
+	inspect_side.text = "%s  ·  %s" % [Defs.TEAM_NAMES[team]+" army" if team!="" else "Multiple armies",shape.capitalize()]
+	var moves: Array = Game.get_orders(uid).steps
+	var queued: bool = not moves.is_empty() and moves[0].has("regroup")
+	reform_button.text = "Cancel Reform" if queued else "Reform"
+	reform_button.tooltip_text = "Gather eligible siblings around the selected unit." if unit.has("splinter_group_id") else "Gather around the main body using remaining movement."
+	if reform_button.disabled: reform_button.tooltip_text = "Select one controllable field unit or related splinters."
+	if status=="Idle": status = "Unavailable" if reform_button.disabled else "Available"
+	physical_label.text = "%.1f%%\n%d / %d\n%d\n%d\n%s" % [100.0*strength/maxi(total,1),strength,total,count,total-strength,status]
+	if unit.has("splinter_group_id"):
+		splinter_note.show()
+		var siblings := 0
+		for other in Game.state.units.values():
+			if Server.Soldiers.Splinters.related(unit,other): siblings += 1
+		splinter_note.text = "Splinter %s  |  %d related units" % [String.chr(65+unit.splinter_index),siblings]
+		if queued and Game.state.units.has(Game.get_orders(uid).get("reform_target_id",-1)):
+			splinter_note.text += "\nRally at " + Game.state.units[Game.get_orders(uid).reform_target_id].name
 
 func _process(_delta: float):
 	if not is_instance_valid(rank_table): return
@@ -552,14 +795,17 @@ func _process(_delta: float):
 	var stamp: int = Game.rev*100000 + (int(board._tl_t*30) if board.playing else 0)
 	if stamp==rank_stamp: return
 	rank_stamp = stamp
-	var rows := [["Formation","Front","Left","Right","Rear","Mom."]]
+	_physical_status(frame)
+	var rows := [["Formation","Front","L","R","Rear","Mom."]]
+	var shown := [true]
 	var colors := [Color("ffdb76")]
 	for uid in Game.state.units:
 		var u: Dictionary = Game.state.units[uid]
 		var c: Array = frame.get(uid,{}).get("counts",[0,0,0,0])
 		var momentum: float = frame.get(uid,{}).get("momentum",u.momentum)
 		rows.append([str(u.name).left(16)]+c+["%.2f" % momentum])
-		colors.append(Defs.TEAM_COLORS[u.team].lightened(0.55))
+		shown.append(board.sel_ids.is_empty() or uid in board.sel_ids)
+		colors.append(UiTheme.GOLD if uid in board.sel_ids else Defs.TEAM_COLORS[u.team].lightened(0.55))
 	var index := 0
 	for i in rows.size():
 		for col in rank_table.columns:
@@ -572,9 +818,9 @@ func _process(_delta: float):
 				else: cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 				rank_table.add_child(cell)
 			var cell: Label = rank_table.get_child(index)
-			cell.visible = true
+			cell.visible = shown[i]
 			cell.text = str(rows[i][col])
-			cell.add_theme_color_override("font_color",colors[i] if col==0 or i==0 else Color.WHITE)
+			cell.add_theme_color_override("font_color",colors[i] if col==0 or i==0 else UiTheme.IVORY)
 			index += 1
 	for i in range(index,rank_table.get_child_count()): rank_table.get_child(i).visible = false
 
@@ -873,9 +1119,9 @@ func _unit_text(uid: int) -> String:
 	var u: Dictionary = st["units"][uid]
 	var col: Color = Defs.TEAM_COLORS[u["team"]].lightened(0.45)
 	var t := "[b][color=#%s]%s[/color][/b]\n%s\n" % [col.to_html(false), u["name"], Defs.unit_class(u).capitalize()]
-	t += "[color=#55dd66]Organization %s / %s[/color]\n" % [_num(u["org"]), _num(u["org_max"])]
-	t += "[color=#6f9bff]Morale %s / %s[/color]\n" % [_num(u["morale"]), _num(u["morale_max"])]
-	t += "[color=#ff6666]Stamina %s / %s[/color]\n" % [_num(u["stamina"]), _num(u["stamina_max"])]
+	for key in ["org","morale","stamina"]:
+		var title: String = "Organization" if key=="org" else key.capitalize()
+		t += "%s [color=#ffe6a1]%s / %s[/color]\n" % [title,_num(u[key]),_num(u[key+"_max"])]
 	var officer := Server.Commanders.source(u)
 	if not officer.is_empty():
 		t += "[color=#ffd574]Command · %s MU[/color]\n" % _num(officer.command_radius)
@@ -1134,6 +1380,7 @@ func _refresh() -> void:
 		lbl_locks.text = "   ".join(bits)
 	else:
 		lbl_locks.text = ""
+	lbl_locks.tooltip_text = lbl_locks.text
 	var names: Array = []
 	for p: Dictionary in Game.peer_list:
 		names.append("%s (%s)" % [p["name"], "GM" if p["role"] == "gm" else Defs.TEAM_NAMES.get(p["role"], "watching")])
@@ -1159,12 +1406,11 @@ func _refresh() -> void:
 
 	var uid := board.sel_unit
 	var has_unit: bool = st["units"].has(uid)
+	rank_stamp = -1
+	if is_instance_valid(physical_label): _physical_status(board.rank_frame())
 	var who := Defs.allies_text(st.get("allies", []))
 	lbl_allies.text = "Allies: %s" % who if who != "" else "Every side is against every other."
 	var grp: Array = board.group()
-	_refresh_option(yield_allies,"yield_allies",grp)
-	_refresh_option(seek_flanks,"snap",grp)
-	_refresh_option(max_frontage,"max_frontage",grp)
 	if board.sel_ids.size() > 1:
 		info.text = _group_text()
 	elif has_unit:
@@ -1175,13 +1421,13 @@ func _refresh() -> void:
 	btn_clear.disabled = grp.is_empty()
 	btn_select_all.disabled = not (Game.state["phase"] == "plot")
 	btn_group.disabled = grp.size() < 2
-	btn_group.text = "Ungroup (Ctrl+G)" if _selection_is_one_group() else "Group (Ctrl+G)"
+	btn_group.text = "Ungroup" if _selection_is_one_group() else "Group"
 	var any_missile := false
 	for gid: int in grp:
 		if st["units"][gid]["role"] == "missile":
 			any_missile = true
-	fire_box.visible = any_missile
-	form_row.visible = not grp.is_empty()
+	for action in fire_actions: action.disabled = not any_missile
+	form_row.hide()
 	formation_pick.disabled = grp.is_empty()
 	if not grp.is_empty():
 		var ref_uid: int = board.sel_unit if board.sel_unit in grp else grp[0]
@@ -1191,7 +1437,7 @@ func _refresh() -> void:
 				formation_pick.select(i)
 				break
 	if is_instance_valid(density_pick):
-		density_row.visible = grp.size()==1
+		density_row.hide()
 		order_limits.visible = not grp.is_empty()
 		order_limits.text = "Formation changes cost 1 MU per unit."
 		if grp.size()==1:
@@ -1223,6 +1469,7 @@ func _refresh() -> void:
 				order_limits.text = "Right-click a friendly unit to attach."
 				if Game.get_orders(id).has("attach"):
 					order_limits.text = "Marching to attach · Backspace cancels"
+	play_orders.refresh()
 	if cb_auto_resolve != null:
 		var want_auto := bool(st.get("auto_resolve", true))
 		if cb_auto_resolve.button_pressed != want_auto:
@@ -1276,6 +1523,7 @@ func _refresh() -> void:
 			int(mp["w"]), int(mp["h"]), ppm, _num(mp["width_mu"]), _num(float(mp["h"]) / ppm)]
 
 	var lg: Array = st["log"]
+	log_box.get_parent().visible = not lg.is_empty()
 	var key := "%d:%s" % [lg.size(), lg[lg.size() - 1] if not lg.is_empty() else ""]
 	if key != _log_key:
 		_log_key = key

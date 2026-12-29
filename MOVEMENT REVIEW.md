@@ -52,3 +52,19 @@ Five checks failed on the starting project. Their assertions remain enabled. The
 - massprogression expected breakthrough at mass 9 against defense 5. The existing simulation first reported it at mass 11 among the tested values.
 
 These failures are not a basis for changing damage, pursuit, formation costs, charge behavior or combat thresholds without a rules decision. No game parameters were retuned to satisfy the old tests.
+
+## Follow-up: contact neighbourhood and frontage reservation cost
+
+The per-soldier neighbour search and the frontage edge reservations were allocating and repeating full-list scans during contact. `scripts/simulation/soldiers.gd` now builds small per-formation grids for the cross-formation broadphase and scans only the local obstacle and opening buckets during edge reservation. Neighbour list contents and order, floating-point distance checks, tie-breaking and every steering decision are unchanged, so simulation hashes remain identical.
+
+Headless timings on the same machine, medians of three runs. The before copy is the source tree before this change.
+
+| Benchmark | Before | After | Hash |
+| --- | ---: | ---: | --- |
+| `tests/perf_frontage.gd` spread | 4.368 s | 3.885 s | 431045267 |
+| `tests/perf_frontage.gd` snap | 3.054 s | 3.128 s | 2121545722 |
+| `tests/perf_frontage.gd` both | 4.862 s | 4.370 s | 3796320779 |
+| 48 formations, 2,304 soldiers, no options | 17.681 s | 15.612 s | 1232636240 |
+| 48 formations, 2,304 soldiers, both options | 19.391 s | 17.391 s | 3051237114 |
+
+`tests/perf_frontage.gd` checks the recorded contact hashes for all four option combinations. `test_sim`, `soldier_rules`, `frontagecheck`, `maxfrontcheck`, `contactslow`, `splintercheck`, `fragmentcheck`, `pressurecheck`, `charge_timing`, `perf_start`, `perf_scale` and `playbackcheck` pass. `street` and the scripted `rankcheck` solo flow fail identically on the unmodified source (reserved planning lane and the demo's lost-position check). The very large contact case remains CPU-bound; this change removes repeated full-list work but does not change the physics or add approximate movement.

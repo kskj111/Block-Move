@@ -1,4 +1,5 @@
 extends RefCounted
+const Fragments = preload("../simulation/fragments.gd")
 
 # Always filter before serializing. Clients never simulate or receive hidden units.
 static func visible(frame: Dictionary, allowed: Dictionary) -> Dictionary:
@@ -97,4 +98,19 @@ static func restore_positions(saved: Dictionary, units: Dictionary) -> Dictionar
 				break
 		if valid:
 			result[uid] = {"slots":row.slots,"offsets":row.offsets,"r":row.r,"loose":row.get("loose")==true}
+			if Fragments.valid(row.get("physical"),row.slots.size()):
+				var data: Dictionary = row.physical
+				var g := {"n":row.slots.size(),"pitch":row.r*2,"spots":row.slots,"widths":[],
+					"physical":{"main":data.main,"clock":data.clock,"ages":data.ages,"labels":data.labels}}
+				var points := PackedVector2Array()
+				for offset in row.offsets: points.append(units[uid].pos+offset.rotated(units[uid].rot))
+				if data.get("separation") is Dictionary:
+					var timers := {}
+					for pair in data.separation:
+						var age = data.separation[pair]
+						if pair is Vector2i and pair.x in data.labels and pair.y in data.labels and age is float and is_finite(age) and age>=0:
+							timers[pair] = age
+					g.physical.separation = timers
+				Fragments.rebuild(g,points)
+				result[uid].physical = g.physical
 	return result

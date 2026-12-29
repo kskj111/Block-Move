@@ -76,6 +76,7 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"turn_speed": 90.0,
 		"avoid_friendly": false,
 		"yield_allies": false,
+		"maintain_formation": true,
 		"avoid_enemy": false,
 		"avoid_impassable": true,
 		"avoid_difficult": false,

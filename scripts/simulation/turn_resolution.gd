@@ -274,6 +274,12 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 			if m.dirty and (ctx.tick % 2 == 0 or not m.progressed):
 				Movement._record(m, ctx.t)
 		if not ctx.ranks: _note_pass_throughs(ctx.wd, ctx.movers, ctx.found, ctx.rides)
+		if interruptible and ctx.ranks and not ctx.ranks.split_events.is_empty() and not is_finite(stop_at):
+			for mover: Mover in ctx.movers:
+				if mover.dirty: Movement._record(mover,ctx.t)
+			var cut := _collect(ctx.movers)
+			cut.merge({"split":true,"duration":ctx.t,"shots":ctx.shots,"attempts":{}})
+			return cut
 		if ctx.wd.held_up:
 			for m: Mover in ctx.movers:
 				if m.dirty:

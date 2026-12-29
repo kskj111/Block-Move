@@ -125,6 +125,7 @@ func connect_to(addr: String, p_port: int, pname: String, want: String, password
 	if _join_timer == null:
 		_join_timer = Timer.new()
 		_join_timer.one_shot = true
+		_join_timer.ignore_time_scale = true
 		add_child(_join_timer)
 		_join_timer.timeout.connect(_on_join_timeout)
 	# ENet can sit on an unreachable address for half a minute without a word,
@@ -205,7 +206,15 @@ func _stop_joining() -> void:
 
 
 func _on_connected() -> void:
-	Server.rpc_id(1, "c_hello", my_name, _want_role, _gm_password, _ticket, _map_key)
+	if not _joining: return
+	# ENet may have used most of the dial timeout. Give the server a
+	# separate window for the application handshake.
+	_join_timer.start(12.0)
+	if _net_stats: print("NET connected to ",_join_addr,", requesting role")
+	var err := Server.rpc_id(1, "c_hello", my_name, _want_role, _gm_password, _ticket, _map_key)
+	if err!=OK:
+		leave()
+		session_ended.emit("Could not send the join request to %s. %s" % [_join_addr,error_string(err)])
 
 
 func _try_reconnect() -> void:
@@ -248,8 +257,12 @@ func _on_join_timeout() -> void:
 	if _retry > 0 and _retry < 3:
 		_try_reconnect()
 		return
+	var connected := multiplayer.multiplayer_peer.get_connection_status()==MultiplayerPeer.CONNECTION_CONNECTED
 	leave()
-	session_ended.emit("No answer from %s after 12 seconds. Check the address, that the server is running, and that its port is open." % _join_addr)
+	if connected:
+		session_ended.emit("Connected to %s, but the server did not acknowledge the join request within 12 seconds. Check that both builds match." % _join_addr)
+	else:
+		session_ended.emit("No UDP response from %s after 12 seconds. Check the server address and UDP port. A TCP-only tunnel will not work." % _join_addr)
 
 
 # ------------------------------------------------------------ server talk

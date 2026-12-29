@@ -88,6 +88,8 @@ static func update_frontage(ctx: Types.MoveCtx, initial := false) -> void:
 			var pose := unit.u.duplicate(false)
 			pose.pos = unit.pos
 			pose.rot = unit.rot
+			# Only the remaining allowance can fund a newly opened lane.
+			pose.move = unit.allowance()*unit.budget
 			poses[unit.id] = pose
 		var lanes := Frontage.allocate(ctx.wd,poses,free,target.id)
 		for id in free:
@@ -126,7 +128,7 @@ static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Va
 		refresh(ctx, m)
 		# Before committing to an expensive wheel, sample the defender's
 		# actual opening motion. Keep the normal preview until then.
-		if not joining and m.frontage.is_empty() and m.steps.size()==1:
+		if not joining and not m.frontage.has("approach") and m.steps.size()==1:
 			var angle := angle_difference(m.rot,m.pos.angle_to_point(m.charge_goal))
 			if absf(angle)>deg_to_rad(8.0): m.observe_since = ctx.t
 	elif not m.rout and avoids_units(m):
@@ -402,6 +404,17 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		if current_goal.distance_to(m.charge_goal)<m.d*0.25 and velocity.length_squared()>0.001:
 			return
 	var predicted := target.pos if joining else _intercept(ctx.wd,m,target,velocity)
+	# A crossing line can turn far enough to lose the original overhang.
+	# Hand the run back to pursuit once it no longer covers that opening.
+	if (m.frontage.has("goal") and not m.frontage.has("approach")
+			and velocity.length()>ctx.wd.ppm*0.1 and not (ctx.ranks and ctx.ranks.groups[m.id].get("in_contact",false))):
+		var offset: Vector2 = m.frontage.goal.rotated(target.rot)
+		var across := target.w if absf(m.frontage.goal.y)>absf(m.frontage.goal.x) else target.d
+		var direction := m.pos.direction_to(predicted+offset)
+		var coverage := m.w*absf(direction.cross(offset.normalized()))
+		if m.w>across and coverage<across+offset.length():
+			m.frontage = {}
+			predicted = _intercept(ctx.wd,m,target,velocity)
 	var goal := predicted
 	if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
 	# A blocked charge through dense scenery need not repeat a failed

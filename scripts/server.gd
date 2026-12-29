@@ -716,6 +716,8 @@ func load_scenario_bytes(bytes: PackedByteArray, uploader := 0) -> String:
 		if not _decode_image(image,image_bytes,d.get("map_ext","")):
 			return "Cannot read the scenario map."
 	var candidate := _upgrade(d["state"])
+	for unit in candidate.get("units",{}).values():
+		if not Soldiers.Splinters.valid_lineage(unit): Soldiers.Splinters.detach(unit)
 	if candidate.is_empty(): return "Cannot restore the scenario."
 	_reset_runtime()
 	state = candidate
@@ -925,6 +927,13 @@ func _can_edit_order(from_id: int, uid: int) -> bool:
 
 func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
 	var clean := _clean_orders(o)
+	if not clean.steps.is_empty() and clean.steps[0].has("regroup"):
+		var unit: Dictionary = state.units[uid]
+		if unit.has("garrison") or unit.role=="commander" or Defs.is_routing(unit): return
+		clean.steps[0].p = unit.pos
+		var target: Variant = o.get("reform_target_id",-1)
+		if target is int and state.units.has(target) and Soldiers.Splinters.related(unit,state.units[target]) and Soldiers.Splinters.eligible(state.units[target]):
+			clean.reform_target_id = target
 	if state.phase=="plot" and state.units[uid].has("commander") and o.get("detach")==true:
 		clean["detach"] = true
 	if state.units[uid].role=="commander":
@@ -996,7 +1005,14 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 			continue
 		var change: Dictionary = edits[uid]
 		var options := 0
-		for key in ["yield_allies","snap","max_frontage"]:
+		var flags := ["yield_allies","snap","max_frontage","maintain_formation"]
+		if state.phase=="plot":
+			flags.append_array(["avoid_enemy","avoid_friendly","avoid_impassable","avoid_difficult"])
+			if change.get("cohesion") is int:
+				state.units[uid].cohesion = clampi(change.cohesion,1,Soldiers.org_cap(state.units[uid]))
+				changed_option = true
+				options += 1
+		for key in flags:
 			if change.get(key) is bool:
 				state.units[uid][key] = change[key]
 				changed_option = true
@@ -1006,6 +1022,8 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 		if change.has("detach"): merged["detach"] = change.detach
 		if change.has("steps") and change["steps"] is Array:
 			merged["steps"] = change["steps"]
+			merged.erase("reform_target_id")
+			if change.has("reform_target_id"): merged.reform_target_id = change.reform_target_id
 			merged.erase("charge")
 			merged.erase("attach")
 		if change.has("attach"):
@@ -1481,6 +1499,18 @@ func movement_finished() -> void:
 	_current_playback = {}
 	if not (state["phase"] in ["move", "pursue"]):
 		return
+	if _pending.get("split",false):
+		_write_reached()
+		var created := Soldiers.Splinters.divide(state,_move_ctx)
+		_pending = {}
+		if created.is_empty():
+			_continue_movement()
+			return
+		_hold("move")
+		for pair in created:
+			_log("%s and %s have splintered. Alter orders or resume movement." % [state.units[pair.x].name,state.units[pair.y].name],[pair.x,pair.y])
+		commit()
+		return
 	if _pending.has("contacts"):
 		_write_reached()
 		state["movement_paused"] = true
@@ -1548,8 +1578,14 @@ func movement_finished() -> void:
 				_log("%s garrisons with %d soldiers. %d split off." % [host.name,host.soldiers,rest.soldiers],[host.id,rest.id])
 			for report in rank_reports:
 				_log("%s vs %s   %s" % [units[report.a].name, units[report.b].name,report.rank_note],report.ranks.keys())
+			if not pursuit:
+				for id in Soldiers.Splinters.reunite(state,_move_ctx,rank_positions,rank_reports,_pending.get("missile",[])):
+					_pending.get("leftover",{}).erase(id)
+					_log("%s reunited with its splinters." % units[id].name,[id])
+					_prune_groups()
 		for m: Sim.Mover in _move_ctx.movers:
-			_remaining_budget[m.id] = m.budget
+			if units.has(m.id): _remaining_budget[m.id] = m.budget
+			else: _pending.get("leftover",{}).erase(m.id)
 	_move_ctx = null
 	if pursuit:
 		_carry = _pending.get("leftover", {})
@@ -1560,6 +1596,7 @@ func movement_finished() -> void:
 		return
 	for uid: int in state["orders"]:
 		state["orders"][uid]["steps"] = []
+		state.orders[uid].erase("reform_target_id")
 		state["orders"][uid].erase("charge")
 	var report: Array = []
 	var touched: Dictionary = state["touched"].duplicate()
@@ -1699,6 +1736,22 @@ func _soldier_marker(uid: int, u: Dictionary, n: int, mag: int) -> void:
 	if before==u.soldiers: return
 	if rank_run!=null and rank_run.groups.has(uid):
 		rank_positions[uid] = rank_run.reduce_strength(u,Sim.make_world(state).ppm)
+	elif rank_positions.get(uid,{}).has("physical") and rank_positions[uid].offsets.size()==before:
+		# Plot-phase casualty edits have no running solver. Retire the last
+		# saved slots and keep every survivor at its actual position.
+		var prior: Dictionary = rank_positions[uid]
+		var g := Soldiers.layout(u,Sim.make_world(state).ppm)
+		g.n = u.soldiers
+		g.physical = prior.physical
+		g.clock = prior.physical.clock
+		var offsets: PackedVector2Array = prior.offsets.slice(0,g.n)
+		var points := PackedVector2Array()
+		for at in offsets: points.append(u.pos+at.rotated(u.rot))
+		Soldiers.Fragments.sample(g,points,0.0)
+		rank_positions[uid] = {"slots":g.spots,"offsets":offsets,"loose":prior.get("loose",false),"r":g.r}
+		if g.has("physical"):
+			g.physical.clock = g.clock
+			rank_positions[uid].physical = g.physical
 	else:
 		rank_positions.erase(uid)
 
@@ -2580,6 +2633,7 @@ func duplicate_unit(from_id: int, uid: int) -> int:
 	state["next_id"] = id + 1
 	var src: Dictionary = state["units"][uid]
 	var u: Dictionary = src.duplicate(true)
+	Soldiers.Splinters.detach(u)
 	u.erase("garrison")
 	if u.has("commander"):
 		u.commander.id = state.next_id

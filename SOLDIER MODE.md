@@ -4,7 +4,7 @@ Open **run.bat** for the BlockMove lobby. Soldier movement is built into both lo
 
 ## Multiplayer
 
-1. Run **run-server.bat** on the host. To start with four demo formations, open a terminal in this folder and run **.\run-server.bat --rank-demo**. A blank server accepts scenario uploads from the GM through **Map → Load scenario**.
+1. Run **run-server.bat** on the host. To start with four demo formations, open a terminal in this folder and run **.\run-server.bat --rank-demo**. A blank server accepts scenario uploads from the GM through **Map â†’ Load scenario**.
 2. Everyone including the GM opens **run.bat** from this same version. Use the server address and port 24555. The host can join locally at **127.0.0.1**. Choose Game Master, a team, or Spectator.
 3. Plot orders and lock in. The server resolves all sides simultaneously. The GM can pause, resume, review shots, resolve fights and roll back a turn.
 
@@ -14,7 +14,7 @@ Use **Ctrl+G** for group orders. Old saves release welded units on load. New sav
 
 ## Commanders
 
-In **Units**, add a unit and choose **Role → Commander**. The gold star represents one soldier with 20 MU of movement, zero base damage and 1 each of morale, stamina and organization. Select the star to see its command radius.
+In **Units**, add a unit and choose **Role â†’ Commander**. The gold star represents one soldier with 20 MU of movement, zero base damage and 1 each of morale, stamina and organization. Select the star to see its command radius.
 
 In **Play**, select a commander and right-click a unit on the same side. Choose **Attach**. The commander follows the unit using normal movement costs until reaching its center. The order continues next turn if needed. Backspace cancels it before arrival. Each unit can have one commander.
 
@@ -47,7 +47,7 @@ Terrain stamina costs affect the next movement phase. Pausing and resuming keeps
 
 Select melee units, right-click an enemy and choose **Charge enemy unit**. Units on the same side charging that enemy share its frontage. A wide line can take several attackers side by side. Against a narrow line, the wings try to turn in from the flanks. Preview paths show their separate approaches.
 
-The preview uses the enemy’s current position because future orders are private. A lone charger facing a substantial turn can briefly watch the enemy’s opening wheel before committing. This takes up to 0.8 seconds of simulation time and costs no movement.
+The preview uses the enemyâ€™s current position because future orders are private. A lone charger facing a substantial turn can briefly watch the enemyâ€™s opening wheel before committing. This takes up to 0.8 seconds of simulation time and costs no movement.
 
 The charger leads the enemy using visible motion. It holds a straight run when the two formations are on course to meet, keeping its front facing into contact. A change of course can still let the enemy escape. Manual waypoints follow the plotted route without automatic timing adjustments.
 
@@ -59,15 +59,15 @@ In **Play**, toggle **Show terrain outlines** to hide or restore terrain fills, 
 
 ## Woods and Brush
 
-During plotting, the GM can use **Map → Import trees and forests** on the original map or a matching vegetation layer. The importer adds only vegetation and skips identical outlines on repeat imports. Advanced terrain import also detects these types. Review forest edges and clearings in Terrain, where you can also draw Woods and Brush manually.
+During plotting, the GM can use **Map â†’ Import trees and forests** on the original map or a matching vegetation layer. The importer adds only vegetation and skips identical outlines on repeat imports. Advanced terrain import also detects these types. Review forest edges and clearings in Terrain, where you can also draw Woods and Brush manually.
 
 Dark tree canopies and orchard trees become Woods, with the usual rough terrain concealment. Smaller olive shrubs become Brush, even in dense groups. Both use the default rough movement penalties and defensive advantage. Brush leaves spotting and shooting clear. Existing rough zones stay unchanged.
 
 ## Buildings
 
-In **Terrain**, draw a separate **Building** polygon around each roof. Set **Frontage** in ranks (default 2) and **Height** in levels (default 1). To detect footprints automatically, open **Map → Import buildings only** during plotting. Choose the original BlockMove map or the corresponding buildings-only image with the same crop. The isolated layer usually separates close roofs better. Closed roof outlines are filled, including internal courtyards and roof details. The importer keeps board artwork and existing zones, and skips identical Building polygons on repeat imports. It does not replace rough zones from older scenarios.
+In **Terrain**, draw a separate **Building** polygon around each roof. Set **Frontage** in ranks (default 2) and **Height** in levels (default 1). To detect footprints automatically, open **Map â†’ Import buildings only** during plotting. Choose the original BlockMove map or the corresponding buildings-only image with the same crop. The isolated layer usually separates close roofs better. Closed roof outlines are filled, including internal courtyards and roof details. The importer keeps board artwork and existing zones, and skips identical Building polygons on repeat imports. It does not replace rough zones from older scenarios.
 
-**Import terrain (advanced)** also runs the building detector. Use one importer per map to avoid overlapping results from different source layers. The model runs locally. It was trained on the default buildings in the supplied 4096 × 4096 reference and a matching painted map. Close roofs can merge, decorative structures may be picked up and enclosed courtyards are treated as part of the footprint. Review results in Terrain before issuing orders.
+**Import terrain (advanced)** also runs the building detector. Use one importer per map to avoid overlapping results from different source layers. The model runs locally. It was trained on the default buildings in the supplied 4096 Ã— 4096 reference and a matching painted map. Close roofs can merge, decorative structures may be picked up and enclosed courtyards are treated as part of the footprint. Review results in Terrain before issuing orders.
 
 In **Orders**, select one unit and right-click a building. For several buildings, Shift-click each roof to toggle it, then right-click one of the marked roofs. Escape clears the selection. A right-click on an unmarked roof adds it to the selection.
 
@@ -88,8 +88,14 @@ Only the building's frontage ranks can fight or shoot out. New buildings screen 
 
 In **Play**, select one or more units to change their movement choices. Each checkbox is independent and stays set across turns and saves. Clearing a plotted move keeps these choices.
 
-- **Seek exposed flanks** lets free soldiers seek open positions on enemy sides and behind the enemy once melee starts. Lower cohesion lets more soldiers leave their files and reach farther. Cohesion 10 prevents this maneuver.
-- **Seek maximum frontage** sends soldiers from the rear ranks outward along the enemy line after direct contact. When the line is narrow they try to round its ends. This can put more soldiers in direct contact during an envelopment, but leaves fewer behind to support the front and resist a push. Soldiers still have to walk around obstacles and other soldiers. The unit keeps its saved formation.
+- **Seek exposed flanks** works on plotted marches and charges. Once the centre engages, free soldiers can leave their files and turn inward around the enemy. At cohesion 10, the ranks stay together and curl around the nearest corners. At 5, the wings can follow the sides. At 1, even supporting soldiers can exploit gaps and move behind the rear rank. The wider spread risks separation. The same movement and collision rules apply at every setting.
+- **Seek maximum frontage** uses available files, including idle soldiers in the first rank, to fill gaps and round the ends of the fighting edge. Unassigned files can move up in support of an offset contact. The unit keeps its saved formation.
+
+When both options are on, eligible soldiers compete for the same openings. The simulation checks positions around individual opponents every four ticks, favors short paths and keeps a reservation unless another opening is substantially better or the position becomes invalid. Soldiers in contact generally stay there. The solver still charges movement and checks collisions. Detached groups follow the existing regroup and Reform rules. Wedges maintain their penetrating drive.
+
+With **Seek exposed flanks** on, contact in the middle third of the line starts the turn. Free soldiers at the exposed tips turn inward first, then the neighbouring files follow. On crossing paths, engaged soldiers follow the opponent's sideways movement while pressing inward. Aim the centre of a wider line at the point where the enemy will cross its path. A fast crossing or a strong push can still break contact.
+
+A charge can keep an offset when it gives useful contact without a costly turn. Friendly chargers share available lanes. If a visible moving target turns away from a lone wide attacker's opening, the attacker can resume interception.
 - You can enable both options together. Squares hold their shape instead of spreading. Broken ranks must reform before either maneuver.
 
 ### Yield to allied units
@@ -119,11 +125,11 @@ Organization limits both density and cohesion. Read down the table and use the f
 | Organization remaining | Maximum for each stat |
 | --- | --- |
 | Zero | 5 |
-| Up to ¼ | 6 |
-| Up to ½ | 7 |
-| Up to ⅔ | 8 |
-| Up to ⅚ | 9 |
-| Above ⅚ | 10 |
+| Up to Â¼ | 6 |
+| Up to Â½ | 7 |
+| Up to â…” | 8 |
+| Up to â…š | 9 |
+| Above â…š | 10 |
 
 Lower settings stay unchanged. Damage can lower the effective values during movement. Recovery restores the chosen values as the limit rises.
 
@@ -136,14 +142,14 @@ Release to plot. Press **Escape** while dragging to cancel or **Backspace** afte
 Choose how to get there before drawing the order. Each waypoint remembers your choice.
 
 - **Reform on arrival** is the default. The unit marches in its existing ranks, turns to the facing you drew at the destination and then deploys into the new slots. A unit that stops short keeps its previous formation. White dots show the new line.
-- Check **Break ranks and reform** in Play to send soldiers independently toward the cyan slots. Their base running speed is 1.5 times their marching speed, with individual variation. The movement allowance stays the same. The unit skips the initial wheel and gets no support from rear ranks while dispersed. It has a quarter of its usual pushing power and cannot seek flanks until it reforms.
+- Clear **Maintain Formation** in Play to send soldiers independently toward the cyan slots on new moves. Each unit remembers this choice. Their base running speed is 1.5 times their marching speed, with individual variation. The movement allowance stays the same. The unit skips the initial wheel and gets no support from rear ranks while dispersed. It has a quarter of its usual pushing power and cannot seek flanks until it reforms.
 - During playback, **Broken ranks** marks the vulnerable period. Sustained melee contact during that time adds 1 to suggested organization damage against the exposed unit. The GM can override the damage. An enemy arriving after the soldiers have formed up gets no bonus.
 
 Both orders resolve during the turn. The movement estimate covers the route and turns. Soldiers spend remaining movement time finishing their ranks. Contact, terrain or running out of movement can leave some soldiers out of position. A wedge keeps its shape. The drag sets the approximate width of its base, and the arrow points toward its tip. A square resizes and turns in place. Its center stays put and it cannot rush.
 
 ## Try variations
 
-Select a formation on the Units tab. Density 0–10 changes the spacing, collision radius and drive within the chosen footprint. Mass starts at 1 or higher and has no upper limit. Mass and current momentum affect the ability to displace opponents.
+Select a formation on the Units tab. Density 0â€“10 changes the spacing, collision radius and drive within the chosen footprint. Mass starts at 1 or higher and has no upper limit. Mass and current momentum affect the ability to displace opponents.
 
 In a frontal clash, each soldier gets support from the file directly behind them. Each connected soldier adds 50% of their own power on the move or 150% when the front is braced at a standstill. A closely aligned allied unit can extend the file. Gaps, loose formations and missing soldiers can interrupt support. Support applies to contact within 60 degrees of the forward direction. Side-on and rear hits bypass it. Physical depth works independently of the Fighting ranks setting. Try reducing Red point's mass and increasing Blue screen's density.
 
@@ -151,7 +157,7 @@ New Generic heavy and light cavalry presets use 2.00 acceleration per MU. Existi
 
 Fast, heavy formations apply pressure at each point of contact. Pressure increases gradually with the mass advantage, momentum and speed, while supporting ranks add resistance. A direct hit drives the defender backward. Glancing hits can deflect soldiers sideways. Only nearby soldiers in the path of the push receive a weaker impulse, so a wedge must fight through successive ranks. The attacker needs room and movement left to clear the line. For a pass through the enemy, plot a destination beyond it. A Charge order still aims for melee contact.
 
-Use **Soldiers** for 1–120 figures per block. **Ranks** sets the depth of a line or wedge. Zero chooses the depth from proportions. The wedge fills from its narrow tip toward its broad base.
+Use **Soldiers** for 1â€“120 figures per block. **Ranks** sets the depth of a line or wedge. Zero chooses the depth from proportions. The wedge fills from its narrow tip toward its broad base.
 
 **Square** keeps the existing soldier size and forms two outward-facing ranks on each edge. Units with fewer than eight soldiers spread the available men among the four sides. While in square, Ranks sets the side length in soldier spacings. Zero chooses the smallest square that fits. Editing width or depth resizes both edges together. Ctrl + right-drag plots the same change for turn resolution. Switch back to Line or Wedge to move again.
 
@@ -161,13 +167,13 @@ On the Units tab the GM can adjust **Mass**, **Current momentum** and **Accelera
 
 Momentum carries over on moving turns. Each complete turn without movement halves it, including turns spent reforming in place. Values under 0.05 after decay reset to zero. A pause or a missile interruption does not count as a stationary turn. Old saves convert the previous fixed momentum rating to acceleration by dividing by 10 and start at rest. New saves preserve both values.
 
-**Fighting ranks** sets how many ranks can participate, from 1 to 120. The default is 2. Rank 1 is in sustained contact with an enemy. Rank 2 touches a rank 1 ally, rank 3 touches a rank 2 ally, and so on. A gap breaks the chain. Each soldier counts once at the shortest qualifying distance. The allowance belongs to the supporting soldier’s unit, so another allied formation can support a fight without creating a separate GM ruling. The count changes the facing totals and peak report. Damage and push strength still use their existing rules.
+**Fighting ranks** sets how many ranks can participate, from 1 to 120. The default is 2. Rank 1 is in sustained contact with an enemy. Rank 2 touches a rank 1 ally, rank 3 touches a rank 2 ally, and so on. A gap breaks the chain. Each soldier counts once at the shortest qualifying distance. The allowance belongs to the supporting soldierâ€™s unit, so another allied formation can support a fight without creating a separate GM ruling. The count changes the facing totals and peak report. Damage and push strength still use their existing rules.
 
 Cohesion governs **Seek exposed flanks** in the Play tab. It does not prevent physical displacement.
 
 ## Casualties and magnitude
 
-When damage breaks a unit, every friendly or allied unit within 4 MU, measured center to center, loses 25% of the routing unit’s maximum morale. An 8-morale unit deals 2 morale damage. If that breaks a 2-morale unit, it spreads another 0.5 from its own position. Losses stack. A unit already routing must rally before it can spread another rout.
+When damage breaks a unit, every friendly or allied unit within 4 MU, measured center to center, loses 25% of the routing unitâ€™s maximum morale. An 8-morale unit deals 2 morale damage. If that breaks a 2-morale unit, it spreads another 0.5 from its own position. Losses stack. A unit already routing must rally before it can spread another rout.
 
 Losing all organization, losing all morale and being forced to fight while routing still give casualty markers. A marker now removes a share of the soldiers. At magnitude 2 a 40-man unit loses 5 per marker. At magnitude 6 a 120-man unit also loses 5 per marker.
 
@@ -179,16 +185,16 @@ To experiment in the Units tab during plotting, set **Soldiers** and **Magnitude
 
 ## Missile troops
 
-Choose **Missile** as the unit’s role. **Shooting ranks** defaults to 2 and is independent of melee fighting ranks. Count from the front of the current formation. **Half damage for back ranks** starts unchecked. Check it to let the next equal number of ranks fire at half strength. For example, with two shooting ranks, ranks 1 and 2 fire at full strength, ranks 3 and 4 at half strength, and rank 5 onward sit out.
+Choose **Missile** as the unitâ€™s role. **Shooting ranks** defaults to 2 and is independent of melee fighting ranks. Count from the front of the current formation. **Half damage for back ranks** starts unchecked. Check it to let the next equal number of ranks fire at half strength. For example, with two shooting ranks, ranks 1 and 2 fire at full strength, ranks 3 and 4 at half strength, and rank 5 onward sit out.
 
-The Play panel and shooting review show full, half and idle soldier counts. The damage percentage is (full shooters + half shooters × 0.5) divided by all surviving soldiers, multiplied by remaining damage after magnitude losses. Four equal ranks with two shooting ranks therefore deal 50% with the box off or 75% with it on. Partial ranks and wedges use their actual headcounts.
+The Play panel and shooting review show full, half and idle soldier counts. The damage percentage is (full shooters + half shooters Ã— 0.5) divided by all surviving soldiers, multiplied by remaining damage after magnitude losses. Four equal ranks with two shooting ranks therefore deal 50% with the box off or 75% with it on. Partial ranks and wedges use their actual headcounts.
 
-The percentage applies to both organization and morale damage after range, armor, cavalry and terrain adjustments. Split fire still divides the volley across its targets. The block’s firing arc, range, line of sight and ammo rules still apply. Confirming unchanged keeps the exact fraction even when the review rounds it for display.
+The percentage applies to both organization and morale damage after range, armor, cavalry and terrain adjustments. Split fire still divides the volley across its targets. The blockâ€™s firing arc, range, line of sight and ammo rules still apply. Confirming unchanged keeps the exact fraction even when the review rounds it for display.
 
 ## How to read results
 
 - The normal order path, speed, terrain check and movement allowance provide the intended motion. The server moves individual discs, clips their steps against neighbors and impassable terrain, and derives each block's final position from its soldiers. Pressing against resistance spends movement. Forced displacement does not add to forward run distance.
-- Contact requires six consecutive samples at 30 Hz within 1.16 times the sum of the two radii. A direct fighter counts against the nearest qualifying opponent. Support uses that same attack direction relative to the supporting unit’s facing. A soldier surrounded by several enemies has only one entry.
+- Contact requires six consecutive samples at 30 Hz within 1.16 times the sum of the two radii. A direct fighter counts against the nearest qualifying opponent. Support uses that same attack direction relative to the supporting unitâ€™s facing. A soldier surrounded by several enemies has only one entry.
 - At first sustained contact, a defender caught on the flank moves and turns at 20% speed for two seconds. A rear hit or other qualifying contact leaves it at 40% speed for one second. Both manual attacks and charges can trigger these penalties. The defender keeps its order and movement allowance. Continued contact with the same attacker does not restart the slowdown.
 - A one-sided charge makes the moving target the defender. An advancing enemy can also catch a moving formation on its flank or rear without a charge order. A stationary line, mutual charges and ordinary mutual fights do not trigger the slowdown. Forced displacement is unchanged.
 - The GM rules after the movement segment. First sustained contact determines mutual or one-sided combat. A front against a side or rear is one-sided unless the square rule applies. A breakthrough is recorded once centers cross by more than half the combined depths and at least half of each formation has crossed the other rear plane along the original contact axis. Pushback shows the largest retreat along that axis above 0.1 MU.

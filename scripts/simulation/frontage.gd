@@ -7,6 +7,52 @@ const Terrain = preload("terrain_effects.gd")
 const Defs = preload("res://scripts/defs.gd")
 
 
+# Evaluate straight runs on visible faces before asking the route planner
+# for a staged approach. A wider attacker can overhang either end without
+# losing a file of contact. Keep goals in the defender's rotating frame.
+static func _direct(wd: Types.World, u: Dictionary, defender: Dictionary, size: Vector2) -> Dictionary:
+	var span := Geometry.span(u)*wd.ppm
+	var local: Vector2 = (u.pos-defender.pos).rotated(-defender.rot)
+	var forward := Geometry.fwd(u.rot-defender.rot)
+	var best := INF
+	var goal := Vector2.ZERO
+	for face in 4:
+		var normal := Geometry.fwd(face*PI/2)
+		var tangent := normal.orthogonal()
+		var across := size.x if face%2==0 else size.y
+		var depth := size.y if face%2==0 else size.x
+		if local.dot(normal)<depth*0.5: continue
+		var lateral := local.dot(tangent)
+		var room := absf(across-span.x)*0.5
+		var aim := lateral
+		if span.x>across and forward.dot(normal)<-0.1:
+			aim -= local.dot(normal)*forward.dot(tangent)/forward.dot(normal)
+		var limit := room
+		if span.x>across and forward.dot(normal)<-0.9: limit += 0.2*across
+		for shift: float in [clampf(aim,-limit,limit),clampf(lateral,-room,room),0.0,-room,room,-limit,limit]:
+			var point := tangent*shift
+			var run := point-local
+			var direction := run.normalized()
+			var incidence := -direction.dot(normal)
+			if incidence<0.5: continue
+			var at := point-direction*(depth+span.y)*0.5/incidence
+			var center: Vector2 = defender.pos+at.rotated(defender.rot)
+			var angle := direction.angle()+float(defender.rot)
+			if not Geometry._shape_in_rect(wd.rect,center,angle,span.x,span.y,false): continue
+			if Terrain.hits_impassable(wd,center,angle,span.x,span.y): continue
+			var edge_shift := absf(shift-direction.dot(tangent)*depth*0.5/incidence)
+			var contact := minf(minf(across,span.x),(across+span.x)*0.5-edge_shift)*incidence
+			if contact<=0: continue
+			var wheel: float = absf(forward.angle_to(direction))*u.turn_cost*wd.ppm/(PI*0.5)
+			var cost := local.distance_to(at)+wheel+absf(shift-lateral)*0.25
+			var score := cost+maxf(0,cost-u.move*wd.ppm)-contact*2
+			if score<best-0.001:
+				best = score
+				goal = point
+	if best==INF: return {"blocked":true}
+	return {} if goal.length()<0.01 else {u.id:{"goal":goal}}
+
+
 # Allocate in the defender's local frame. A turn alone never swaps the wings.
 static func allocate(wd: Types.World, units: Dictionary, ids: Array, target: int) -> Dictionary:
 	var result := {}
@@ -25,17 +71,15 @@ static func allocate(wd: Types.World, units: Dictionary, ids: Array, target: int
 	for id in ids:
 		width = maxf(width,Geometry.span(units[id]).x*wd.ppm)
 		result[id] = {"waiting":true}
-	# A lone charger facing a broad line can hit the nearest open file
-	# directly. Keep the original pursuit for an unobstructed central run.
 	if ids.size()==1 and occupied.is_empty():
 		var lone: Dictionary = units[ids[0]]
-		var relative: Vector2 = (lone.pos-defender.pos).rotated(-defender.rot)
-		var front := absf(relative.x)>=absf(relative.y)
-		var half_room := ((size.x if front else size.y)-width)*0.5
-		var lateral := relative.y if front else relative.x
-		if half_room<=0 or absf(lateral)<0.01: return {}
-		var shift := clampf(lateral,-half_room,half_room)
-		return {lone.id:{"goal":Vector2(0,shift) if front else Vector2(shift,0)}}
+		if Geometry.is_wedge(lone): return {}
+		var from: Vector2 = (lone.pos-defender.pos).rotated(-defender.rot)
+		# A sharply oblique charge needs the existing observation and
+		# interception logic until the defender's movement is known.
+		if minf(absf(from.x),absf(from.y))>0.5*maxf(absf(from.x),absf(from.y)): return {}
+		var lane := _direct(wd,lone,defender,size)
+		if not lane.has("blocked"): return lane
 	var candidates := []
 	for face in 4:
 		var normal := Vector2.RIGHT.rotated(face*PI/2)
@@ -55,17 +99,25 @@ static func allocate(wd: Types.World, units: Dictionary, ids: Array, target: int
 				# to complete their wheel before the inside files make contact.
 				if local.dot(normal)<depth*0.5 and absf(local.dot(tangent)-lateral)>span.x:
 					reach += 0.75*span.x
-				var approach := edge+normal*reach
+				# On a long lateral approach, leave clearance for the
+				# inside corner of the turning front rank.
+				var entry := edge
+				if absf(local.dot(tangent)-lateral)>span.x and local.normalized().dot(normal)<0.5:
+					entry -= tangent*signf(local.dot(tangent)-lateral)*minf(across/slots,span.x)*(0.3 if local.dot(normal)<depth*0.5 else 0.2)
+				var approach := entry+normal*reach
 				var at: Vector2 = defender.pos+approach.rotated(defender.rot)
 				var facing := float(defender.rot)+normal.angle()+PI
 				if not Geometry._shape_in_rect(wd.rect,at,facing,span.x,span.y,false): continue
 				if Terrain.hits_impassable(wd,at,facing,span.x,span.y): continue
-				var center: Vector2 = defender.pos+(edge+normal*span.y*0.5).rotated(defender.rot)
+				var center: Vector2 = defender.pos+(entry+normal*span.y*0.5).rotated(defender.rot)
 				if Terrain.hits_impassable(wd,center,facing,span.x,span.y): continue
-				var score := local.distance_to(approach)+(1-local.normalized().dot(normal))*maxf(width,depth)
+				var wheel: float = absf(angle_difference(u.rot,facing))*u.turn_cost*wd.ppm/(PI*0.5)
+				var cost := local.distance_to(approach)+wheel
+				var score := cost+maxf(0,cost-u.move*wd.ppm)+(1-local.normalized().dot(normal))*maxf(width,depth)
+				score -= minf(span.x,across/slots) if not Geometry.is_wedge(u) else 0.0
 				candidates.append({"id":id,"score":score,"face":face,"slot":slot,"center":center,
 					"angle":facing,"span":span,"approach":approach,"normal":normal,
-					"goal":edge-normal*minf(depth*0.25,span.y*0.5)})
+					"goal":entry-normal*minf(depth*0.25,span.y*0.5)})
 	candidates.sort_custom(func(a,b):
 		if a.score!=b.score: return a.score<b.score
 		if a.id!=b.id: return a.id<b.id

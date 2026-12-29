@@ -12,11 +12,13 @@ signal selection_changed
 
 const DRAG_THRESHOLD := 6.0
 const PANEL_W := 350.0
+var side_open := false
 const BAND_COLORS: Array[Color] = [Color(1.0, 0.35, 0.3), Color(1.0, 0.7, 0.2), Color(1.0, 0.95, 0.4)]
 
 var cam: Camera2D
 var show_terrain := true
 var mode := "orders"
+var fragment_debug := false
 var sel_unit := -1
 var sel_ids: Array = []
 var sel_zone := -1
@@ -29,7 +31,13 @@ var playing := false
 var _drag := ""
 var _press_screen := Vector2.ZERO
 var _front_start := Vector2.ZERO
-var break_ranks := false
+var break_ranks: bool:
+	get:
+		return sel_unit>=0 and _units().has(sel_unit) and _breaks_ranks(sel_unit)
+	set(value):
+		var edits := {}
+		for id in group(): edits[id] = {"maintain_formation":not value}
+		Game.edit_orders(edits)
 var _previews := {}
 var _collapse_to := -1
 var _box_add := false
@@ -69,11 +77,12 @@ const DETACH := 3
 var _charge_paths := {}
 var _charge_lanes := {}
 const Buildings = preload("simulation/buildings.gd")
-var _building_menu := PopupMenu.new()
+const OrderPopup = preload("ui/order_popup.gd")
+var _building_menu := OrderPopup.new()
 var _building_ids := []
 var _building_unit := -1
 var _defender := -1
-var _alter_menu: PopupMenu
+var _alter_menu := OrderPopup.new()
 var _attach_uid := -1
 var _alter_uid := -1
 var _alter_pause := -1
@@ -88,11 +97,14 @@ func _ready() -> void:
 	_background.show_behind_parent = true
 	add_child(_background)
 	_background.draw.connect(_draw_background)
-	add_child(_building_menu)
-	for i in Buildings.OPTIONS.size(): _building_menu.add_item(Buildings.OPTIONS[i],i)
+	var commands := CanvasLayer.new()
+	commands.layer = 5
+	add_child(commands)
+	_building_menu.theme = preload("res://scripts/ui/theme.gd").make()
+	_alter_menu.theme = _building_menu.theme
+	commands.add_child(_building_menu)
+	commands.add_child(_alter_menu)
 	_building_menu.id_pressed.connect(_enter_buildings)
-	_alter_menu = PopupMenu.new()
-	add_child(_alter_menu)
 	_alter_menu.id_pressed.connect(_order_action)
 	_font = ThemeDB.fallback_font
 	cam = Camera2D.new()
@@ -180,6 +192,8 @@ func _pose(uid: int) -> Array:
 
 
 func reset_session() -> void:
+	_building_menu.hide()
+	_alter_menu.hide()
 	selected_shooters.clear()
 	reviewing_shots = false
 	_kill_focus_tween()
@@ -207,10 +221,11 @@ func fit_view() -> void:
 	var vs := get_viewport_rect().size
 	var mw := float(Game.state["map"]["w"])
 	var mh := float(Game.state["map"]["h"])
-	var z := minf((vs.x - PANEL_W - 20.0) / mw, (vs.y - 70.0) / mh)
+	var reserved := PANEL_W if side_open else 0.0
+	var z := minf((vs.x - reserved - 20.0) / mw, (vs.y - 70.0) / mh)
 	z = clampf(z, 0.02, 8.0)
 	cam.zoom = Vector2(z, z)
-	cam.position = Vector2(mw * 0.5 + PANEL_W * 0.5 / z, mh * 0.5 - 20.0 / z)
+	cam.position = Vector2(mw * 0.5 + reserved * 0.5 / z, mh * 0.5 - 20.0 / z)
 
 
 func select(uid: int) -> void:
@@ -434,7 +449,7 @@ func unit_at(wp: Vector2) -> int:
 			var u: Dictionary = _units()[id]
 			var saved: Dictionary = _rank_positions()[id]
 			var g := Server.Soldiers.layout(u,ppm)
-			if saved.slots!=g.spots or g.r!=saved.r: continue
+			if (saved.slots!=g.spots or g.r!=saved.r) and not (saved.has("physical") and saved.offsets.size()==g.spots.size()): continue
 			var local := (wp-Vector2(u.pos)).rotated(-float(u.rot))
 			for offset in saved.offsets:
 				if local.distance_to(offset)<=saved.r: return id
@@ -525,7 +540,7 @@ func _on_state() -> void:
 		selection_changed.emit()
 	if st["phase"] not in ["plot", "paused"]:
 		_alter_menu.hide()
-	if st["phase"] not in ["plot", "paused"]:
+		_building_menu.hide()
 		fire_pick = ""
 		if _drag in ["leg", "leg_wait", "shift_wait", "face", "reform", "area"]:
 			_cancel_drag()
@@ -848,10 +863,12 @@ func _order_menu(sp: Vector2) -> bool:
 	if not _chargers(target).is_empty():
 		_alter_menu.add_item("Charge enemy unit", CHARGE)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Charge this enemy. Units share available frontage and approach open flanks.")
+		for i in 3:
+			_alter_menu.add_item("Placeholdertext",-1)
 	if _alter_menu.item_count == 0:
 		return false
-	_alter_menu.position = Vector2i(sp if _alter_menu.is_embedded() else get_viewport().get_screen_transform() * sp)
-	_alter_menu.popup()
+	_building_menu.hide()
+	_alter_menu.open_at(sp)
 	return true
 
 
@@ -899,8 +916,8 @@ func _pick_building(sp: Vector2, toggle: bool) -> bool:
 			else: _building_ids.append(z.id)
 		else:
 			if z.id not in _building_ids: _building_ids.append(z.id)
-			_building_menu.position = Vector2i(sp if _building_menu.is_embedded() else get_viewport().get_screen_transform()*sp)
-			_building_menu.popup()
+			_alter_menu.hide()
+			_building_menu.open_at(sp,true)
 		queue_redraw()
 		return true
 	return false
@@ -1249,14 +1266,17 @@ func _end_pos(uid: int) -> Vector2:
 	return _walk(uid, steps)["end_pos"]
 
 
-# One more leg for each block, each moved by the same offset from where its
-# own route ends, so a group keeps its shape.
+func _breaks_ranks(uid: int) -> bool:
+	return not Game.get_orders(uid).get("maintain_formation",_units()[uid].get("maintain_formation",true))
+
+
+# Offset each route from its endpoint, preserving group spacing.
 func _legs(grp: Array, delta: Vector2, back: bool) -> Dictionary:
 	var out := {}
 	for uid: int in grp:
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
 		var leg := {"p": _end_pos(uid) + delta, "back": back, "face": null}
-		if break_ranks:
+		if _breaks_ranks(uid):
 			var u: Dictionary = Server.Soldiers.planned(_units()[uid],steps,_ppm())
 			var files: int = Server.Soldiers.layout(u,_ppm()).widths.max()
 			leg["rush"] = true
@@ -1315,7 +1335,8 @@ func _build_reform(wp: Vector2) -> Dictionary:
 		return {}
 	var uid: int = grp[0]
 	var steps: Array = Game.get_orders(uid).steps.duplicate(true)
-	if break_ranks:
+	var rush := _breaks_ranks(uid)
+	if rush:
 		steps = steps.filter(Server.Soldiers.is_change)
 	# A demo route can already spend the entire turn. Replace that endpoint.
 	while not steps.is_empty():
@@ -1331,10 +1352,10 @@ func _build_reform(wp: Vector2) -> Dictionary:
 	var center: Vector2 = (_front_start+wp)*0.5-Sim.fwd(angle)*Sim.span(form).y*_ppm()*0.5
 	if Sim.is_square(u):
 		steps.append({"p":_end_pos(uid),"back":false,"face":angle,"reform":files})
-		if break_ranks: steps[-1]["rush"] = true
+		if rush: steps[-1]["rush"] = true
 		return {uid:steps}
 	steps.append({"p":center,"back":false,"face":angle,"reform":files})
-	if break_ranks: steps[-1]["rush"] = true
+	if rush: steps[-1]["rush"] = true
 	return {uid:steps}
 
 
@@ -2073,8 +2094,26 @@ func rank_frame() -> Dictionary:
 	if history.is_empty(): return {}
 	return history[mini(int(_tl_t*30),history.size()-1) if playing else -1]
 
+func _fragment_overlay(points: PackedVector2Array, info: Dictionary, gap: float, r: float, zoom: float):
+	var labels := Server.Soldiers.Fragments.confirmed_labels(info)
+	var links := []
+	var parts := Server.Soldiers.Fragments.components(points,gap,labels,links)
+	for edge in links:
+		draw_line(points[edge.x],points[edge.y],Color("76edd58c"),1/zoom)
+	for part in parts:
+		var box := Rect2(points[part[0]],Vector2.ZERO)
+		for i in part: box = box.expand(points[i])
+		draw_rect(box.grow(r*1.3),Color("ffcd7399"),false,1/zoom)
+		if labels.is_empty(): continue
+		var id := labels[part[0]]
+		if info.targets.has(id):
+			var target: Vector2 = info.targets[id]
+			draw_dashed_line(box.get_center(),target,Color("ffcd73"),1/zoom,5/zoom)
+			draw_circle(target,r,Color("ffcd73"),false,1/zoom)
+
 func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float, d: float, frame: Dictionary, view: Rect2, zoom: float):
 	var data: Dictionary = frame.get(uid,{})
+	var info: Dictionary = data.get("physical",{})
 	var points := PackedVector2Array()
 	var angles := PackedFloat32Array()
 	var r: float
@@ -2082,9 +2121,11 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 	if data.is_empty():
 		var g := Server.Soldiers.layout(u,_ppm())
 		var prev: Dictionary = _rank_positions().get(uid,{})
-		var layout: PackedVector2Array = prev.offsets if prev.get("slots",null)==g.spots and prev.get("r",0)==g.r else g.spots
+		var split: bool = prev.has("physical") and prev.offsets.size()==g.spots.size()
+		var layout: PackedVector2Array = prev.offsets if split or (prev.get("slots",null)==g.spots and prev.get("r",0)==g.r) else g.spots
+		if split: info = prev.physical
 		for offset in layout: points.append(pos+offset.rotated(rot))
-		r = g.r
+		r = minf(prev.r,g.r) if split else g.r
 		angles = g.get("angles",angles)
 	else:
 		points = data.p
@@ -2101,6 +2142,12 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 	var visible_points := view.grow(r + maxf(2.0/zoom, r*0.24))
 	var has_data := not data.is_empty()
 	var line_width := maxf(1/zoom,r*0.24)
+	var selected := uid==sel_unit or uid in sel_ids
+	if selected and fragment_debug and Game.is_gm():
+		var gap: float = info.get("gap",0.0)
+		if gap<=0: gap = Server.Soldiers.Fragments.spacing(Server.Soldiers.layout(u,_ppm()))
+		_fragment_overlay(points,info,gap,r,zoom)
+		if data.has("anchor"): draw_circle(data.anchor,r*1.5,Color("76edd5"),false,2/zoom)
 	var normal_ring := Color("151d24")
 	var front_ring := Color("ffdb63")
 	var support_ring := Color("73eeff")
@@ -2108,6 +2155,8 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 		var at := points[i]
 		if not visible_points.has_point(at): continue
 		var fighting: bool = has_data and data.sides[i]>=0
+		if selected and not info.is_empty() and info.targets.has(info.labels[i]):
+			draw_circle(at,r+1.5/zoom,Color("ffc576bd"))
 		var ring := normal_ring
 		if fighting: ring = front_ring if data.depths[i]==1 else support_ring
 		draw_circle(at,r,ring,true,-1,true)
