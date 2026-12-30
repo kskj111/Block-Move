@@ -4,13 +4,14 @@ const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
 const Soldiers = preload("res://scripts/simulation/soldiers.gd")
 
-func clash(rows: int, mass: float = 5.0, moving := false):
+func clash(rows: int, mass: float = 5.0, moving := false, brace := 1.0):
 	var state := Defs.new_state()
 	state.map.merge({"w":1600,"h":1000,"width_mu":80},true)
 	var a := Defs.new_unit(1,"red",Vector2(320,500))
 	var b := Defs.new_unit(2,"blue",Vector2(560+rows*10,500))
 	a.merge({"rot":0.0,"speed":5.0,"move":25.0,"w":6.0,"d":2.0,"soldiers":12,"rank_depth":2,"mass":5,"density":10,"acceleration":1.0},true)
 	b.merge({"rot":PI,"speed":5.0,"move":25.0,"w":6.0,"d":float(rows),"soldiers":6*rows,"rank_depth":rows,"mass":mass,"density":10,"acceleration":1.0},true)
+	b.brace = brace
 	state.units = {1:a,2:b}
 	state.orders[1] = {"steps":[{"p":Vector2(820,500),"face":null,"back":false}]}
 	if moving: state.orders[2] = {"steps":[{"p":Vector2(200,500),"face":null,"back":false}]}
@@ -66,6 +67,7 @@ func _init():
 			check(not fixed.through and fixed.push<1 and fixed.advance+5<shallow.min(),"deep formation holds")
 		moving.append(clash(rows,5,true).advance)
 	check(maxf(moving[2],moving[3])<minf(moving[0],moving[1]),"moving ranks reinforce")
+	check(clash(4,5,false,0.0).advance > clash(4,5,false,1.0).advance,"brace holds a stationary file against a charge")
 	var medium: Dictionary = clash(2,10)
 	var fine: Dictionary = clash(2,10.01)
 	check(is_equal_approx(fine.power/medium.power,12.01/12.0),"fractional mass retains the original scale")

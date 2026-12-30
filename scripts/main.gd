@@ -24,7 +24,7 @@ const HELP_ORDERS := """Orders
  - Ctrl+G groups the selected blocks into a formation, and breaks up one they already form. A grouped block is ordered with the rest of its formation: they keep their shape and the whole group stops short together.
  - Drag from a block, or from its last ghost, to plot a move. The block turns to face the way it travels. A selected group moves together and keeps its shape, stopping short if any block cannot make the full distance.
  - Hold Shift while dragging to back up instead.
- - Select melee blocks and right-click an enemy to charge. Right-click your block while paused to alter orders.
+ - Select melee blocks and right-click an enemy to charge or chase until cancelled. Right-click your block while paused to alter orders.
  - Right-click your unit to inspect it. For related splinters, select the units and right-click the one they should reform around.
  - Right-drag to set facing. With one unit selected, Ctrl + right-drag draws its new front rank.
  - Choose Line, Wedge or Square to plot a switch for 1 MU. Density changes cost no MU.
@@ -178,7 +178,7 @@ func _handle_args(args: Dictionary) -> void:
 	elif args.has("join"):
 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
 	if not OS.has_feature("editor"): return
-	for aid: String in ["popupcheck","hudcheck","splinternet","splinterui","fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
+	for aid: String in ["deliverycheck","chasecheck","popupcheck","hudcheck","splinternet","splinterui","fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
 		if args.has(aid):
 			# Scripted solo checks inspect the replay immediately after resolve_turn().
 			Server.background_moves = false
@@ -363,7 +363,7 @@ func _build_hud() -> void:
 		tab_button.add_theme_stylebox_override("pressed",UiTheme.brush())
 		side_buttons.add_child(tab_button)
 	close_side = _button("×",_close_side)
-	close_side.tooltip_text = "Close panel and return to Play"
+	close_side.tooltip_text = "Close panel and return to Play" if gm else "Close panel"
 	side_buttons.add_child(close_side)
 	var play := _tab("Play")
 	_build_play(play, gm)
@@ -416,6 +416,7 @@ func _build_hud() -> void:
 
 	# Combat pop-ups, centred over the map area
 	melee = MeleePopup.new()
+	melee.sidebar_width = PANEL_W
 	missile = MissilePopup.new()
 	shooting_bar = PanelContainer.new()
 	shooting_bar.anchor_left = 0.5
@@ -511,7 +512,7 @@ func _close_side():
 	close_side.hide()
 	for button in side_buttons.get_children(): button.set_pressed_no_signal(false)
 
-func _player_option(vb: VBoxContainer, index: int, key: String, label: String, tip: String) -> CheckBox:
+func _player_option(vb: VBoxContainer, key: String, label: String, tip: String) -> CheckBox:
 	var box := CheckBox.new()
 	box.text = label
 	box.tooltip_text = tip
@@ -520,7 +521,7 @@ func _player_option(vb: VBoxContainer, index: int, key: String, label: String, t
 		for id in board.group(): edits[id] = {key:on}
 		Game.edit_orders(edits))
 	vb.add_child(box)
-	vb.move_child(box,index)
+
 	return box
 
 
@@ -550,7 +551,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb = play_settings
 	glossary = VBoxContainer.new()
 	glossary.add_theme_constant_override("separation",9)
-	var heading := _wrapped("Glossary",false)
+	var heading := _wrapped("Formation and contact",false)
 	heading.add_theme_font_size_override("font_size",21)
 	heading.add_theme_color_override("font_color",UiTheme.GOLD)
 	glossary.add_child(heading)
@@ -593,7 +594,7 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	splinter_note = _wrapped("")
 	inspector.add_child(splinter_note)
 	inspector.add_child(HSeparator.new())
-	reform_button = _button("Reform",_toggle_reform)
+	reform_button = _button("Reform",board.toggle_reform)
 	reform_button.tooltip_text = "Replace movement orders and gather around the main body. Uses the remaining movement allowance."
 
 	rank_table = GridContainer.new()
@@ -677,11 +678,11 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	vb.move_child(density_row,3)
 	order_limits = _wrapped("")
 	glossary.add_child(order_limits)
-	yield_allies = _player_option(vb,5,"yield_allies","Yield to allied units",
+	yield_allies = _player_option(vb,"yield_allies","Yield to allied units",
 		"Let allies pass through. Both units break ranks and risk +1 organization damage in melee until they reform. Stays on until unchecked.")
-	seek_flanks = _player_option(vb,6,"snap","Seek exposed flanks",
+	seek_flanks = _player_option(vb,"snap","Seek exposed flanks",
 		"On contact, wings turn in around exposed sides. Cohesion 10 keeps a shallow bend. Cohesion 1 lets soldiers range behind the enemy.")
-	max_frontage = _player_option(vb,7,"max_frontage","Seek maximum frontage",
+	max_frontage = _player_option(vb,"max_frontage","Seek maximum frontage",
 		"Spread rear ranks along the enemy line and around its ends. More soldiers can fight directly, but fewer remain behind to resist a push.")
 	if gm:
 		var debug := CheckBox.new()
@@ -709,39 +710,12 @@ func _build_play(vb: VBoxContainer, gm: bool) -> void:
 	glossary.add_child(_wrapped(HELP_ORDERS,false))
 
 
-func _reform_selection(uid: int) -> Array:
-	var units: Dictionary = Game.state.units
-	if not units.has(uid) or not Game.can_control(uid): return []
-	var result := [uid]
-	if board.sel_ids.size()<=1 and not units[uid].has("splinter_group_id"): return result
-	var multiple: bool = board.sel_ids.size()>1
-	for id in (board.sel_ids if multiple else units.keys()):
-		if id==uid: continue
-		if units.has(id) and Server.Soldiers.Splinters.related(units[uid],units[id]) and Game.can_control(id) and Server.Soldiers.Splinters.eligible(units[id]):
-			result.append(id)
-		elif multiple: return []
-	return result
-
-func _toggle_reform():
-	var uid := board.sel_unit
-	if not Game.can_control(uid): return
-	var steps: Array = Game.get_orders(uid).steps
-	var cancel: bool = not steps.is_empty() and steps[0].has("regroup")
-	var ids := _reform_selection(uid)
-	var edits := {}
-	var anchor: int = Game.get_orders(uid).get("reform_target_id",uid) if cancel else uid
-	for id in ids:
-		if cancel and id!=uid and Game.get_orders(id).get("reform_target_id",-1)!=anchor: continue
-		edits[id] = {"steps":[] if cancel else [{"p":Game.state.units[id].pos,"regroup":true,"face":null,"back":false}]}
-		if not cancel and ids.size()>1: edits[id].reform_target_id = uid
-	Game.edit_orders(edits)
-
 func _physical_status(frame: Dictionary):
 	var uid := board.sel_unit
 	var unit: Dictionary = Game.state.units.get(uid,{})
 	var ids := board.sel_ids.filter(func(id): return Game.state.units.has(id))
 	var valid := not unit.is_empty() and not ids.is_empty()
-	reform_button.disabled = not valid or _reform_selection(uid).is_empty() or unit.role=="commander" or unit.has("garrison")
+	reform_button.disabled = not valid or board.reform_selection(uid).is_empty()
 	reform_button.text = "Reform"
 	physical_label.get_parent().visible = valid
 	splinter_note.hide()
@@ -827,6 +801,11 @@ func _process(_delta: float):
 func _build_units(vb: VBoxContainer) -> void:
 	unit_picker = UnitPicker.new()
 	vb.add_child(unit_picker)
+	unit_picker.template_selected.connect(func():
+		board.select(-1)
+		_refresh()
+	)
+	unit_picker.unit_list_changed.connect(_refresh, CONNECT_DEFERRED)
 	var row := HFlowContainer.new()
 	vb.add_child(row)
 	for t: String in Defs.TEAMS:
@@ -1008,6 +987,13 @@ func _add_unit(team: String) -> void:
 
 
 func _on_unit_field(key: String, value: Variant) -> void:
+	if Game.is_gm() and board.sel_unit < 0 and Game.state.phase == "plot" and not unit_picker.draft.is_empty():
+		var draft := unit_picker.draft
+		Defs.apply_unit_field(draft, key, value)
+		for stat in ["org","morale","stamina","ammo","surplus"]:
+			if key == stat + "_max": draft[stat] = value
+		_refresh()
+		return
 	var uid := board.sel_unit
 	if not Game.is_gm() or not Game.state["units"].has(uid):
 		return
@@ -1121,6 +1107,7 @@ func _unit_text(uid: int) -> String:
 	var t := "[b][color=#%s]%s[/color][/b]\n%s\n" % [col.to_html(false), u["name"], Defs.unit_class(u).capitalize()]
 	for key in ["org","morale","stamina"]:
 		var title: String = "Organization" if key=="org" else key.capitalize()
+		if key == "stamina": title += " · " + Defs.stamina_state(u)
 		t += "%s [color=#ffe6a1]%s / %s[/color]\n" % [title,_num(u[key]),_num(u[key+"_max"])]
 	var officer := Server.Commanders.source(u)
 	if not officer.is_empty():
@@ -1152,6 +1139,7 @@ func _unit_text(uid: int) -> String:
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += "  ·  1 soldier\n" if u.soldiers==1 else "  ·  %d soldiers\n" % u.soldiers
 	t += "Mass %.2f  |  Momentum %.2f  |  Gain %.2f / MU\n" % [u.mass,u.momentum,u.acceleration]
+	t += "Brace %.2f  |  Charge bonus %.2f\n" % [u.brace,u.charge_bonus]
 	t += "Magnitude %d  ·  %d lost  ·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
 	t += "%s  ·  Density %s  ·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
 	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)
@@ -1181,9 +1169,9 @@ func _unit_text(uid: int) -> String:
 		var s := board.order_summary(uid)
 		var charge: int = Game.get_orders(uid).get("charge", -1)
 		if charge >= 0:
-			t += "Charge: %s\n" % (st["units"][charge]["name"] if st["units"].has(charge) else "target out of sight")
+			t += ("Chase: %s\n" if Game.get_orders(uid).get("chase",false) else "Charge: %s\n") % (st["units"][charge]["name"] if st["units"].has(charge) else "target out of sight")
 		elif u["role"] == "melee":
-			t += "Right-click an enemy to charge.\n"
+			t += "Right-click an enemy to charge or chase.\n"
 		if int(s.get("checkpoints", 0)) > 0:
 			t += "Plotted: %d checkpoint(s), %s MU left" % [int(s["checkpoints"]), _num(s["move_left"])]
 			if float(s["stam"]) > 0.05:
@@ -1334,7 +1322,7 @@ func _banner_text() -> String:
 		"move":
 			return "All units are moving..."
 		"pursue":
-			return "Pursuit: broken blocks flee and the rest finish their moves..."
+			return "Pursuit: units finish their remaining moves..."
 		"missile":
 			if not Game.is_gm():
 				return "The Game Master is resolving missile fire."
@@ -1461,7 +1449,7 @@ func _refresh() -> void:
 					elif step.has("reform"): sequence.append("Reform")
 					else: sequence.append("Move" if step.face==null else "Face")
 				order_limits.text += "\n"+" → ".join(sequence)
-			if restricted: order_limits.text += "\nClear charge to change settings."
+			if restricted: order_limits.text += "\nClear charge or chase to change settings."
 			elif not room: order_limits.text += "\nShorten the route to change formation."
 			if st.units[id].role=="commander":
 				form_row.visible = false
@@ -1478,16 +1466,19 @@ func _refresh() -> void:
 	if gm:
 		var editing: bool = st.phase == "plot"
 		unit_picker.set_source(uid if has_unit and grp.size() == 1 and editing else -1, editing)
-		unit_scroll.visible = has_unit and editing
-		unit_preview.visible = has_unit
+		var template := not has_unit and not unit_picker.draft.is_empty()
+		unit_scroll.visible = (has_unit or template) and editing
+		unit_preview.visible = has_unit or template
 		for button: Button in btn_dup.get_parent().get_children():
 			button.disabled = not editing
 		btn_dup.disabled = not editing or not has_unit
 		btn_del.disabled = btn_dup.disabled
 		demo_button.disabled = not editing
 		width_spin.editable = editing
-		if has_unit:
-			var display: Dictionary = st.units[uid]
+		if has_unit or template:
+			var display: Dictionary = unit_picker.draft if template else st.units[uid]
+			unit_hint.text = ("Template · " + unit_picker.unit.text + "  |  Add uses these stats. Save as… to keep edits.") if template else ("Board unit · " + display.name + "  #" + str(uid))
+			unit_preview.set_unit(display)
 			if display.formation=="square":
 				display = display.duplicate()
 				display.w = Server.Soldiers.Geometry.span(display).x
@@ -1496,7 +1487,9 @@ func _refresh() -> void:
 				display = display.duplicate()
 				for stat in Server.Commanders.DEFAULTS: display[stat] = display.commander[stat]
 			unit_form.set_data(display)
-			unit_preview.set_unit(st["units"][uid])
+			unit_form.set_template_mode(template)
+		else:
+			unit_hint.text = "Choose a template or click a block to edit its stats. Shift-click to select multiple blocks."
 		var z := Game.find_zone(board.sel_zone)
 		for control in terrain_controls: control.disabled = not editing
 		zone_scroll.visible = editing and not z.is_empty()

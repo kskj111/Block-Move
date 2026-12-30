@@ -25,14 +25,30 @@ func start(main: Node, args: Dictionary):
 			tree.quit(1)
 			return
 		if Game.is_gm():
+			main.unit_picker.refresh_factions("Generic")
 			main.unit_picker.unit.select(8)
+			if args.has("armies"):
+				main.unit_picker.unit.item_selected.emit(8)
+				main.unit_form._ctl.move.value = 9
 			main._add_unit("red")
+			if args.has("armies"):
+				for pair in [["Salt League","Quay Spears"],["Thorn March","Briar Blades"]]:
+					main.unit_picker.refresh_factions(pair[0],pair[1])
+					main._add_unit("red")
 		else:
 			check(main.unit_picker == null,"player has no library")
 		for i in 100:
-			if not Game.state.units.is_empty(): break
+			if Game.state.units.size() >= (3 if args.has("armies") else 1): break
 			await tree.create_timer(0.1).timeout
-		check(Game.state.units.size() == 1 and Game.state.units.values()[0].name == NAMES[7] and Game.state.units.values()[0].ms_long_org == 2,"replicated crossbowmen")
+		if args.has("armies"):
+			var deployed := {}
+			for u in Game.state.units.values():
+				deployed[u.name] = u.cohesion
+				if u.name == NAMES[7]: check(u.move == 9,"replicated template edit")
+			check(deployed.has(NAMES[7]),"replicated Generic crossbowmen")
+			check(deployed.get("Quay Spears") == 9 and deployed.get("Briar Blades") == 2,"replicated armies")
+		else:
+			check(Game.state.units.size() == 1 and Game.state.units.values()[0].name == NAMES[7] and Game.state.units.values()[0].ms_long_org == 2,"replicated crossbowmen")
 		tree.quit(int(failed))
 		return
 	var picker: Picker = main.unit_picker
@@ -63,6 +79,31 @@ func start(main: Node, args: Dictionary):
 	var id: int = main.board.sel_unit
 	var original: Dictionary = Game.state.units[id]
 	check(original.ma_long_org == 1 and original.ms_long_org == 2,"red crossbow values")
+	picker.library.Generic[NAMES[7]].d = 0.1
+	picker.repair_crossbows()
+	picker.refresh_factions("Generic", NAMES[7])
+	picker.unit.item_selected.emit(picker.unit.selected)
+	check(main.board.sel_unit == -1 and main.unit_scroll.visible and picker.draft.d == 0.2,"legacy crossbow template")
+	main.unit_form._ctl.charge_bonus.value = 2.25
+	main.unit_form._ctl.brace.value = 1.75
+	main.unit_form._ctl.move.value = 9
+	check(picker.profile().move == 9 and original.move == 7,"draft isolated from placed unit")
+	picker.save_sheet("Edited crossbows")
+	check(picker.draft.get("move") == 9 and picker.roster()["Edited crossbows"].move == 9,"save keeps template open")
+	main._add_unit("red")
+	await tree.process_frame
+	var spawned_id: int = main.board.sel_unit
+	check(spawned_id > 0 and Game.state.units[spawned_id].move == 9,"spawn edited crossbow")
+	check(Game.state.units[spawned_id].charge_bonus == 2.25,"saved template preserves charge bonus")
+	check(Game.state.units[spawned_id].brace == 1.75,"saved template preserves brace")
+	main.unit_form._ctl.brace.value = 0.0
+	check(Game.state.units[spawned_id].brace == 0.0 and picker.profile().brace == 1.75,"individual brace edit")
+	main.board.select(id)
+	main.unit_form._ctl.move.value = 8
+	check(Game.state.units[id].move == 8 and picker.profile().move == 9,"individual edits isolated")
+	Game.gm_set_unit_field(id,"move",7)
+	picker.library.Generic = Picker.Generic.roster()
+	picker.refresh_factions()
 	Game.gm_set_unit_field(id,"soldiers",47)
 	Game.gm_set_unit_field(id,"ammo",0)
 	picker.create.pressed.emit()
@@ -166,6 +207,46 @@ func start(main: Node, args: Dictionary):
 	file.close()
 	main.add_child(legacy)
 	check(legacy.library.East.has("Guard") and legacy.roster().size() == 9,"import previous custom library")
+	check(legacy.library.has("Salt League") and legacy.library.has("Thorn March"),"legacy armies")
+	var upgraded := Picker.new()
+	upgraded.path = picker.path
+	file = FileAccess.open(picker.path,FileAccess.WRITE)
+	file.store_var({"East":{"Guard":request}})
+	file.close()
+	main.add_child(upgraded)
+	check(upgraded.library.size() == 3 and upgraded.library.has("East") and not upgraded.library.has("Generic"),"upgrade V2 without restoring deleted Generic")
+	main.unit_picker = upgraded
+	for group in ["Salt League","Thorn March"]:
+		var team := "red" if group == "Salt League" else "blue"
+		var prior := Server._state_for(team).duplicate(true)
+		upgraded.refresh_factions(group)
+		check(upgraded.faction.text == group and upgraded.unit.item_count == 6,group)
+		for i in range(1,6):
+			upgraded.unit.select(i)
+			var sheet := upgraded.profile()
+			var army_count: int = Game.state.units.size()
+			main._add_unit(team)
+			await tree.process_frame
+			var added: Dictionary = Game.state.units[main.board.sel_unit]
+			check(Game.state.units.size() == army_count+1 and added.name == sheet.name and added.cohesion == sheet.cohesion and added.move == sheet.move,sheet.name)
+		var changes := Server.Sync.changes(prior,Server._state_for(team))
+		var received := Server.Sync.patched(prior,Server.Sync.decode(Server.Sync.encode(var_to_bytes(changes))))
+		var replicated := {}
+		for u in received.units.values():
+			if u.team == team: replicated[u.name] = u.cohesion
+		for label in upgraded.roster():
+			check(replicated.get(label) == upgraded.roster()[label].cohesion,"player delta " + label)
+	upgraded.library["Salt League"]["Quay Spears"].cohesion = 7
+	upgraded.pending = {"action":Picker.Action.REMOVE_FACTION,"group":"Thorn March","label":""}
+	upgraded.store_pending()
+	var reload_armies := Picker.new()
+	reload_armies.path = picker.path
+	main.add_child(reload_armies)
+	check(not reload_armies.library.has("Thorn March"),"army deletion persists")
+	reload_armies.request_action(Picker.Action.RESTORE_ARMIES)
+	reload_armies.confirm.get_ok_button().pressed.emit()
+	check(reload_armies.library.has("Thorn March") and reload_armies.library["Salt League"]["Quay Spears"].cohesion == 7,"restore preserves edits")
+	main.unit_picker = picker
 	DirAccess.remove_absolute(legacy.legacy_path)
 	DirAccess.remove_absolute(picker.path)
 	tree.quit(int(failed))

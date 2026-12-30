@@ -488,7 +488,7 @@ func plot_setting(uid: int, key: String, value: Variant) -> void:
 	if key not in ["shape_order","density_order"]: return
 	var order := get_orders(uid)
 	if order.has("charge"):
-		notice.emit("Clear the charge before plotting formation orders.")
+		notice.emit("Clear the charge or chase before plotting formation orders.")
 		return
 	var u: Dictionary = state.units[uid]
 	var steps: Array = order.steps.duplicate(true)
@@ -499,11 +499,13 @@ func plot_setting(uid: int, key: String, value: Variant) -> void:
 	if key=="density_order": value = clampi(value,0,Server.Soldiers.org_cap(u))
 	var current: Variant = projected.formation if key=="shape_order" else Server.Soldiers.density(projected)
 	if current!=value:
-		var route := Server.Sim.walk(wd,u,steps,state.get("budgets",{}).get(uid,1.0))
-		if steps.size()>=40 or not route.complete or (key=="shape_order" and route.move_left+0.00001<Server.Soldiers.CHANGE_MU):
-			notice.emit("No room at the end of this route. Shorten the move or undo a step. Formation changes cost 1 MU.")
+		if key=="shape_order" and u.move<Server.Soldiers.CHANGE_MU:
+			notice.emit("Formation changes require a movement allowance of at least 1 MU.")
 			return
-		var step := {"p":route.end_pos,"face":null,"back":false}
+		if steps.size()>=40:
+			notice.emit("This route already has 40 orders. Undo a step first.")
+			return
+		var step := {"p":u.pos if steps.is_empty() else steps[-1].p,"face":null,"back":false}
 		step[key] = value
 		steps.append(step)
 	edit_orders({uid:{"steps":steps}})
@@ -833,6 +835,7 @@ func get_orders(uid: int) -> Dictionary:
 					copied = true
 				if edits[uid].has("steps"):
 					current.erase("charge")
+					current.erase("chase")
 					current.erase("attach")
 				current.merge(edits[uid], true)
 	return current

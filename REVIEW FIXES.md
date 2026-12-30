@@ -2,6 +2,35 @@
 
 The three reviews covered overlapping changes in the working tree. The checks below used Godot 4.7.2 on Windows.
 
+## Density and cavalry follow-up
+
+- All 16 scenarios in `tests/cavalrycheck.gd` passed, including the five previously blocked mass 12 charges. The riders retain a mass advantage when momentum runs out. The test checks final clearance using deployed depth and checks the recorded crossing separately from that distance.
+- The loopback test passed for GM, Red and Blue. Blue guard split after reconnect, so the GM test client resumed the additional pause. The test compares each side's final playback momentum with its first turn 2 state, before the GM edits Red. The game still waits for a human GM at a split.
+- Scenario reload now rebuilds fragment spacing from formation geometry. The observed gap for Blue screen was 25.13 pixels before saving and 16.64 after reload with the old diameter calculation. The round-trip checks now agree.
+
+### Cavalry wedge follow-up
+
+The mounted impact now uses the normal of the wedge flank on the defender's side of the centerline. The game still checks each pair of soldiers for contact and clips movement against individual collision discs. All 16 cavalry scenarios passed. The 12 mass-progression runs showed no inward shoves on contacting spearmen.
+
+The stricter progression test still fails. Against mass 5 spearmen, clearance fell by 0.0030 MU from mass 8.25 to 8.5 and by 0.0956 MU from mass 11 to 12. The previous 8 to 8.25 reversal disappeared. Both mass 8 and 9 still crossed. The trace below records the earlier behavior for comparison.
+
+### Before the wedge change
+
+Run `godot --headless --path . -s tests/massprogression.gd -- --trace` for per-tick strides and the indices of spearmen in contact who receive a shove toward the wedge centerline. Omit `-- --trace` for the summary. The diagnostic subclass observes the solver without changing its outputs.
+
+Against mass 5 spearmen at density 5, the two formations start 10.5 MU apart. Final clearance equals rider advance minus defender retreat minus that initial separation. Each row below compares the heavier run with the lighter one.
+
+| Rider mass change | Change in advance | Extra defender retreat | Change in clearance |
+|---|---:|---:|---:|
+| 8 to 8.25 | −0.1836 MU | 0.0659 MU | −0.2495 MU |
+| 8.25 to 8.5 | −0.0556 MU | 0.0616 MU | −0.1172 MU |
+| 11 to 12 | −0.3559 MU | 0.0700 MU | −0.4259 MU |
+
+At tick 33, mass 12 pushes spear index 4 back toward the lane. The mass 11 run has no inward shoves on contacting spearmen. In `Soldiers._press_file`, the direction comes from an individual rider. An outer rider can drive a spearman back in front of the inner files. The solver retains the strongest impulse, then clips movement against other discs. Both runs attempt 14 MU and spend their allowance even when blocked. Contact starts drag at tick 31 and starts it again at tick 43 for mass 12.
+
+Isolated experiments on copies of the project held the rest of the solver constant. Preventing the second slowdown after crossing changed mass 12 clearance from 1.812 to 1.813 MU. Reflecting inward impact directions outward instead raised it to 2.403 MU, above mass 11's 2.237 MU, but reduced mass 8.25 clearance from 1.976 to 1.712 MU. Neither experiment is in the live game. Small stride changes alone can also change which contacts occur. A stronger impulse by itself cannot guarantee a larger final gap.
+
+
 ## Confirmed and fixed
 
 - All seven server terrain mutations and the corresponding GM controls require plotting. A running or paused movement job keeps the terrain it started with. Terrain import tasks are joined at shutdown.

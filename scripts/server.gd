@@ -84,6 +84,8 @@ var _move_ctx: Sim.MoveCtx = null
 var background_moves := true
 
 const MoveJob = preload("res://scripts/server/move_job.gd")
+# Synchronous tests can also exercise the original block solver.
+var _sync_move_start: Callable = MoveJob.start
 var _alliance_revision := 0
 var _move_tasks := {}
 
@@ -732,7 +734,7 @@ func load_scenario_bytes(bytes: PackedByteArray, uploader := 0) -> String:
 	var saved: Variant = state.get("rank_positions",{})
 	state.erase("rank_positions")
 	if saved is Dictionary:
-		rank_positions = RankSync.restore_positions(saved,state.units)
+		rank_positions = RankSync.restore_positions(saved,state.units,Sim.make_world(state).ppm)
 	state["movement_paused"] = false
 	_refill()
 	_prune_groups()
@@ -818,7 +820,9 @@ func pause_action(sender: int, action: String, id := 0, value := 0) -> void:
 					return
 				account["used"] += 1
 			state["editing"][id] = sender
-			state["orders"][id] = {"steps": [], "fire": {"mode": "none"}}
+			var hold := {"steps":[],"fire":{"mode":"none"}}
+			Commanders.dispatch(state,state.units[id],_move_ctx.wd.ppm,hold,_move_ctx.orders.get(id,hold))
+			state.orders[id] = hold
 			_update_peer_list()
 			commit()
 		"resume":
@@ -849,33 +853,12 @@ func _resume_game() -> void:
 		var m: Sim.Mover = _move_ctx.by_id[uid]
 		if Defs.is_routing(m.u):
 			continue
-		# Keep spent budget, stamina, distance and fired flag.
-		m.steps = get_orders(uid)["steps"]
-		if _move_ctx.ranks and _move_ctx.ranks.groups[uid].has("entering"):
-			var deploying: Dictionary = _move_ctx.ranks.groups[uid]
-			deploying.erase("entering")
-			deploying.approach = m.pos
-			_move_ctx.ranks.dress_at_center(m,deploying,_move_ctx.wd.ppm)
-		if Sim.is_square(m.u):
-			m.steps = Soldiers.square_orders(m.u,m.steps) if _move_ctx.ranks else []
-		m.si = 0
-		m.stage = 0
-		m.skip_turn = false
-		m.stopped_by = null
-		m.blocked = false
-		m.halted = false
-		m.done = m.steps.is_empty() or m.budget <= 0.0
-		var order := get_orders(uid)
-		var lanes := {}
-		if order.has("charge"):
-			lanes = Charge.reservations(_move_ctx.wd,state,state.orders,m.team,order.charge)
-		Charge.assign(_move_ctx,m,state,order.get("charge",order.get("attach")),lanes)
-		if _move_ctx.ranks and m.u.has("garrison") and (not m.steps.is_empty() or m.charge>=0):
-			var group: Dictionary = _move_ctx.ranks.groups[uid]
-			m.u.erase("garrison")
-			group.erase("cells")
-			group.approach = m.pos
-			_move_ctx.ranks.refresh_layout(m,group,_move_ctx.wd.ppm,m.rot)
+		var plan := get_orders(uid)
+		if plan.get("delay",0.0)>0:
+			Sim.TurnResolution.schedule(_move_ctx,uid,plan)
+		else:
+			_move_ctx.pending.erase(uid)
+			Sim.TurnResolution.deliver(_move_ctx,m,Sim.TurnResolution.instructions(plan))
 	var next := _continuation
 	_continuation = ""
 	state["editing"] = {}
@@ -983,7 +966,12 @@ func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
 		if not _is_gm(from_id) and not _visible_units(peers[from_id]["role"]).has(target):
 			return
 		clean["charge"] = target
+		if o.get("chase")==true: clean.chase = true
 		clean["steps"] = []
+	var previous := get_orders(uid)
+	var received: Dictionary = previous.get("received",previous)
+	if state.orders.has(uid) and clean==Sim.TurnResolution.instructions(previous): return
+	Commanders.dispatch(state,state.units[uid],Sim.make_world(state).ppm,clean,received)
 	state["orders"][uid] = clean
 
 
@@ -1025,11 +1013,13 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 			merged.erase("reform_target_id")
 			if change.has("reform_target_id"): merged.reform_target_id = change.reform_target_id
 			merged.erase("charge")
+			merged.erase("chase")
 			merged.erase("attach")
 		if change.has("attach"):
 			merged["attach"] = change.attach
 		if change.has("charge"):
 			merged["charge"] = change["charge"]
+			merged.chase = change.get("chase")==true
 		if change.has("fire") and change["fire"] is Dictionary:
 			merged["fire"] = change["fire"]
 		_store_order(from_id, uid, merged)
@@ -1142,6 +1132,7 @@ func _apply_formation(uid: int, f: String) -> void:
 	if f == "square":
 		get_orders(uid).steps = []
 		get_orders(uid).erase("charge")
+		get_orders(uid).erase("chase")
 	_log("%s is in %s formation." % [u["name"], "square" if f == "square" else ("wedge" if f == "wedge" else "line")], [uid])
 	commit()
 
@@ -1246,8 +1237,7 @@ func resolve_turn(from_id: int) -> void:
 	_before_resolve = {"state": state.duplicate(true), "log_meta": _log_meta.duplicate(true),
 		"map_bytes": map_bytes, "map_ext": map_ext}
 	_resolve_detachments()
-	# Blocks already routing as the turn starts run in the movement phase;
-	# anything that breaks later in the turn runs in the pursuit step.
+	# Only units already broken at the start flee during this turn.
 	var fled := {}
 	for uid: int in state["units"]:
 		if Defs.is_routing(state["units"][uid]):
@@ -1334,6 +1324,11 @@ func _begin_move_job(resuming: Sim.MoveCtx = null, first_pursuit := false) -> vo
 
 # Publish the poses reached at the end of this segment.
 func _write_reached() -> void:
+	# Visibility outside the solver also uses the order actually received.
+	if _move_ctx!=null and _move_ctx.wd.asks:
+		for uid in _move_ctx.orders:
+			if state.orders.has(uid) and not _move_ctx.pending.has(uid) and state.orders[uid].has("received"):
+				state.orders[uid] = _move_ctx.orders[uid].duplicate(true)
 	var units: Dictionary = state["units"]
 	var final: Dictionary = _pending.get("final", {})
 	for uid: int in final:
@@ -1348,7 +1343,7 @@ func _run_move_stage() -> void:
 		_begin_move_job(_move_ctx)
 		return
 	if _move_ctx == null:
-		_move_ctx = MoveJob.start(state,rank_positions)
+		_move_ctx = _sync_move_start.call(state,rank_positions)
 		rank_run = _move_ctx.ranks
 	_segment = Sim.checkpoint(_move_ctx)
 	var sim_start := Time.get_ticks_usec()
@@ -1378,6 +1373,8 @@ func _sync_movers(affected: Array) -> void:
 				var dead_m: Sim.Mover = _move_ctx.by_id[uid]
 				_move_ctx.movers.erase(dead_m)
 				_move_ctx.by_id.erase(uid)
+				_move_ctx.pending.erase(uid)
+				_move_ctx.orders.erase(uid)
 				for rider: Sim.Mover in _move_ctx.movers:
 					if rider.u.role!="commander" or rider.charge!=uid: continue
 					rider.joined = false
@@ -1395,6 +1392,7 @@ func _sync_movers(affected: Array) -> void:
 			sm.rad = 0.5 * sqrt(sm.w * sm.w + sm.d * sm.d) + 1.0
 			if Defs.is_routing(units[uid]):
 				state["stopped"][uid] = true
+				_move_ctx.pending.erase(uid)
 				sm.done = true
 				sm.halted = true
 				_drop_mover_from_clusters(uid)
@@ -1584,7 +1582,17 @@ func movement_finished() -> void:
 					_log("%s reunited with its splinters." % units[id].name,[id])
 					_prune_groups()
 		for m: Sim.Mover in _move_ctx.movers:
-			if units.has(m.id): _remaining_budget[m.id] = m.budget
+			if units.has(m.id):
+				_remaining_budget[m.id] = m.budget
+				if not state.orders.has(m.id): continue
+				if pursuit and m.charge<0 and m.si>0:
+					var plan: Dictionary = state.orders[m.id]
+					for route: Dictionary in [plan,plan.get("received",{})]:
+						if route.has("steps"):
+							var reached := Sim.TurnResolution.common_steps(m.steps,route.steps,m.si)
+							route.steps = route.steps.slice(reached)
+				elif not pursuit and _move_ctx.orders.has(m.id):
+					state.orders[m.id] = Sim.TurnResolution.carry_order(_move_ctx,m)
 			else: _pending.get("leftover",{}).erase(m.id)
 	_move_ctx = null
 	if pursuit:
@@ -1594,10 +1602,6 @@ func movement_finished() -> void:
 		_begin_melee()
 		if state.phase!="calculating": commit()
 		return
-	for uid: int in state["orders"]:
-		state["orders"][uid]["steps"] = []
-		state.orders[uid].erase("reform_target_id")
-		state["orders"][uid].erase("charge")
 	var report: Array = []
 	var touched: Dictionary = state["touched"].duplicate()
 	touched.merge(_volley_touched)
@@ -1944,8 +1948,7 @@ func _after_melee() -> void:
 	_begin_recovery()
 
 
-# Blocks that broke this turn flee, and blocks whose orders were cut short
-# (held up by something that is now gone) carry on. Returns false if nothing would move.
+# Blocks held up by something now gone may resume their unfinished moves.
 func _begin_pursuit() -> bool:
 	# A charge cannot roll on for ever; this is a guard, not a rule of play.
 	if int(state["round"]) >= 8:
@@ -1981,12 +1984,7 @@ func _publish_pursuit(ctx: Sim.MoveCtx, checkpoint: Dictionary, res: Dictionary)
 	_pending = res
 	state["phase"] = "pursue"
 	state["engagements"] = []
-	# Anything now running has had its run for this turn, so it will not be
-	# sent on its way again by the next pursuit step.
-	for uid: int in state["units"]:
-		if Defs.is_routing(state["units"][uid]):
-			state["fled"][uid] = true
-	_log("Pursuit %d: routed blocks flee and pursuers follow through." % int(state["round"]))
+	_log("Pursuit %d: units resume unfinished moves." % int(state["round"]))
 	# The timeline goes out once this change of phase has been committed.
 	var tl := {"frames": res["frames"], "shots": res["shots"], "duration": res["duration"]}
 	var gen := _tl_gen
@@ -2224,8 +2222,14 @@ func _next_turn() -> void:
 			orders.erase(uid)
 			continue
 		var o: Dictionary = orders[uid]
-		o["steps"] = []
-		o.erase("charge")
+		if Defs.is_routing(units[uid]):
+			o.steps = []
+			o.erase("received")
+			o.erase("delay")
+			o.erase("courier_mu")
+		if not Charge.eligible(state,uid,o.get("charge",-1)):
+			o.erase("charge")
+			o.erase("chase")
 		var fire: Dictionary = o.get("fire", {"mode": "none"})
 		if fire.get("mode") == "target" and not units.has(fire.get("target")):
 			o["fire"] = {"mode": "none"}
@@ -2345,7 +2349,7 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		_echo(from_id)
 		return
 	# Existing saves and demo units can store these as integers.
-	var v: Variant = _coerce(0.0 if key in ["mass","momentum","acceleration"] else u[key], value)
+	var v: Variant = _coerce(0.0 if key in ["mass","momentum","acceleration","brace"] else u[key], value)
 	if v == null:
 		_echo(from_id)
 		return
@@ -2384,7 +2388,7 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		v = maxf(float(v), 0.0)
 	if key in ["soldiers","rank_depth","fighting_ranks","shooting_ranks"]:
 		v = clampi(v,0 if key=="rank_depth" else 1,120)
-	elif key in ["acceleration","momentum"]:
+	elif key in ["acceleration","momentum","charge_bonus","brace"]:
 		v = maxf(v,0.0)
 	elif key=="mass":
 		v = maxf(v,1.0)
@@ -2396,7 +2400,7 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		# The two edges have the same length, measured in soldier spacings.
 		# Older saves can have a square without the soldier spacing field.
 		if u.get("square_pitch",0.0) <= 0.0:
-			u.square_pitch = Soldiers.layout(u,1.0).pitch
+			u.square_pitch = Soldiers.layout(u,1.0).base_pitch
 		u.rank_depth = clampi(roundi(float(v)/u.square_pitch),1,120)
 		u.rank_depth = Soldiers.Geometry.square_cells(u)
 		commit()
@@ -2538,8 +2542,10 @@ func set_auto_resolve(from_id: int, on: bool) -> void:
 func _prune_charges() -> void:
 	for uid: int in state["orders"]:
 		var order := get_orders(uid)
-		if order.has("charge") and not Charge.eligible(state, uid, order["charge"]):
-			order.erase("charge")
+		for active: Dictionary in [order,order.get("received",{})]:
+			if active.has("charge") and not Charge.eligible(state,uid,active.charge):
+				active.erase("charge")
+				active.erase("chase")
 		if order.has("attach") and not Commanders.eligible(state,uid,order.attach):
 			order.erase("attach")
 
@@ -2676,11 +2682,14 @@ func _remove_unit(uid: int) -> void:
 	for other: int in state["orders"]:
 		if state.orders[other].get("attach")==uid:
 			state.orders[other].erase("attach")
-		if state["orders"][other].get("charge") == uid:
-			state["orders"][other].erase("charge")
-		var fire: Dictionary = state["orders"][other].get("fire", {})
-		if fire.get("mode") == "target" and fire.get("target") == uid:
-			state["orders"][other]["fire"] = {"mode": "none"}
+		var plan: Dictionary = state.orders[other]
+		for active: Dictionary in [plan,plan.get("received",{})]:
+			if active.get("charge")==uid:
+				active.erase("charge")
+				active.erase("chase")
+			var fire: Dictionary = active.get("fire",{})
+			if fire.get("mode")=="target" and fire.get("target")==uid:
+				active.fire = {"mode":"none"}
 	for key: String in ["touched", "routers", "forced", "fighters", "fled", "stopped"]:
 		state[key].erase(uid)
 	_volley_touched.erase(uid)

@@ -35,6 +35,17 @@ func until(test: Callable,label: String) -> bool:
 
 func start():
 	if not await until(func():return Game.role==role and Game.state.units.has(2),"joined"): return
+	if role!="gm":
+		var button: Button = main.glossary_button
+		if button.text!="Glossary" or main.side_panel.visible:
+			fail("player glossary default")
+			return
+		for enabled in [true,false]:
+			button.set_pressed_no_signal(enabled)
+			button.pressed.emit()
+			if main.glossary.is_visible_in_tree()!=enabled or main.side_panel.visible!=enabled:
+				fail("player glossary toggle")
+				return
 	if role=="gm":
 		if not await until(func():return Game.peer_list.size()==3,"three peers"): return
 		Game.resolve_turn()
@@ -75,14 +86,46 @@ func start():
 			Game.apply_melee({"skip":true})
 			if not await until(func():return Game.state.phase!="melee" or Game.state.selected_melee!=id,"ruled"): return
 	if not await until(func():return Game.state.turn==2 and Game.state.phase=="plot","turn two"): return
+	if role=="red" and main.board._own_unit(2):
+		fail("enemy treated as own unit")
+		return
 	if role=="blue":
-		main.board.select(2)
+		# A split formation's nominal centre may be occupied by the other fragment.
+		if not await until(func():return not main.board.playing,"board ready"): return
+		main.board.fit_view()
+		await tree.process_frame
+		var unit: Dictionary = Game.state.units[2]
+		var point := Vector2.INF
+		for offset: Vector2 in Game.state.rank_positions[2].offsets:
+			var soldier: Vector2 = unit.pos + offset.rotated(unit.rot)
+			var screen: Vector2 = main.board.get_canvas_transform()*soldier
+			if main.board.unit_at(main.board.s2w(screen))==2:
+				point = screen
+				break
+		if not point.is_finite():
+			fail("no selectable soldier at %s, camera %s"%[unit.pos,main.board.get_canvas_transform()])
+			return
+		var menu = main.board._alter_menu
+		if not main.board._order_menu(point) or menu.get_item_text(0)!="Inspect":
+			fail("own inspection missing")
+			return
+		menu.hide()
+		menu.id_pressed.emit(main.board.INSPECT)
+		if main.board.sel_unit!=2 or not main.inspector.is_visible_in_tree():
+			fail("own unit report selection=%s visible=%s"%[main.board.sel_unit,main.inspector.is_visible_in_tree()])
+			return
+		main.close_side.pressed.emit()
 		main.reform_button.pressed.emit()
 		main.reform_button.pressed.emit()
 		if not Game.get_orders(5).steps.is_empty():
 			fail("cancel failed")
 			return
-		main.reform_button.pressed.emit()
+		main.board.select_many([2,5],false)
+		if not main.board._order_menu(point) or menu.item_count!=2 or menu.get_item_text(1)!="Reform":
+			fail("missing Reform for related selection")
+			return
+		menu.hide()
+		menu.id_pressed.emit(main.board.REFORM)
 		Game.set_lock(role,true)
 	if role=="gm":
 		if not await until(func():return Game.state.locked.blue,"blue ready"): return

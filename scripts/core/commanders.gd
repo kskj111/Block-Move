@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Defs = preload("../defs.gd")
 const DEFAULTS := {"command_radius":4.0, "rally":1.0, "coordination":1.0, "soothe":1.0,
 	"shock_org":0.0, "shock_mor":0.0, "hold":0.0}
 const FIELDS := [
@@ -80,6 +81,28 @@ static func detach(host: Dictionary, position: Vector2) -> Dictionary:
 		host[stat] -= c[stat]
 		host[stat+"_max"] = maximum-share
 	return c
+
+
+# Freeze travel time at issue. Attached officers project from their host.
+const SECONDS_PER_MU := 0.5
+
+static func dispatch(state: Dictionary, unit: Dictionary, ppm: float, plan: Dictionary, received: Dictionary) -> void:
+	if plan==received or Defs.is_routing(unit): return
+	var gap := INF
+	var allowance := 0.0
+	for provider: Dictionary in state.units.values():
+		var officer := source(provider)
+		if officer.is_empty() or provider.morale<=0: continue
+		if not Defs.allied(state.allies,unit.team,provider.team): continue
+		var distance: float = unit.pos.distance_to(provider.pos)/ppm-officer.command_radius
+		if distance<=0: return
+		if distance<gap or (distance==gap and officer.move>allowance):
+			gap = distance
+			allowance = officer.move
+	if is_finite(gap):
+		plan.received = received.duplicate(true)
+		plan.delay = gap*SECONDS_PER_MU
+		plan.courier_mu = allowance
 
 
 # Compute each recipient's strongest benefits before anyone rallies.

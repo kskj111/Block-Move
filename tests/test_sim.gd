@@ -45,8 +45,8 @@ func legacy(u: Dictionary) -> void:
 	for b: String in dmg:
 		u["ms_%s_org" % b] = dmg[b][0]
 		u["ms_%s_mor" % b] = dmg[b][1]
-		u["ma_%s_org" % b] = dmg[b][2]
-		u["ma_%s_mor" % b] = dmg[b][3]
+		u["ma_%s_org" % b] = dmg[b][2] - dmg[b][0]
+		u["ma_%s_mor" % b] = dmg[b][3] - dmg[b][1]
 
 
 func add(st: Dictionary, team: String, pos: Vector2, rot: float) -> Dictionary:
@@ -1036,7 +1036,7 @@ func _init() -> void:
 	b = add(st, "blue", Vector2(585, 500), PI)
 	f = add(st, "red", Vector2(420, 500), 0.0)
 	a["morale"] = 0.0
-	res = Sim.run_pursuit(st, {}, {})
+	res = Sim.run(st)
 	fa = res["final"][a["id"]]
 	check("nor when the enemy at its front leaves it no room to turn", fa["pos"].distance_to(Vector2(500, 500)) < 5.0, str(fa["pos"]))
 
@@ -1094,7 +1094,7 @@ func _init() -> void:
 	add(st, "red", Vector2(500, 380), 0.0)
 	add(st, "red", Vector2(488, 620), 0.0)
 	a["morale"] = 0.0
-	res = Sim.run_pursuit(st, {}, {})
+	res = Sim.run(st)
 	check("friends at its sides do not hold it in the line", res["final"][a["id"]]["pos"].x < 345.0, str(res["final"][a["id"]]["pos"]))
 
 	st = fresh()
@@ -1242,8 +1242,14 @@ func _init() -> void:
 	a["rot"] = res["final"][a["id"]]["rot"]
 	b["morale"] = 0.0
 	var follow := Sim.run_pursuit(st, res["leftover"], {})
-	check("once the enemy has broken it presses on in the pursuit step", follow["moved"] and follow["final"][a["id"]]["pos"].x > stopped.x + 20.0, str(follow["final"]))
-	check("and the broken block runs", follow["final"][b["id"]]["pos"].x > 760.0, str(follow["final"][b["id"]]))
+	check("newly broken block waits for next movement", follow["final"][b["id"]]["pos"] == b.pos, str(follow["final"][b["id"]]))
+	var cleared := st.duplicate(true)
+	cleared.units.erase(b.id)
+	var resumed := Sim.run_pursuit(cleared, res.leftover, {})
+	check("once the enemy is gone it presses on in the pursuit step", resumed.moved and resumed.final[a.id].pos.x > stopped.x + 20.0, str(resumed.final))
+	var simultaneous := Sim.start_move(st)
+	Sim.step_move(simultaneous,false,0.2)
+	check("routing and ordered movement start together", simultaneous.by_id[b.id].pos.x>b.pos.x and simultaneous.by_id[a.id].pos.x>stopped.x)
 	var already := Sim.run_pursuit(st, {}, {b["id"]: true})
 	check("a block that already ran this turn does not run again", already["final"][b["id"]]["pos"] == Vector2(760, 500), str(already["final"][b["id"]]))
 
@@ -2021,7 +2027,16 @@ func _init() -> void:
 	b["rot"] = PI
 	res = Sim.run(st)
 	rep = res["missile"]
-	check("armour damage is per range band and editable", rep.size() == 1 and rep[0]["org"] == 1.5 and rep[0]["mor"] == 0.5, str(rep))
+	check("positive armour modifiers add to medium damage", rep.size() == 1 and rep[0].org == 9.5 and rep[0].mor == 5.5, str(rep))
+	a.ma_medium_org = -1.0
+	a.ma_medium_mor = -6.0
+	rep = Sim.run(st).missile
+	check("armour subtracts from base with a zero floor", rep.size() == 1 and rep[0].org == 7 and rep[0].mor == 0 and rep[0].armour == Vector2(-1,-6), str(rep))
+	b.branch = "cavalry"
+	a.mc_medium_org = 0.5
+	a.mc_medium_mor = 2.0
+	rep = Sim.run(st).missile
+	check("armour and cavalry stack before clamping", rep.size() == 1 and rep[0].org == 7.5 and rep[0].mor == 1, str(rep))
 
 	print("Defaults")
 	var d := Defs.new_unit(1, "red", Vector2.ZERO)
@@ -2034,9 +2049,9 @@ func _init() -> void:
 		d["ms_short_org"] == 2.0 and d["ms_short_mor"] == 1.0
 		and d["ms_medium_org"] == 2.0 and d["ms_medium_mor"] == 0.0
 		and d["ms_long_org"] == 1.0 and d["ms_long_mor"] == 0.0)
-	check("armour damage defaults are half that", d["ma_short_org"] == 1.0 and d["ma_short_mor"] == 0.5
-		and d["ma_medium_org"] == 1.0 and d["ma_medium_mor"] == 0.0
-		and d["ma_long_org"] == 0.5 and d["ma_long_mor"] == 0.0)
+	check("default armour modifiers halve base damage", Sim.shot_damage(d,0,true) == Vector2(1,0.5)
+		and Sim.shot_damage(d,1,true) == Vector2(1,0)
+		and Sim.shot_damage(d,2,true) == Vector2(0.5,0))
 	check("blocks are not shielded by default", d["shielded"] == false)
 	check("missile blocks start with 5 ammo", d["ammo"] == 5.0 and d["ammo_max"] == 5.0)
 	check("a fresh block has a 6 MU supply radius and 6 surplus, and does not carry supplies",

@@ -231,16 +231,23 @@ func _go() -> void:
 	# The shooter keeps its fire order from turn to turn, as the rules say; the
 	# section below is about routing, so have it hold fire first.
 	Game.set_orders(shooter, {"steps": [], "fire": {"mode": "none"}})
-	# A routing block with a friend directly behind it cannot run, so it stays in the fight.
+	# The router runs during movement. Advance the hunter to maintain contact
+	# while the fleeing soldiers bunch up against a wide friendly line.
 	var hunter := _unit("red", Vector2(1500, 1300), 0.0)
-	var trapped := _unit("blue", Vector2(1585, 1300), PI)
-	var wall := _unit("blue", Vector2(1670, 1300), PI)
+	var trapped := _unit("blue", Vector2(1580, 1300), PI)
+	var wall := _unit("blue", Vector2(1660, 1300), PI)
+	# Fill each 6 x 4 footprint with four complete ranks at 1 MU pitch.
+	for id in [hunter,trapped]:
+		units[id].merge({"soldiers":24,"rank_depth":4},true)
+	units[wall].merge({"w":12.0,"soldiers":48,"rank_depth":4,"mass":15.0},true)
 	units[trapped]["morale"] = 0.0
-	units[trapped]["org"] = 50.0
+	units[trapped]["org"] = 100.0
+	Game.set_orders(hunter,{"steps":[{"p":Vector2(1540,1300),"face":null,"back":false}]})
 	Game.resolve_turn()
-	var fight1: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
+	await _until(func() -> bool: return Game.state.phase in ["melee","recover","plot"], 20.0)
+	var fight1 := Game.pending_melees().any(func(e): return trapped in [e.a,e.b] and hunter in [e.a,e.b])
 	check("a routing block boxed in by a friend is caught in melee", fight1, Game.state["phase"])
-	check("the friend in its way did not let it through", units[trapped]["pos"].x < 1600.0, str(units[trapped]["pos"]))
+	check("the friend in its way did not let it through", units[trapped].pos.x < units[wall].pos.x and units[trapped].pos.x < 1600.0, str(units[trapped]["pos"]))
 	check("the sheet shows routing before any fight counts", Game.state["routers"].has(trapped) and not Game.state["forced"].has(trapped), str(Game.state["routers"]))
 	check("first time forced to fight is a tally of 0", int(units[trapped]["rout_fights"]) == 0)
 	_resolve_first({"skip": true})
@@ -254,6 +261,9 @@ func _go() -> void:
 	var fight2: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("it is caught again", fight2 and Game.state["routers"].has(trapped) and trapped in [Game.state["engagements"][Game.state["eng_index"]]["a"], Game.state["engagements"][Game.state["eng_index"]]["b"]], Game.state["phase"])
 	check("and the sheet now shows one turn already", int(units[trapped]["rout_fights"]) == 1)
+	if not fight2 or Game.pending_melees().is_empty():
+		tree.quit(1)
+		return
 	var eng: Dictionary = Game.state["engagements"][Game.state["eng_index"]]
 	var kill_key := "a_kill" if eng["a"] == trapped else "b_kill"
 	_resolve_first({"skip": true, kill_key: true})

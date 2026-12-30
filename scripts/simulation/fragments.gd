@@ -71,7 +71,7 @@ static func valid(data: Variant, n: int) -> bool:
 		if data.labels[i]<0 or data.labels[i]>100000000 or not (data.ages[i]>=0 and data.ages[i]<=GRACE): return false
 	return data.main in data.labels
 
-static func save(g: Dictionary) -> Dictionary:
+static func save(g: Dictionary, offsets: PackedVector2Array, center: Vector2, rotation: float) -> Dictionary:
 	var data: Dictionary = g.physical.duplicate(true)
 	data.clock = g.get("clock",0.0)
 	# positions() serializes by assigned slot, unlike live playback.
@@ -79,6 +79,14 @@ static func save(g: Dictionary) -> Dictionary:
 		var i: int = g.assignment[k]-g.start
 		data.labels[k] = g.physical.labels[i]
 		data.ages[k] = g.physical.ages[i]
+	# Regrouping targets depend on float summation order. Use the same
+	# slot order and local-to-world conversion as a subsequent load.
+	if not data.get("targets",{}).is_empty():
+		var points := PackedVector2Array()
+		for offset in offsets: points.append(center+offset.rotated(rotation))
+		var saved := g.duplicate(false)
+		saved.physical = data
+		rebuild(saved,points)
 	return data
 
 # Pending groups still use the main body's connection radius.

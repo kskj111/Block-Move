@@ -41,20 +41,27 @@ func clash(mass: float, acceleration: float, moving: bool, offset := 0.0, standa
 		if Sim.step_move(ctx).final!=result.final or ctx.ranks.history!=history:
 			push_error("Breakthrough replay diverged")
 			failures += 1
-	return f.get("through",false) and gap>0.5*(a.d+b.d)
+	# The report remembers a crossing even if the two units close again.
+	# Check final clearance against the deployed depths, including density.
+	return f.get("through",false) and gap>0.5*(ctx.by_id[1].d+ctx.by_id[2].d)/ctx.wd.ppm
 
 var failures := 0
 
+func expect_crossing(expected: bool, mass: float, acceleration: float, moving: bool, offset := 0.0, standard := false):
+	if clash(mass,acceleration,moving,offset,standard)!=expected:
+		failures += 1
+		push_error("Expected crossing %s, mass %s, acceleration %s, moving %s, offset %s, standard %s" % [expected,mass,acceleration,moving,offset,standard])
+
 func _init():
 	for moving in [true,false]:
-		if clash(6,1,moving): failures += 1
-		if not clash(12,1,moving): failures += 1
-		if not clash(100,100,moving): failures += 1
-		if not clash(12,100,moving): failures += 1
-		if not clash(12,0.4,moving): failures += 1
+		expect_crossing(false,6,1,moving)
+		expect_crossing(true,12,1,moving)
+		expect_crossing(true,100,100,moving)
+		expect_crossing(true,12,100,moving)
+		expect_crossing(true,12,0.4,moving)
 		for off in [-3.0,2.0]:
-			if not clash(12,1,moving,off): failures += 1
-		if not clash(12,1,moving,0,true): failures += 1
+			expect_crossing(true,12,1,moving,off)
+		expect_crossing(true,12,1,moving,0,true)
 	print("CAVALRY failures ",failures)
 	quit(int(failures>0))
 

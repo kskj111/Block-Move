@@ -12,6 +12,10 @@ const CUSTOM := 5
 
 var _title: Label
 var _facts: Label
+var _scroll := ScrollContainer.new()
+var _details := VBoxContainer.new()
+var _contact := {}
+var sidebar_width := 0.0
 var _prev := {}
 var _info := {}
 var _kill := {}
@@ -37,9 +41,15 @@ func _ready() -> void:
 	_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
 	vb.add_child(_title)
 
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(_scroll)
+	_details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_details)
+	_details.resized.connect(_fit_details)
+	get_viewport().size_changed.connect(_fit_details)
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 10)
-	vb.add_child(hb)
+	_details.add_child(hb)
 	_add_side(hb, "a")
 	var vs := Label.new()
 	vs.text = "vs"
@@ -49,7 +59,7 @@ func _ready() -> void:
 
 	_facts = Label.new()
 	_facts.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vb.add_child(_facts)
+	_details.add_child(_facts)
 
 	vb.add_child(HSeparator.new())
 	_add_row(vb, "a")
@@ -77,6 +87,15 @@ func _ready() -> void:
 	vb.add_child(_waiting)
 
 
+func _fit_details() -> void:
+	# Keep the damage controls and GM buttons accessible on short screens.
+	var available := get_viewport_rect().size.y - position.y - 228
+	_scroll.custom_minimum_size.y = minf(_details.size.y, maxf(100,available))
+	reset_size()
+	var center := (get_viewport_rect().size.x - sidebar_width) * 0.5
+	position.x = maxf(0,center - size.x * 0.5)
+
+
 func _add_side(parent: HBoxContainer, key: String) -> void:
 	var p := UnitPreview.new()
 	parent.add_child(p)
@@ -89,6 +108,13 @@ func _add_side(parent: HBoxContainer, key: String) -> void:
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(l)
 	_info[key] = l
+	var contact := Label.new()
+	contact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	contact.add_theme_font_size_override("font_size",14)
+	contact.mouse_filter = Control.MOUSE_FILTER_PASS
+	contact.tooltip_text = "Integrity at peak contact excludes whole-unit displacement.\nPressure received counts front ×1, flank ×2 and rear ×3. It does not shift results.\nOnly a forward approach adds momentum and charge bonus to impact."
+	v.add_child(contact)
+	_contact[key] = contact
 	var kill := CheckBox.new()
 	kill.text = "Unit annihilated?"
 	v.add_child(kill)
@@ -201,10 +227,10 @@ func refresh() -> void:
 	for key: String in ["a", "b"]:
 		var u: Dictionary = a if key == "a" else b
 		_prev[key].set_unit(u)
-		_info[key].text = "%s\n%s\nOrg %s/%s   Morale %s/%s\nStamina %s/%s  (%s)\nInitiative %s   Quality %d" % [
+		_info[key].text = "%s\n%s\nOrg %s/%s   Morale %s/%s\n%s %s/%s  (%s)\nInitiative %s   Quality %d" % [
 			u["name"], Defs.unit_class(u).capitalize(),
 			_num(float(u["org"])), _num(float(u["org_max"])), _num(float(u["morale"])), _num(float(u["morale_max"])),
-			_num(float(u["stamina"])), _num(float(u["stamina_max"])), _fight_note(u),
+			Defs.stamina_state(u), _num(float(u["stamina"])), _num(float(u["stamina_max"])), _fight_note(u),
 			_num(float(u.get("initiative", 0.0))), int(u.get("quality", 3))]
 		if e.has("ranks"):
 			var c: Array = e.ranks[u.id]
@@ -213,6 +239,14 @@ func refresh() -> void:
 		var moved: float = float(u.get("run_mu", 0.0))
 		if moved > 0.05:
 			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
+		var data: Dictionary = e.get("contact",{}).get(u.id,{})
+		var detail: Label = _contact[key]
+		detail.visible = not data.is_empty()
+		if detail.visible:
+			detail.modulate = Color("#ffbc88") if data.formation < 0 else Color("#a8e3d1")
+			detail.text = "Integrity %d%% · %s (%+d)\nPressure received %d\nMomentum %s at contact · %s now\nCharge +%s · Impact %s (%+d)" % [
+				data.integrity,data.condition,data.formation,data.pressure,
+				_num(data.momentum),_num(u.get("momentum",0.0)),_num(data.bonus),_num(data.impact),data.charge]
 
 	var lines: Array = []
 	if e.has("rank_note"): lines.append(e.rank_note)
@@ -222,7 +256,13 @@ func refresh() -> void:
 			lines.append("Pierced through: %s drove clean through %s and strikes it as it passes." % [a["name"], b["name"]])
 		else:
 			lines.append("Breakthrough: %s rode through the routed %s and strikes it as it passes." % [a["name"], b["name"]])
-	if e["mutual"]:
+	if e.get("breakthrough_reply",false):
+		lines.append("Both sides fight. %s fought through %s’s ranks." % [a.name,b.name])
+	elif e.get("front_reply",false):
+		var peak: Array = e.ranks[b.id]
+		lines.append("Both sides fight. %s brought its front to bear (%d of %d at peak contact)." % [
+			b.name,peak[0],peak[0]+peak[1]+peak[2]+peak[3]])
+	elif e["mutual"]:
 		lines.append("Both sides fight." if e.has("ranks") else "Front to front: both sides fight.")
 	elif e["kind"] == "rear":
 		lines.append("%s strikes %s in the REAR: one-sided, no reply." % [a["name"], b["name"]])
@@ -285,8 +325,15 @@ func refresh() -> void:
 	var key_now := str(e["ruling_id"])
 	if key_now != _key:
 		_key = key_now
+		_scroll.scroll_vertical = 0
+		_fit_details.call_deferred()
 		for key: String in ["a", "b"]:
-			_rows[key]["level"].select(2)
+			var u: Dictionary = st.units[e[key]]
+			var suggestion := Defs.melee_suggestion(u,b if key=="a" else a,e.get("contact",{}).get(u.id,{}))
+			var level: OptionButton = _rows[key].level
+			level.select(suggestion.index)
+			level.tooltip_text = "Suggested %s from Neutral\nStamina %+d · Magnitude %+d · Quality %+d\nFormation %+d · Impact %+d" % [
+				level.text, suggestion.stamina, suggestion.magnitude, suggestion.quality,suggestion.formation,suggestion.charge]
 			_kill[key].button_pressed = false
 			_fill(key)
 

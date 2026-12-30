@@ -185,11 +185,39 @@ static func square_cells(u: Dictionary) -> int:
 	return maxi(maxi(4,ceili(clampi(u.get("soldiers",30),1,120)/8.0)+2),clampi(u.get("rank_depth",0),0,120))
 
 
+# Exact threshold hits belong to the lower band. Never cross the half/zero
+# checkpoints early, even when an organization value is fractional.
+static func org_cap(u: Dictionary) -> int:
+	var maximum := float(u.get("org_max",1.0))
+	var ratio := clampf(float(u.get("org",maximum))/maximum,0,1) if maximum>0 else 0.0
+	if ratio<=0.0: return 5
+	if ratio<=0.25: return 6
+	if ratio<=0.5: return 7
+	if ratio<=2.0/3.0: return 8
+	if ratio<=5.0/6.0: return 9
+	return 10
+
+static func density(u: Dictionary) -> float:
+	return clampf(float(u.get("density",3)),0,org_cap(u))
+
+# Stored dimensions and square_pitch describe close order. Spread the
+# centers in both axes, keeping the same files and ranks at every setting.
+const SPACING := [4.0,3.0,2.25,1.75,1.45,1.25,1.16,1.10,1.06,1.03,1.0]
+
+static func spacing_scale(u: Dictionary) -> float:
+	if u.get("soldiers",0)<=1: return 1.0
+	var level := density(u)
+	var low := floori(level)
+	return lerpf(SPACING[low],SPACING[mini(low+1,10)],level-low)
+
 # The space a block actually takes up, which follows its formation: a square
 # stands as a square, and a wedge reaches further forward and is narrower at
 # the back. Everything that measures or collides with a block uses this, so the
 # footprint is the size the block is drawn.
 static func span(u: Dictionary) -> Vector2:
+	return base_span(u)*spacing_scale(u)
+
+static func base_span(u: Dictionary) -> Vector2:
 	var w := float(u["w"])
 	var d := float(u["d"])
 	if is_square(u) and u.get("square_pitch",0.0)>0:

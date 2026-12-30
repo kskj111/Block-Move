@@ -203,6 +203,7 @@ func _statistics(ids: Array):
 	var prefix := "Avg. " if multi else ""
 	var stats := ["org","morale","stamina"]
 	var titles := ["Organization","Morale","Stamina"]
+	if not multi: titles[2] += " · " + Defs.stamina_state(Game.state.units[ids[0]])
 	for i in 3:
 		var points := 0.0
 		var maximum := 0.0
@@ -281,9 +282,8 @@ func refresh():
 			can_shape = false
 			can_density = false
 		elif editable:
-			var route := board._walk(uid,steps)
-			can_density = can_density and route.complete
-			can_shape = can_shape and ((route.complete and route.move_left>=0.99999) or (not steps.is_empty() and steps[-1].has("shape_order")))
+			can_density = can_density and (steps.size()<40 or steps[-1].has("density_order"))
+			can_shape = can_shape and u.move>=Server.Soldiers.CHANGE_MU and (steps.size()<40 or steps[-1].has("shape_order"))
 	formation.shape = form if form!="" else "mixed"
 	formation.enabled = can_shape
 	if not can_shape: formation.menu.hide()

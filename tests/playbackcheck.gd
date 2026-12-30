@@ -79,11 +79,14 @@ func review_cases(server):
 	rider.joined = true
 	ctx.ranks.groups[1].joined = true
 	ctx.hits[1] = {2:Shooting.ShotHit.new(1,2.0,false,0,0)}
+	ctx.hits[1][2].resistance = 0.4
 	var saved := Sim.checkpoint(ctx)
 	ctx.hits[1][2].band = 3
 	for i in 2:
 		Sim.rewind_to(ctx,saved,0)
 		check(ctx.hits[1][2].band==1 and not rider.paid.has(55) and ctx.ranks.groups[1].enemy.has(2),"checkpoint independent "+str(i))
+		check(ctx.hits[1][2].resistance==0.4,"sampled missile resistance restored")
+		ctx.hits[1][2].resistance = 0.0
 		ctx.hits[1][2].band = 4
 		rider.paid[55] = true
 		ctx.ranks.groups[1].enemy.clear()
@@ -115,6 +118,27 @@ func review_cases(server):
 	Sim.step_move(ctx,true)
 	check(not g.reforming and not g.dressing and ctx.by_id[1].budget==0,"aborted entry settles without orders")
 	server._move_ctx = null
+
+	# A courier must not interrupt the deployment before it arrives.
+	st = battle()
+	ctx = Job.start(st,{})
+	g = ctx.ranks.groups[1]
+	var cells := []
+	for i in g.assignment:
+		cells.append({"zone":4,"p":ctx.ranks.p[i]+Vector2(100,0)})
+	g.entering = {"cells":cells}
+	g.setting_ticks = 90
+	ctx.orders[1] = {"steps":[{"p":ctx.by_id[1].pos,"buildings":[4,5]}]}
+	st.orders[1] = {"steps":[],"fire":{"mode":"none"},"delay":0.2,"courier_mu":10.0}
+	server.state.assign(st)
+	server._move_ctx = ctx
+	server._hold("shots")
+	server.state.editing[1] = 1
+	server._resume_game()
+	check(g.has("entering") and ctx.pending.has(1),"deployment continues while cancellation travels")
+	Sim.step_move(ctx,true,0.3)
+	check(not g.has("entering") and not ctx.pending.has(1) and not ctx.by_id[1].u.has("garrison"),"courier cancels deployment on arrival")
+	server._move_ctx = null
 	st = battle()
 	st.units[1].merge({"mass":1e200,"momentum":1e308,"acceleration":1e308},true)
 	st.orders[1] = {"steps":[{"p":Vector2(560,500),"face":null,"back":false}]}
@@ -123,7 +147,24 @@ func review_cases(server):
 	g = ctx.ranks.groups[1]
 	check(g.mass==1e200 and g.momentum>=1e308 and is_finite(g.momentum) and is_finite(g.power),"finite arithmetic beyond normal ranges")
 
+func check_rush_rewind():
+	var st := battle()
+	st.units[2].rot = PI
+	st.orders[2] = {"steps":[{"p":Vector2(490,500),"face":PI,"back":false,"reform":4,"rush":true}]}
+	for cut in [18,23]:
+		var ctx := Job.start(st.duplicate(true),{})
+		var saved := Sim.checkpoint(ctx)
+		Sim.step_move(ctx,true)
+		var expected: Array = ctx.ranks.history.duplicate(true)
+		Sim.rewind_to(ctx,saved,cut/30.0)
+		var runner: Sim.Mover = ctx.by_id[2]
+		var group: Dictionary = ctx.ranks.groups[2]
+		check(runner.si==0 and is_same(group.get("applied"),runner.steps[0]),"rush waypoint restored at tick "+str(cut))
+		Sim.step_move(ctx,true)
+		check(ctx.ranks.history==expected,"unmodified rush replay matches every frame at tick "+str(cut))
+
 func run():
+	check_rush_rewind()
 	var st := battle()
 	st.map.spot_mu = 12.0
 	st.orders[2] = {"steps":[{"p":Vector2(900,500),"face":null,"back":false}]}

@@ -24,6 +24,38 @@ func start():
 	var u: Dictionary = st.units[3]
 	for id in st.units: Game.set_orders(id,{"steps":[]})
 	b.select(3)
+	var single := {"soldiers":1,"formation":"line","w":0.6,"d":0.6,"density":1}
+	check(Sim.span(single).is_equal_approx(Vector2(0.6,0.6)),"lone soldier keeps its footprint")
+	for form in ["line","wedge","square"]:
+		var sample := u.duplicate()
+		sample.density = 10
+		Formation.change_formation(sample,form)
+		var tight := Formation.layout(sample,20)
+		var size := Sim.span(sample)
+		var previous := 0.0
+		for level in range(10,-1,-1):
+			sample.density = level
+			var shape := Formation.layout(sample,20)
+			check(shape.pitch>previous and is_equal_approx(shape.r,tight.r),form+" spacing "+str(level))
+			previous = shape.pitch
+			if level==1:
+				check(Sim.span(sample).is_equal_approx(size*3),form+" loose footprint")
+				for i in tight.spots.size():
+					check(shape.spots[i].is_equal_approx(tight.spots[i]*3),form+" loose slot "+str(i))
+				var redrawn := Formation.layout(Formation.reformed(sample,20,6),20)
+				check(is_equal_approx(redrawn.pitch,shape.pitch),form+" loose redraw")
+	var trial := st.duplicate(true)
+	trial.units[3].density = 10
+	trial.units[3].pos = Vector2(500,330)
+	trial.orders[3].steps = [{"p":trial.units[3].pos,"face":null,"back":false,"density_order":1}]
+	var loose := Sim.start_move(trial)
+	Server._start_ranks(loose)
+	var before: float = loose.ranks.groups[3].r
+	Sim.step_move(loose)
+	var group: Dictionary = loose.ranks.groups[3]
+	check(is_equal_approx(before,group.r),"density order keeps collision radius")
+	for i in group.assignment:
+		check(loose.ranks.p[i].distance_to(trial.units[3].pos+loose.ranks.local_slot[i])<1,"density order settled")
 	for depth in [0,3]:
 		var sample := u.duplicate()
 		sample.rank_depth = depth

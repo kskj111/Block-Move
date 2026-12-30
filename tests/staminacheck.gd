@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
 var fails := 0
 
@@ -14,6 +15,7 @@ func step(p: Vector2, back := false) -> Dictionary:
 	return {"p":p,"back":back,"face":null}
 
 func start(main: Node):
+	check_melee()
 	await main.get_tree().process_frame
 	Game.pause_action("automatic",0,0)
 	Game.gm_set_auto_resolve(false)
@@ -58,6 +60,9 @@ func start(main: Node):
 	Server._move_timer.stop()
 	Server.movement_finished()
 	check(absf(u.pos.x-origin.x-12*wd.ppm)<0.5 and u.stamina==0,"terrain drains stamina without shortening current movement")
+	# A standing march reserves next turn's allowance until cancelled.
+	check(Game.get_orders(id).steps == forward and is_zero_approx(main.board.order_summary(id).move_left),"standing march reserves exhausted allowance")
+	Game.set_orders(id,{"steps":[]})
 	check(main.board.order_summary(id).move_left==6,"terrain penalty starts next phase")
 	Game.gm_set_unit_field(id,"stamina",4.0)
 	check(main.board.order_summary(id).move_left==12 and u.move==12 and u.speed==4,"recovery restores base stats")
@@ -65,3 +70,28 @@ func start(main: Node):
 	check(main.board.order_summary(id).move_left==6,"zero maximum handled safely")
 	print("STAMINA failures ",fails)
 	main.get_tree().quit(int(fails>0))
+
+
+func check_melee():
+	var a := {"stamina":4.0,"stamina_max":4.0,"magnitude":2,"quality":4}
+	for sample in [[0,4,"Spent"],[1,4,"Exhausted"],[2,4,"Tired"],[3,4,"Winded"],[4,4,"Fresh"],
+			[1,3,"Exhausted"],[2,3,"Winded"],[1,10,"Exhausted"],[9,10,"Winded"],[5,3,"Fresh"],[0,0,"Spent"]]:
+		check(Defs.stamina_state({"stamina":sample[0],"stamina_max":sample[1]})==sample[2],
+			"%d/%d is %s" % sample)
+	var spears := {"stamina":1,"stamina_max":3,"magnitude":3,"quality":3}
+	var shock := spears.duplicate()
+	shock.stamina = 2
+	check(Defs.melee_suggestion(spears,shock).index==Defs.DMG_LEVELS.find("neutral") and
+		Defs.melee_suggestion(shock,spears).index==Defs.DMG_LEVELS.find("winning"),
+		"Exhausted levy spearmen vs Winded shock infantry gives Neutral vs Winning")
+	# Opponent stamina, magnitude, quality and expected categories for A and B.
+	for sample in [[3,2,4,"neutral","neutral"],[2,2,4,"winning","neutral"],
+			[1,2,4,"overwhelming","neutral"],[0,2,4,"overwhelming","neutral"],
+			[4,3,4,"losing","winning"],[4,4,4,"negligible","overwhelming"],[4,6,4,"negligible","overwhelming"],
+			[4,3,2,"neutral","neutral"],[4,4,2,"losing","winning"],[4,3,5,"losing","winning"],
+			[4,2,3,"neutral","neutral"],[4,2,1,"winning","losing"],[4,2,8,"negligible","overwhelming"],
+			[2,4,2,"neutral","winning"],[0,6,2,"losing","overwhelming"],[0,10,2,"negligible","overwhelming"]]:
+		var b := {"stamina":sample[0],"stamina_max":4,"magnitude":sample[1],"quality":sample[2]}
+		var result := Defs.melee_suggestion(a,b)
+		check(Defs.DMG_LEVELS[result.index]==sample[3] and Defs.DMG_LEVELS[Defs.melee_suggestion(b,a).index]==sample[4],
+			"vs stamina %d magnitude %d quality %d gives %s vs %s" % sample)

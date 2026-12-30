@@ -48,8 +48,10 @@ func start():
 	b.select(3)
 	var unit: Dictionary = st.units[3]
 	var original := unit.duplicate(true)
-	var a := Vector2(369,357)
-	var end := Vector2(369,627)
+	# Draw fifteen files with two ranks centered at (351,492).
+	var pitch: float = Server.Soldiers.layout(unit,20).pitch
+	var a := Vector2(351+pitch,492-7.5*pitch)
+	var end := Vector2(351+pitch,492+7.5*pitch)
 	button(a,true,false)
 	check(b._drag=="face","plain right drag")
 	b._cancel_drag()
@@ -215,7 +217,7 @@ func start():
 	Server._move_timer.stop()
 	check(st.units[3].rank_depth==2,"turn retained shape")
 	var sim = Server.rank_run
-	check(sim.history[1][3].p[1].distance_to(sim.history[1][3].p[0])<19,"earlier leg")
+	check(is_equal_approx(sim.history[1][3].p[1].distance_to(sim.history[1][3].p[0]),pitch),"earlier leg")
 	var err2 := 0.0
 	for i in sim.groups[3].assignment:
 		err2 = maxf(err2,sim.p[i].distance_to(Vector2(351,492)+sim.local_slot[i]))

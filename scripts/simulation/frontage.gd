@@ -95,12 +95,9 @@ static func allocate(wd: Types.World, units: Dictionary, ids: Array, target: int
 				var span := Geometry.span(u)*wd.ppm
 				var local: Vector2 = (u.pos-defender.pos).rotated(-defender.rot)
 				var reach := span.length()*0.5+0.15*wd.ppm
-				# Units coming from behind the lead attacker need extra space
-				# to complete their wheel before the inside files make contact.
-				if local.dot(normal)<depth*0.5 and absf(local.dot(tangent)-lateral)>span.x:
-					reach += 0.75*span.x
-				# On a long lateral approach, leave clearance for the
-				# inside corner of the turning front rank.
+				# The half diagonal clears the wheel. path() adds a corner for
+				# lateral approaches, so a second outward detour is unnecessary.
+				# Offset the entry to clear the inside file on long approaches.
 				var entry := edge
 				if absf(local.dot(tangent)-lateral)>span.x and local.normalized().dot(normal)<0.5:
 					entry -= tangent*signf(local.dot(tangent)-lateral)*minf(across/slots,span.x)*(0.3 if local.dot(normal)<depth*0.5 else 0.2)
@@ -149,7 +146,9 @@ static func path(wd: Types.World, m: Types.Mover, pos: Vector2, rot: float, size
 	var offset := m.pos-approach
 	# Once aligned with the opening, drive in. Never back out to a staging
 	# point when refreshing a moving target in the middle of contact.
-	if absf(offset.cross(normal))<=maxf(0.1,m.w*0.18) and offset.dot(normal)<=0.1:
+	var aligned := maxf(0.1,m.w*0.18)
+	var near_entry := offset.length()<=aligned and Geometry.fwd(m.rot).dot(normal)<-0.9
+	if near_entry or (absf(offset.cross(normal))<=aligned and offset.dot(normal)<=0.1):
 		return Planner.route(wd,m,goal,blocks)
 	var obstacles := blocks.duplicate()
 	if (m.pos-pos).dot(normal)<0.0 or absf(offset.cross(normal))>m.w:

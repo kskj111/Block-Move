@@ -47,11 +47,15 @@ Terrain stamina costs affect the next movement phase. Pausing and resuming keeps
 
 Select melee units, right-click an enemy and choose **Charge enemy unit**. Units on the same side charging that enemy share its frontage. A wide line can take several attackers side by side. Against a narrow line, the wings try to turn in from the flanks. Preview paths show their separate approaches.
 
+Choose **Chase unit** from the same menu to repeat the charge on subsequent turns. Right-click the pursuing unit and choose **Cancel chase**, press Backspace with it selected, or replace its movement order. A chase waits when its target starts a turn out of sight. It clears when the target is removed, the sides become allies, or the pursuer can no longer charge.
+
+A unit that breaks stops its order and waits until the next movement phase to flee alongside everyone else. Each turn uses the normal charge allowance and contact rules. A routing target takes the usual casualty marker when forced to fight. A fast unit at cohesion 1 with Break formation enabled can pursue scattered soldiers aggressively. The target can still outrun it, rally or escape sight.
+
 The preview uses the enemyâ€™s current position because future orders are private. A lone charger facing a substantial turn can briefly watch the enemyâ€™s opening wheel before committing. This takes up to 0.8 seconds of simulation time and costs no movement.
 
 The charger leads the enemy using visible motion. It holds a straight run when the two formations are on course to meet, keeping its front facing into contact. A change of course can still let the enemy escape. Manual waypoints follow the plotted route without automatic timing adjustments.
 
-Once a charger makes sustained melee contact with its ordered target, it can keep moving and turning without an MU limit while that enemy continues moving. It follows the moving opening at normal speed, subject to terrain and collisions. The chase ends when the enemy stops or disappears from sight. All chases end as soon as the last unit moving on its ordinary allowance stops. Pursuers cannot keep a turn going by following one another. Extra movement cannot be saved or spent on another order. Manual moves can slow a defender but never grant a chase.
+Once a charger makes sustained melee contact with its ordered target, it can keep moving and turning without an MU limit while that enemy continues moving. It follows the moving opening at normal speed, subject to terrain and collisions. The extra movement for this turn ends when the enemy stops or disappears from sight. All chases end as soon as the last unit moving on its ordinary allowance stops. Pursuers cannot keep a turn going by following one another. Extra movement cannot be saved or spent on another order. Manual moves can slow a defender but never grant a chase.
 
 During movement attackers check the frontage every 0.2 seconds and when movement resumes after a ruling. If an ally moves away, routs or is annihilated, an unengaged charger can take its place. A charger without an opening waits. Turning and movement already spent still count. A long flanking route can take more movement than a unit has this turn.
 
@@ -149,13 +153,15 @@ Both orders resolve during the turn. The movement estimate covers the route and 
 
 ## Try variations
 
-Select a formation on the Units tab. Density 0â€“10 changes the spacing, collision radius and drive within the chosen footprint. Mass starts at 1 or higher and has no upper limit. Mass and current momentum affect the ability to displace opponents.
+Select a formation on the Units tab. Density changes spacing and drive. Soldier size and collision radius stay fixed. The listed width and depth apply at density 10. At 5, the formation is 1.25 times as wide and deep. At 1, both dimensions triple. At 0, both quadruple. Building slots keep their own spacing. Mass starts at 1 or higher and has no upper limit. Mass and current momentum affect the ability to displace opponents.
 
-In a frontal clash, each soldier gets support from the file directly behind them. Each connected soldier adds 50% of their own power on the move or 150% when the front is braced at a standstill. A closely aligned allied unit can extend the file. Gaps, loose formations and missing soldiers can interrupt support. Support applies to contact within 60 degrees of the forward direction. Side-on and rear hits bypass it. Physical depth works independently of the Fighting ranks setting. Try reducing Red point's mass and increasing Blue screen's density.
+Each point of effective density adds 10% of full push resistance. Density 0 gives no resistance, density 5 gives 50%, and density 10 gives 100%. This scales the whole defending file, including support from behind. When two files push head-on, each uses its own density. Mass, momentum, spacing and the room to move aside still affect how far soldiers travel. Even at density 0, soldiers cannot pass through each other or solid obstacles.
 
-New Generic heavy and light cavalry presets use 2.00 acceleration per MU. Existing saved profiles keep their own values. In a fast frontal collision, cavalry loses speed as it presses through the opposing ranks. Deeper lines and greater overlap increase resistance. More mass and momentum help riders keep their speed. Resistance eases as the rear files clear the line.
+In a frontal clash, each soldier gets support from the file directly behind them. Each connected soldier contributes 50% of their own power on the move. At a standstill, add the front unit’s **Brace** stat to the 0.5 multiplier. Brace 0 gives 50% support, 1 gives the original 150%, and 1.5 gives 200%. Set Brace in the Units tab. Existing units default to 1. A closely aligned allied unit can extend the file. Gaps, loose formations and missing soldiers can interrupt support. Support applies to contact within 60 degrees of the forward direction. Side-on and rear hits bypass it. Physical depth works independently of the Fighting ranks setting. Try reducing Red point's mass and increasing Blue screen's density.
 
-Fast, heavy formations apply pressure at each point of contact. Pressure increases gradually with the mass advantage, momentum and speed, while supporting ranks add resistance. A direct hit drives the defender backward. Glancing hits can deflect soldiers sideways. Only nearby soldiers in the path of the push receive a weaker impulse, so a wedge must fight through successive ranks. The attacker needs room and movement left to clear the line. For a pass through the enemy, plot a destination beyond it. A Charge order still aims for melee contact.
+New Generic heavy and light cavalry presets use 2.00 acceleration per MU. Existing saved profiles keep their own values. In a fast frontal collision, cavalry loses speed as it presses through the opposing ranks. Deeper lines and greater overlap increase resistance. Riders heavier than the defenders retain a mass advantage even when momentum runs out. The mounted slowdown is multiplied by the fourth power of defender mass divided by rider mass, capped at 1. Density still scales resistance by 10% per point. Resistance eases as the rear files clear the line.
+
+Fast, heavy formations apply pressure at each point of contact. Pressure increases gradually with the mass advantage, momentum and speed, while supporting ranks add resistance. Cavalry wedges push defenders toward the nearer flank, using the wedge's direction, centerline and slope. Individual soldiers still collide, and only nearby soldiers in the path of the push receive a weaker impulse. The attacker needs room and movement left to clear the line. For a pass through the enemy, plot a destination beyond it. A Charge order still aims for melee contact.
 
 Use **Soldiers** for 1â€“120 figures per block. **Ranks** sets the depth of a line or wedge. Zero chooses the depth from proportions. The wedge fills from its narrow tip toward its broad base.
 
@@ -185,6 +191,8 @@ To experiment in the Units tab during plotting, set **Soldiers** and **Magnitude
 
 ## Missile troops
 
+Loose formations reduce incoming missile damage to both organization and morale. Density 4 reduces damage by 10%, density 3 by 20%, density 2 by 30%, density 1 by 40% and density 0 by 50%. Density 5 and above gives no reduction. Each target uses its density at the time of the selected shot. The reduction applies after other modifiers, including commander Shock and Hold. The GM can edit the resulting damage during review.
+
 Choose **Missile** as the unitâ€™s role. **Shooting ranks** defaults to 2 and is independent of melee fighting ranks. Count from the front of the current formation. **Half damage for back ranks** starts unchecked. Check it to let the next equal number of ranks fire at half strength. For example, with two shooting ranks, ranks 1 and 2 fire at full strength, ranks 3 and 4 at half strength, and rank 5 onward sit out.
 
 The Play panel and shooting review show full, half and idle soldier counts. The damage percentage is (full shooters + half shooters Ã— 0.5) divided by all surviving soldiers, multiplied by remaining damage after magnitude losses. Four equal ranks with two shooting ranks therefore deal 50% with the box off or 75% with it on. Partial ranks and wedges use their actual headcounts.
@@ -197,7 +205,7 @@ The percentage applies to both organization and morale damage after range, armor
 - Contact requires six consecutive samples at 30 Hz within 1.16 times the sum of the two radii. A direct fighter counts against the nearest qualifying opponent. Support uses that same attack direction relative to the supporting unitâ€™s facing. A soldier surrounded by several enemies has only one entry.
 - At first sustained contact, a defender caught on the flank moves and turns at 20% speed for two seconds. A rear hit or other qualifying contact leaves it at 40% speed for one second. Both manual attacks and charges can trigger these penalties. The defender keeps its order and movement allowance. Continued contact with the same attacker does not restart the slowdown.
 - A one-sided charge makes the moving target the defender. An advancing enemy can also catch a moving formation on its flank or rear without a charge order. A stationary line, mutual charges and ordinary mutual fights do not trigger the slowdown. Forced displacement is unchanged.
-- The GM rules after the movement segment. First sustained contact determines mutual or one-sided combat. A front against a side or rear is one-sided unless the square rule applies. A breakthrough is recorded once centers cross by more than half the combined depths and at least half of each formation has crossed the other rear plane along the original contact axis. Pushback shows the largest retreat along that axis above 0.1 MU.
+- The GM rules after the movement segment. First sustained contact sets the initial direction. A front against a side or rear normally prevents a reply. The target can fight back if at least half of its own fighting soldiers in this engagement face contact through the front at peak contact. Count ties in favour of a reply and exclude separate allied units. Squares still fight on all sides. This ruling does not change the earlier movement slowdown. A breakthrough is recorded once centers cross by more than half the combined depths and at least half of each formation has crossed the other rear plane along the original contact axis. When an attack enters from the rear and breaks through, both sides fight if the defender is not routing and more of its own fighting soldiers engage at the front and sides combined than at the rear at peak contact. An advancing wedge still in contact can also trigger that reply once most of its soldiers pass the defending centre and the defenders engage on both sides at peak contact. Ordinary rear attacks and flank rulings are unchanged. Pushback shows the largest retreat along that axis above 0.1 MU.
 - The standard organization, morale, stamina, casualty markers, missile review and GM damage controls remain block-based. Markers reduce headcount without individual death rolls.
 
 ## Scope
@@ -217,6 +225,7 @@ From Dot Move, use Godot 4.7.2 with these arguments.
 - `--headless --path . -- --solo --rank-demo --casualtycheck` checks marker losses, live movement, rollback, annihilation and outgoing damage.
 - `--headless --path . -- --solo --rank-demo --ordercheck` checks formation costs, route order, density, rollback and organization limits during a volley.
 - Run with `--headless --path . -s tests/cavalrycheck.gd` to compare cavalry breakthroughs against stationary and advancing levy spearmen.
+- Run with `--headless --path . -s tests/massprogression.gd` to check whether heavier cavalry finish farther beyond the defenders. This stricter check still reports uneven clearance against mass 5 spearmen, including a breakthrough at mass 8.
 - Run with `--headless --path . -s tests/depthcheck.gd` to compare two through five ranks, allied support and high mass.
 - Run with --headless --path . -- --solo --rank-demo --momentumcheck to test gains, carryover, decay and rollback.
 - For a blank soldier game use `--path . -- --solo`.
@@ -228,6 +237,10 @@ For the multiplayer regression, set BLOCKMOVE_TEST_DIR to a writable folder and 
     godot --headless --path . -- --join=127.0.0.1 --side=red --soldiernet
     godot --headless --path . -- --join=127.0.0.1 --side=blue --soldiernet
     godot --headless --path . -- --join=127.0.0.1 --side=gm --soldiernet
+
+The Blue client disconnects during movement and rejoins on a fresh connection. Check for a separate `SOLDIERNET` pass from each client. The file-backed peer in `tests/local_test_peer.gd` can exercise the same game messages in an isolated test copy when UDP is unavailable. Use a fresh shared `BM_TEST_BUS` directory per run. This test does not verify ENet connectivity.
+
+For deterministic replay checks, run `godot --headless --path . -s res://tests/playbackcheck.gd`. A pause without edits must preserve every frame of a rush, including when rewinding between cached checkpoints. Run `godot --headless --path . -s res://tests/fragmentcheck.gd` to compare all saved soldier offsets and regrouping targets after reload.
 
 ### Street movement
 

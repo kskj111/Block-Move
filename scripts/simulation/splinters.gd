@@ -94,7 +94,7 @@ static func resize(u: Dictionary,n: int,ppm: float):
 	u.soldiers = n
 	u.w *= ratio
 	u.d *= ratio
-	var scale: float = old.pitch/Formation.layout(u,ppm).pitch
+	var scale: float = old.base_pitch/Formation.layout(u,ppm).base_pitch
 	u.w *= scale
 	u.d *= scale
 
@@ -120,7 +120,7 @@ static func transfer_contacts(ranks,uid: int,start: int,end: int):
 		ranks.fights.erase(key)
 		for field in ["a","b","pushed"]:
 			if hit.get(field)==uid: hit[field] = id
-		for field in ["opening","rows","direct","exposed"]:
+		for field in ["opening","rows","direct","exposed","impact","contact"]:
 			if hit.get(field,{}).has(uid):
 				hit[field][id] = hit[field][uid]
 				hit[field].erase(uid)
@@ -214,9 +214,15 @@ static func divide(state: Dictionary,ctx) -> Array:
 			else:
 				ctx.movers.append(m)
 			ctx.by_id[u.id] = m
-			var order: Dictionary = state.orders.get(uid,{"steps":[],"fire":{"mode":"none"}}).duplicate(true)
-			order.steps = m.steps
-			state.orders[u.id] = order
+			var order: Dictionary = ctx.orders.get(uid,{"steps":[],"fire":{"mode":"none"}}).duplicate(true)
+			order.steps = [] if m.charge>=0 else m.steps
+			ctx.orders[u.id] = order
+			if ctx.pending.has(uid):
+				ctx.pending[u.id] = ctx.pending[uid].duplicate(true)
+				state.orders[u.id] = state.orders[uid].duplicate(true)
+				state.orders[u.id].received = order.duplicate(true)
+			else:
+				state.orders[u.id] = order.duplicate(true)
 			var body := g.duplicate(true)
 			body.contact_target = -1
 			if not (1 in frame.depths):

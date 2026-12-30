@@ -9,6 +9,7 @@ const Charge = preload("res://scripts/simulation/charge.gd")
 const IconDraw = preload("res://scripts/icon_draw.gd")
 
 signal selection_changed
+signal inspect_requested
 
 const DRAG_THRESHOLD := 6.0
 const PANEL_W := 350.0
@@ -74,6 +75,10 @@ const ALTER := 0
 const CHARGE := 1
 const ATTACH := 2
 const DETACH := 3
+const INSPECT := 4
+const REFORM := 5
+const CHASE := 6
+const CANCEL_CHASE := 7
 var _charge_paths := {}
 var _charge_lanes := {}
 const Buildings = preload("simulation/buildings.gd")
@@ -840,6 +845,41 @@ func _chargers(target: int) -> Array:
 		return Charge.eligible(Game.state, uid, target) and _budget(uid) > 0.0)
 
 
+func reform_selection(uid: int) -> Array:
+	var units: Dictionary = Game.state.units
+	if not units.has(uid) or not Game.can_control(uid) or units[uid].role=="commander" or units[uid].has("garrison"): return []
+	var result := [uid]
+	if sel_ids.size()<=1 and not units[uid].has("splinter_group_id"): return result
+	var multiple: bool = sel_ids.size()>1
+	for id in (sel_ids if multiple else units.keys()):
+		if id==uid: continue
+		if units.has(id) and Server.Soldiers.Splinters.related(units[uid],units[id]) and Game.can_control(id) and Server.Soldiers.Splinters.eligible(units[id]):
+			result.append(id)
+		elif multiple: return []
+	return result
+
+func toggle_reform():
+	var uid := sel_unit
+	if not Game.can_control(uid): return
+	var steps: Array = Game.get_orders(uid).steps
+	var cancel: bool = not steps.is_empty() and steps[0].has("regroup")
+	var ids := reform_selection(uid)
+	var edits := {}
+	var anchor: int = Game.get_orders(uid).get("reform_target_id",uid) if cancel else uid
+	for id in ids:
+		if cancel and id!=uid and Game.get_orders(id).get("reform_target_id",-1)!=anchor: continue
+		edits[id] = {"steps":[] if cancel else [{"p":Game.state.units[id].pos,"regroup":true,"face":null,"back":false}]}
+		if not cancel and ids.size()>1: edits[id].reform_target_id = uid
+	Game.edit_orders(edits)
+
+func _own_unit(uid: int) -> bool:
+	return _units().has(uid) and (Game.is_gm() or Game.role==_units()[uid].team)
+
+
+func _can_context_reform(uid: int) -> bool:
+	return sel_ids.size()>1 and uid in sel_ids and not reform_selection(uid).is_empty()
+
+
 func _order_menu(sp: Vector2) -> bool:
 	var target := unit_at(s2w(sp))
 	if target < 0 or fire_pick != "" or mode != "orders":
@@ -863,8 +903,16 @@ func _order_menu(sp: Vector2) -> bool:
 	if not _chargers(target).is_empty():
 		_alter_menu.add_item("Charge enemy unit", CHARGE)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Charge this enemy. Units share available frontage and approach open flanks.")
-		for i in 3:
-			_alter_menu.add_item("Placeholdertext",-1)
+		_alter_menu.add_item("Chase unit", CHASE)
+		_alter_menu.set_item_tooltip(_alter_menu.item_count-1, "Charge each turn until cancelled. Wait if the target is out of sight. Backspace cancels.")
+	elif _own_unit(target):
+		_alter_menu.add_item("Inspect",INSPECT)
+		if Game.can_control(target) and Game.get_orders(target).get("chase",false):
+			_alter_menu.add_item("Cancel chase",CANCEL_CHASE)
+		if _can_context_reform(target):
+			var steps: Array = Game.get_orders(target).steps
+			var queued: bool = not steps.is_empty() and steps[0].has("regroup")
+			_alter_menu.add_item("Cancel Reform" if queued else "Reform",REFORM)
 	if _alter_menu.item_count == 0:
 		return false
 	_building_menu.hide()
@@ -882,13 +930,23 @@ func _order_action(action: int) -> void:
 	elif action==ATTACH and Game.can_control(_attach_uid) and Server.Commanders.eligible(Game.state,_attach_uid,_alter_uid):
 		Game.edit_orders({_attach_uid:{"steps":[],"attach":_alter_uid}})
 		selection_changed.emit()
+	elif action==INSPECT and _own_unit(_alter_uid):
+		if not is_selected(_alter_uid): select(_alter_uid)
+		inspect_requested.emit()
+	elif action==REFORM and _can_context_reform(_alter_uid):
+		sel_unit = _alter_uid
+		toggle_reform()
 	elif action == ALTER and paused:
 		select(_alter_uid)
 		Game.pause_action("alter", _alter_uid)
-	elif action == CHARGE:
+	elif action==CANCEL_CHASE and Game.can_control(_alter_uid) and Game.get_orders(_alter_uid).get("chase",false):
+		Game.edit_orders({_alter_uid:{"steps":[]}})
+		selection_changed.emit()
+	elif action in [CHARGE,CHASE]:
 		var edits := {}
 		for uid: int in _chargers(_alter_uid):
 			edits[uid] = {"steps":[], "charge":_alter_uid}
+			if action==CHASE: edits[uid].chase = true
 		Game.edit_orders(edits)
 		selection_changed.emit()
 
@@ -953,9 +1011,7 @@ func _enter_buildings(action: int):
 
 func _right_press(sp: Vector2, ctrl := false) -> void:
 	if not ctrl and _pick_building(sp,Input.is_key_pressed(KEY_SHIFT)): return
-	if group().is_empty() and Game.state.phase=="plot" and _order_menu(sp):
-		return
-	if group().is_empty() and Game.state["phase"] == "paused" and _order_menu(sp):
+	if group().is_empty() and Game.state.phase in ["plot","paused"] and _order_menu(sp):
 		return
 	if mode == "orders" and not group().is_empty() and fire_pick == "":
 		if ctrl and group().size()==1 and _units()[group()[0]].role!="commander":
@@ -1028,6 +1084,7 @@ func _ghost_at(wp: Vector2) -> int:
 		var steps: Array = Game.get_orders(uid)["steps"]
 		if steps.is_empty():
 			continue
+		if wp.distance_to(steps[-1].p)<=10.0/_zoom(): return uid
 		var res := _walk(uid, steps)
 		var u := planned_unit(uid)
 		var fp := Sim.span(u)
@@ -1263,7 +1320,7 @@ func _end_pos(uid: int) -> Vector2:
 	var steps: Array = Game.get_orders(uid)["steps"]
 	if steps.is_empty():
 		return _units()[uid]["pos"]
-	return _walk(uid, steps)["end_pos"]
+	return steps[-1].p
 
 
 func _breaks_ranks(uid: int) -> bool:
@@ -1305,26 +1362,7 @@ func _build_leg(wp: Vector2, back: bool) -> Dictionary:
 	if grp.is_empty():
 		return {}
 	var delta := wp - _end_pos(_group_ref(grp))
-	var legs := _legs(grp, delta, back)
-	if grp.size() == 1:
-		var uid: int = grp[0]
-		var steps: Array = legs[uid]
-		var res := Sim.walk(_get_world(), _units()[uid], steps, _budget(uid))
-		if not res["complete"] and not res["detoured"] and not res["route_pending"]:
-			steps[steps.size() - 1]["p"] = res["end_pos"]
-		return legs
-	if not _all_complete(legs, true):
-		# Shorten the shared move until even the slowest block can make it.
-		var lo := 0.0
-		var hi := 1.0
-		for i in 7:
-			var mid := (lo + hi) * 0.5
-			if _all_complete(_legs(grp, delta * mid, back), true):
-				lo = mid
-			else:
-				hi = mid
-		legs = _legs(grp, delta * lo, back)
-	return legs
+	return _legs(grp, delta, back)
 
 
 # Drag along the front edge. The ranks fill back from its midpoint.
@@ -1338,12 +1376,14 @@ func _build_reform(wp: Vector2) -> Dictionary:
 	var rush := _breaks_ranks(uid)
 	if rush:
 		steps = steps.filter(Server.Soldiers.is_change)
-	# A demo route can already spend the entire turn. Replace that endpoint.
-	while not steps.is_empty():
-		var route := _walk(uid,steps)
-		if steps.size()<40 and route.complete and route.budget>0.0001: break
-		if Server.Soldiers.is_change(steps[-1]): return {}
-		steps.pop_back()
+	# Ctrl-drag replaces a limited endpoint as before. Alt explicitly queues it.
+	if not Input.is_key_pressed(KEY_ALT):
+		while not steps.is_empty():
+			var route := _walk(uid,steps)
+			if steps.size()<40 and route.complete and route.budget>0.0001: break
+			if Server.Soldiers.is_change(steps[-1]): return {}
+			steps.pop_back()
+	if steps.size()>=40: return {}
 	var u := Server.Soldiers.planned(_units()[uid],steps,_ppm())
 	var shape := Server.Soldiers.layout(u,_ppm())
 	var files := clampi(roundi(delta.length()/shape.pitch),1,shape.spots.size())
@@ -1376,15 +1416,11 @@ func _build_face(wp: Vector2, snap: bool) -> Dictionary:
 		return _build_pivot(grp, ang)
 	var out := {}
 	for uid: int in grp:
-		var u: Dictionary = _units()[uid]
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
 		if steps.is_empty() or Server.Soldiers.is_change(steps[-1]):
 			steps.append({"p": _end_pos(uid), "back": false, "face": ang})
 		else:
 			steps[steps.size() - 1]["face"] = ang
-		var res := Sim.walk(_get_world(), u, steps, _budget(uid))
-		if not res["complete"]:
-			steps[steps.size() - 1]["face"] = res["end_rot"]
 		out[uid] = steps
 	return out
 
@@ -1473,6 +1509,9 @@ func _commit_group(plans: Dictionary) -> void:
 	var edits := {}
 	for uid: int in plans:
 		if Game.can_control(uid):
+			if plans[uid].size()>40:
+				Game.notice.emit("This route already has 40 orders. Undo a step first.")
+				return
 			edits[uid] = {"steps": _trim_steps(uid, plans[uid])}
 	Game.edit_orders(edits)
 	selection_changed.emit()
@@ -1482,6 +1521,7 @@ func _trim_steps(uid: int, steps: Array) -> Array:
 	# Drop a final checkpoint that neither moves nor turns the unit.
 	if not steps.is_empty():
 		var res := Sim.walk(_get_world(), _units()[uid], steps, _budget(uid))
+		if not res.complete: return steps
 		var gh: Array = res["ghosts"]
 		var last: Dictionary = steps[steps.size() - 1]
 		var prev_pos: Vector2 = _units()[uid]["pos"]
@@ -1837,7 +1877,7 @@ func _draw_building_preview(u: Dictionary, steps: Array, route: Dictionary):
 		var shape := Server.Soldiers.layout(planned,wd.ppm)
 		var origin: Vector2 = u.pos if steps.size()==1 else steps[-2].p
 		var roofs := Buildings.reachable(wd,order,route.move_left*wd.ppm,{})
-		route.building_preview = Buildings.plan(roofs,order,origin,shape.pitch,shape.r,shape.spots.size(),wd.rect)
+		route.building_preview = Buildings.plan(roofs,order,origin,shape.base_pitch,shape.r,shape.spots.size(),wd.rect)
 	var plan: Dictionary = route.building_preview
 	if plan.is_empty():
 		_text(at,"No room",14,Color("ffce83"))
@@ -1949,6 +1989,15 @@ func _draw_orders(uid: int) -> void:
 	var col := base.lightened(0.55)
 	var steps := _steps_of(uid)
 	var upos: Vector2 = u["pos"]
+	var delay := float(Game.get_orders(uid).get("delay",0))
+	if delay>0 and Game.state.phase=="plot":
+		var travel := float(Game.get_orders(uid).courier_mu)*Server.Commanders.SECONDS_PER_MU
+		var eta := "Orders in %.1f s" % delay
+		if travel<=0: eta = "Orders stalled"
+		elif delay>travel:
+			var turns := ceili(delay/travel)-1
+			eta = "Orders in %d turn(s) + %.1f s" % [turns,delay-turns*travel]
+		_text(upos+Vector2(0,-d*0.5-26/z),eta,13,Color("ffd574"))
 	if Game.get_orders(uid).get("detach",false):
 		_text(upos+Vector2(0,-d*0.5-26/z),"Detach commander",13,Color("ffd574"))
 
@@ -2013,7 +2062,8 @@ func _draw_orders(uid: int) -> void:
 		var end: Vector2 = _units()[target]["pos"] if steps.is_empty() else steps[-1].p
 		var accent := Color(1.0, 0.48, 0.15)
 		draw_arc(end, 16.0 / z, 0.0, TAU, 32, accent, 2.5 / z, true)
-		_text(end + Vector2(20, -15) / z, "Charge blocked" if steps.is_empty() else "Charge", 13, accent)
+		var label := "Chase" if Game.get_orders(uid).get("chase",false) else "Charge"
+		_text(end + Vector2(20, -15) / z, label+(" blocked" if steps.is_empty() else ""), 13, accent)
 
 	var fire: Dictionary = Game.get_orders(uid).get("fire", {})
 	var fcol := Color(1.0, 0.75, 0.2, 0.9)

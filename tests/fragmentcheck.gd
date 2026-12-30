@@ -17,7 +17,8 @@ func army(count := 1) -> Dictionary:
 	st.map.merge({"w":6000,"h":4000,"width_mu":300},true)
 	for i in count:
 		var u := Defs.new_unit(i+1,"red",Vector2(500+i%10*500,500+i/10*450))
-		u.merge({"rot":0.0,"speed":2.0,"move":14.0,"soldiers":20,"w":5.0,"d":4.0,"rank_depth":4},true)
+		# The obstacle, bridge and reconnection fixtures use 20-pixel slots.
+		u.merge({"rot":0.0,"speed":2.0,"move":14.0,"soldiers":20,"w":5.0,"d":4.0,"rank_depth":4,"density":10},true)
 		st.units[i+1] = u
 	return st
 
@@ -104,6 +105,8 @@ func _initialize():
 	check(g.physical.labels[19]==id,"stable identity in hysteresis band")
 	F.sample(g,g.spots,0.5)
 	check(not g.has("physical"),"reconnect")
+	# A loose formation must restore its pitch independently of disc size.
+	st.units[1].density = 3
 	var many := split(st,330)
 	for k in range(17,20): many[1].offsets[k].y += 200 if k<19 else 400
 	ctx = start(st,many)
@@ -119,7 +122,10 @@ func _initialize():
 	var buf := StreamPeerBuffer.new()
 	buf.put_var({"magic":"BlockMove","version":1,"state":st})
 	var loaded: Dictionary = Scenario.decode(buf.data_array).scenario.state
-	var restored = start(loaded,Sync.restore_positions(loaded.rank_positions,loaded.units))
+	var positions := Sync.restore_positions(loaded.rank_positions,loaded.units,Sim.make_world(loaded).ppm)
+	check(positions==st.rank_positions,"all soldier offsets and fragment targets survive reload")
+	check(positions[1].physical.gap==st.rank_positions[1].physical.gap,"saved formation spacing")
+	var restored = start(loaded,positions)
 	check(restored.ranks.groups[1].physical.count==4 and restored.ranks.p[19].distance_to(ctx.ranks.p[19])<0.001,"scenario round trip")
 	var tl := {"frames":{},"shots":[]}
 	Sync.attach(tl,ctx.ranks.history,{1:true})
@@ -137,7 +143,7 @@ func _initialize():
 	check(ctx.ranks.history.all(func(frame): return frame[1].p[19].x<375) and ctx.ranks.groups[1].physical.count==2,"impassable strip holds split")
 	st.zones.clear()
 	st.units[2] = Defs.new_unit(2,"blue",Vector2(405,500))
-	st.units[2].merge({"rot":PI,"soldiers":20,"rank_depth":2,"w":10.0,"d":2.0},true)
+	st.units[2].merge({"rot":PI,"soldiers":20,"rank_depth":2,"w":10.0,"d":2.0,"density":10},true)
 	ctx = start(st,split({ "units":{1:st.units[1]} },160))
 	Sim.step_move(ctx,true)
 	var overlaps := false

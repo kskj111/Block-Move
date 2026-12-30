@@ -128,8 +128,10 @@ static func assign(ctx: Types.MoveCtx, m: Types.Mover, state: Dictionary, id: Va
 		refresh(ctx, m)
 		# Before committing to an expensive wheel, sample the defender's
 		# actual opening motion. Keep the normal preview until then.
-		if not joining and not m.frontage.has("approach") and m.steps.size()==1:
-			var angle := angle_difference(m.rot,m.pos.angle_to_point(m.charge_goal))
+		var flank_run := m.frontage.has("approach") and absf(m.frontage.normal.y)>0.9 and m.steps.size()==2 and Geometry.fwd(m.rot).dot(
+				m.frontage.normal.rotated(ctx.by_id[id].rot)) < -0.9
+		if not joining and ((not m.frontage.has("approach") and m.steps.size()==1) or flank_run):
+			var angle := angle_difference(m.rot,m.pos.angle_to_point(m.steps[0].p if flank_run else m.charge_goal))
 			if absf(angle)>deg_to_rad(8.0): m.observe_since = ctx.t
 	elif not m.rout and avoids_units(m):
 		m.route_blocks = _live_blocks(ctx, m)
@@ -238,6 +240,23 @@ static func _observe(ctx: Types.MoveCtx, m: Types.Mover, target: Types.Mover) ->
 	return velocity
 
 
+static func _pursuit_lead(m: Types.Mover, origin: Vector2, velocity: Vector2, speed: float, horizon: float) -> Vector2:
+	# If the target keeps moving and cannot be caught, steer near the
+	# closest point on its track. A short lead smooths the transition to
+	# pursuit without wheeling toward the far end of our movement budget.
+	var closest := clampf((m.pos-origin).dot(velocity)/velocity.length_squared(),0.0,horizon)
+	var lead := minf(0.6,m.pos.distance_to(origin)/speed*0.5)
+	# Keep an unreachable pass in front of the attacker, even if a
+	# faster enemy will cross behind it before the turn finishes.
+	var axis := m.pos.direction_to(origin)
+	var sideways := absf(axis.cross(velocity))
+	var closing := -axis.dot(velocity)
+	var aim_time := minf(horizon,closest+lead)
+	if closing+sideways>0.0:
+		aim_time = minf(aim_time,0.95*m.pos.distance_to(origin)/(closing+sideways))
+	return velocity*aim_time
+
+
 # Search forward in time: a crossing target can enter AND leave reach.
 # Charge the wheel before advancing, and limit travel by remaining MU.
 # If no contact is possible, head for the closest achievable pass.
@@ -265,9 +284,11 @@ static func _intercept(wd: Types.World, m: Types.Mover, target: Types.Mover, vel
 			else:
 				hi = mid
 		horizon = lo
-	var best := INF
-	var reachable := false
-	var when := 0.0
+	# Even a straight run with no turn cost cannot catch a target already
+	# receding faster than us along its track. Keep the wall-clipped lead.
+	var reach := 0.4*(m.d+Vector2(target.w,target.d).length())
+	if wd.zones.is_empty() and velocity.length()>=speed and (origin-m.pos).dot(velocity.normalized())>reach:
+		return target.pos+_pursuit_lead(m,origin,velocity,speed,horizon)
 	var previous := 0.0
 	var previous_gap := INF
 	for i in range(49):
@@ -279,25 +300,20 @@ static func _intercept(wd: Types.World, m: Types.Mover, target: Types.Mover, vel
 		var travel := minf(maxf(0.0,t-turn/spin)*speed, remaining)
 		# Aim into the enemy line so the leading files make sustained
 		# contact before the guide reaches the projected centre.
-		var depth := absf(dir.dot(forward))*target.d + absf(dir.cross(forward))*target.w
+		# A diagonal silhouette includes both far corners. Count at most
+		# one full face so an isolated corner does not end the intercept early.
+		var projection := absf(dir.dot(forward))*target.d + absf(dir.cross(forward))*target.w
+		var depth := minf(projection,maxf(target.w,target.d))
 		var distance := maxf(0.0,m.pos.distance_to(aim)-0.4*(m.d+depth))
 		if not wd.zones.is_empty() and distance>0.01:
 			distance = Planner._travel(wd,m,m.pos,m.pos+dir*distance,wd.zones,false)*speed
 		var gap := distance-travel
 		if gap<=0:
-			when = lerpf(previous,t,previous_gap/(previous_gap-gap)) if i>0 else 0.0
-			break
-		# Don't spend the wheel aiming past the last point we can
-		# physically reach if the defender stops or changes direction.
-		if distance<=remaining and not reachable:
-			reachable = true
-			best = INF
-		if gap<best and (not reachable or distance<=remaining):
-			best = gap
-			when = t
+			var when := lerpf(previous,t,previous_gap/(previous_gap-gap)) if i>0 else 0.0
+			return target.pos+velocity*when
 		previous = t
 		previous_gap = gap
-	return target.pos + velocity * when
+	return target.pos+_pursuit_lead(m,origin,velocity,speed,horizon)
 
 
 # Avoid paying for another wheel when the current run already intersects
@@ -362,6 +378,8 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		if not m.charge_goal.is_finite(): m.done = true
 		return
 	var turning := m.sight_time>=0 and absf(angle_difference(m.sight_rot,target.rot))>0.01
+	var opening_pivot := turning and m.sight_time==0.0 and (
+			Geometry.fwd(target.rot)-Geometry.fwd(m.sight_rot)).dot(m.pos-target.pos)<0.0
 	var velocity := Vector2.ZERO if joining else _observe(ctx,m,target)
 	if m.chasing:
 		# Follow the moving opening directly. Returning to a staging point
@@ -369,7 +387,9 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		var blocks := _live_blocks(ctx,m)
 		var goal := target.pos
 		if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
-		var lead := velocity * minf(0.4,m.pos.distance_to(goal)/maxf(0.01,m.speed()*ctx.wd.ppm))
+		# Predict only to the next steering update. Contact shoves are
+		# short-lived and should not pull the pursuer off the moving line.
+		var lead := velocity * minf(0.2,m.pos.distance_to(goal)/maxf(0.01,m.speed()*ctx.wd.ppm))
 		m.steps = Planner.route(ctx.wd,m,goal+lead,blocks)
 		if m.steps.is_empty() and not lead.is_zero_approx():
 			m.steps = Planner.route(ctx.wd,m,goal,blocks)
@@ -380,6 +400,12 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		m.done = m.steps.is_empty()
 		m.waiting_route = false
 		return
+	# Watch a visible opening pivot away from our line, even if our
+	# original heading was straight. Keep advancing inside striking range.
+	if (not joining and opening_pivot and m.observe_since<0 and m.steps.size()==1
+			and m.frontage.is_empty() and velocity.is_zero_approx()
+			and m.pos.distance_to(target.pos)>m.rad+target.rad+m.speed()*ctx.wd.ppm):
+		m.observe_since = ctx.t
 	if m.observe_since>=0:
 		if ctx.t==m.observe_since or (turning and ctx.t-m.observe_since<0.8):
 			return
@@ -390,7 +416,8 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		velocity = Vector2.ZERO
 	# Once committed to the last inward leg, keep the line facing into
 	# contact while the defender is being jostled by the other attackers.
-	if m.frontage.has("normal") and m.si>0 and m.si==m.steps.size()-1:
+	var engaged_run: bool = ctx.ranks and ctx.ranks.groups[target.id].get("in_contact",false) and m.steps.size()==1 and not m.done
+	if m.frontage.has("normal") and (m.si>0 or engaged_run) and m.si==m.steps.size()-1:
 		var inward: Vector2 = -m.frontage.normal.rotated(target.rot)
 		var drift: Vector2 = target.pos+m.frontage.goal.rotated(target.rot)-m.charge_goal
 		if drift.length()<m.w*0.4 and Geometry.fwd(m.rot).dot(inward)>0.95:
@@ -404,6 +431,21 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		if current_goal.distance_to(m.charge_goal)<m.d*0.25 and velocity.length_squared()>0.001:
 			return
 	var predicted := target.pos if joining else _intercept(ctx.wd,m,target,velocity)
+	# A flank intercept should not extrapolate a defender through the
+	# friendly line closing head-on with it. Estimate first contact using
+	# observed enemy motion and the other charger's approach speed.
+	if ctx.ranks and m.frontage.has("approach") and predicted!=target.pos:
+		var axis := velocity.normalized()
+		for ally: Types.Mover in ctx.movers:
+			if ally==m or ally.charge!=target.id or ally.rout or ally.halted or not Types.friends(ctx.wd,m,ally): continue
+			var gap := ally.pos-target.pos
+			if gap.dot(axis)<=0 or absf(gap.cross(axis))>=0.5*(ally.w+target.w): continue
+			var closing := -Geometry.fwd(ally.rot).dot(axis)
+			if closing<0.9 or Geometry.fwd(target.rot).dot(axis)<0.9: continue
+			var distance := maxf(0.0,gap.dot(axis)-0.5*(ally.d+target.d))
+			var speed := 0.0 if ally.done else closing*ally.speed()*ctx.wd.ppm
+			var time := distance/(velocity.length()+speed)
+			predicted = target.pos+axis*minf(target.pos.distance_to(predicted),time*velocity.length())
 	# A crossing line can turn far enough to lose the original overhang.
 	# Hand the run back to pursuit once it no longer covers that opening.
 	if (m.frontage.has("goal") and not m.frontage.has("approach")

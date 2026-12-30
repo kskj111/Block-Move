@@ -151,6 +151,7 @@ class MoveCtx:
 	var movers: Array = []
 	var by_id := {}
 	var orders := {}
+	var pending := {}
 	var hits := {}
 	var shots: Array = []
 	var overlapped := {}

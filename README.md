@@ -4,6 +4,24 @@ This copy uses soldier collisions in solo and multiplayer. See [the soldier guid
 
 Start the dedicated server with **run-server.bat** and open **run.bat** on each client. Use matching copies of this project.
 
+## Salt League vs Thorn March
+
+As GM, choose a faction and unit, then use Add for either side. For a first match, give each side eight blocks (240 soldiers).
+
+| Salt League | Thorn March |
+| --- | --- |
+| 3 Quay Spears | 2 Hedge Spears |
+| 1 Lock Guard | 2 Briar Blades |
+| 2 Pavise Crossbows | 2 Ridge Bows |
+| 1 Dock Axes | 1 Ford Riders |
+| 1 Toll Knights | 1 Thorn Lances |
+
+Give the League a clear lane for its crossbows. Hold the centre with the spears and keep the axes behind a gap for a counterattack. The March can fire on the move. Use its bows to draw the line out, then send the riders wide and the low-cohesion Blades into an exposed end.
+
+Try a central crossing with room to pass on either flank. Give the win to the sole holder at the end of turn eight and call a contested crossing a draw. Swap sides and repeat to test whether the League can consistently deny both flanks. The GM adjudicates the objective.
+
+Use **Manage → Restore Salt League and Thorn March** to recover missing presets while keeping edited sheets.
+
 ## Starting it
 
 Double-click `run.bat`. If Godot is somewhere other than `E:\Cpmods\...`, edit the path at the top of that file.
@@ -22,7 +40,7 @@ Anyone can press **Pause** during movement or pursuit. The server stops the boar
 
 In Play, the GM selects a connected player under **Number of Adjustments**, enters a limit, and presses **Set per turn**. Players start at zero on joining. Each turn refills their allowance. The GM has unlimited adjustments on all sides.
 
-During a pause with movement available, right-click your unit and choose **Alter orders**. This spends one adjustment immediately and cancels its future route and fire order. Plot the replacement normally. Edits to that unit are free until the GM resumes. Spent movement, stamina and shots stay spent. Routing units cannot receive orders. After movement ends there is no route to change.
+During a pause with movement available, right-click your unit and choose **Alter orders**. This spends one adjustment immediately and plots a cancellation of its future route and fire order. The previous instructions stay active until the cancellation or replacement arrives. Plot the replacement normally. Edits to that unit are free until the GM resumes. Spent movement, stamina and shots stay spent. Routing units cannot receive orders. After movement ends there is no route to change.
 
 ## Loading a multiplayer playtest
 
@@ -70,7 +88,7 @@ The GM can plot orders for any side, so a whole game can also be run from one PC
 3. **Movement** resolves all soldiers simultaneously. Contact can push units back or break through.
 4. **Missile fire**: the turn pauses and counts the units that need to shoot. Choose **Resolve all shooting**, or click a gold shooter, Shift-click to add or remove shooters, or drag a box around them. Selected shooters turn cyan. **Resolve selected** opens every shot for those units, including all targets of split fire. Adjust damage and choose **Confirm shooting**, or **Back** to change the selection. Repeat until no shooters remain. All damage lands together and each shooter spends 1 ammo, regardless of target count.
 5. **Melee** follows movement. Select a red marker to review peak engagement counts and resolve the fight.
-6. **Pursuit**: broken blocks flee, and blocks held up by something now gone finish their moves. New contacts pause pursuit for the same melee decisions.
+6. **Pursuit**: blocks held up by something now gone finish their moves. Newly broken units wait for the next movement phase. New contacts pause pursuit for the same melee decisions.
 7. **Recovery**: blocks that took no part in the turn's fighting get a chance to recover. The GM reviews and applies it.
 8. A new turn begins: blocks within a supply block's radius refill their ammo, and a supply block refills its own surplus beside a wagon.
 
@@ -82,7 +100,11 @@ For a group, the panel averages organization, morale, stamina and each penalty s
 
 Hover the small open diamond and click a formation. The larger diamond opens **Target**, **Overwatch**, **Fire at will**, **Hold fire**, **Reform** and **Inspect units**. Unavailable actions appear dimmed. Undo step, Clear move, Select all and Group sit below the two penalties.
 
-**Inspect units** opens a panel for the selection. Physical cohesion is the total number in the selected main bodies divided by their combined remaining strength. The table shows front, left, right and rear contact counts and momentum. Expand **Unit details** for the full report. Use **×** to dismiss the panel without losing the selection. **Play** opens settings and provides another way to inspect units.
+Right-click one of your units and choose **Inspect**, or choose **Inspect units** from the orders menu. Physical cohesion is the total number in the selected main bodies divided by their combined remaining strength. The table shows front, left, right and rear contact counts and momentum. Expand **Unit details** for the full report. Use **×** to dismiss the panel without losing the selection.
+
+With multiple eligible splinters from the same unit selected, right-click the one they should gather around and choose **Reform**. Right-click again to **Cancel Reform**.
+
+Players can open and close the instructions with **Glossary** at the top right. The GM can toggle **Glossary** inside **Play**. Instructions start hidden.
 
 A half-filled checkbox means the selected units have different settings. **Maintain Formation** starts on for each unit and affects newly plotted moves. Players can adjust their own avoidance settings and cohesion while plotting. Drag a slider or type a value and press Enter. Density starts at 0 and cohesion at 1 on their respective scales. The lowest organization cap in the selection limits a group edit.
 
@@ -90,7 +112,7 @@ A half-filled checkbox means the selected units have different settings. **Maint
 | --- | --- |
 | Select a block | Left-click it |
 | Select several | Drag a box over them, or Shift-click or Ctrl-click to add or remove one. *Select all* picks a whole side |
-| Group / ungroup the selection | Ctrl+G. A grouped block is ordered with the rest of its formation, which keeps its shape and stops short together |
+| Group / ungroup the selection | Ctrl+G. A grouped block is ordered with the rest of its formation, which shares waypoint offsets |
 | Draw a new front rank | Select one unit and Ctrl + right-drag |
 | Plot a move | Drag from the block, or from its last ghost. A selected group moves together |
 | Move backwards | Hold Shift while dragging |
@@ -106,20 +128,26 @@ Right-click an eligible enemy or building to open the painted order menu. Click 
 
 ## Game Master tabs
 
-- **Play**: plot orders for either side.
+- **Play** lets you plot orders for either side, change game options and open the **Glossary**.
 - **Units**: add, duplicate, delete and edit blocks. Shift-click to toggle blocks or drag a box to select several. Drag any selected block to move them together, or right-drag to rotate them as a group. Click a selected block without moving to select it alone. The form edits the active block. A block's *Role* can be Melee, Missile or Supply wagon; a missile block carries ammo, and any block can be ticked as carrying supplies, which gives it a supply radius and a surplus.
 - **Terrain**: mark rough, impassable, height, slope and horrible engagement areas as rectangles or freehand shapes, then edit their numbers. Click an area to edit it; **Ctrl-click or drag a box** to pick several, and *Combine areas* (Ctrl+M) merges them into the union of their outlines, keeping the numbers of the one picked first. They must all touch: an area here is a single piece with no holes, so a gap enclosed by the union is filled in, and areas that do not meet cannot be joined. Every area can also block line of sight — from both sides, or from outside, where a block inside it shoots out freely but is seen once it fires — and you can tick either or both. *Erase box* and *Erase freehand* pare existing areas back: a shape that cuts a corner off trims it, and one that cuts right across an area splits it in two, both keeping the area's numbers. An erase dropped entirely inside an area cannot cut a hole in it, so it does nothing — erase from the edge instead. Or press *Load terrain markers* and choose a copy of the map painted in the marker colours — yellow impassable, green rough, blue slope, red horrible, white or magenta height — and the areas are traced out for you, scaled to the map. Any shade of those colours works, and a painted, textured or dithered marker is fine; a transparent background stays empty, and there is no limit on how many areas it makes, so a finely painted marker comes back with its fine shapes. A picture that is not a marker drawing at all (a map, say) will still be read as whatever its colours match, so look at what it found and delete what you do not want — a whole selection of areas can be removed at once with Ctrl-click or a box drag and Delete.
 - **Map** lets the GM load artwork, set the board width in MU, configure spotting and alliances, and save or load scenarios. **Import buildings only** detects editable Building polygons from a painted BlockMove map or a matching isolated buildings layer. **Import terrain (advanced)** runs the same detector and also reads woods, fields, water and rocks. Both work in the background and send zones in batches. Use an original-resolution image with the same crop as the board. Check touching roofs and unusual artwork before playing.
 
 ## How the rules are applied
 
+**Standing orders.** Drag beyond this turn’s allowance to plot a longer march. Drag again from the block, ghost or final marker to add another waypoint. The ghost previews one turn of the plotted route and dashes show the rest. The preview assumes immediate receipt and excludes contact. Up to 40 steps can include reverse movement, facing, density and formation changes. Ctrl+Alt+right-drag appends a new front rank beyond this turn’s reach. Ordinary Ctrl+right-drag can replace an over-budget endpoint. Completed steps drop off automatically. Fire and chase orders persist. A single charge still expires after its turn.
+
+**Command delay.** A new order, edit or cancellation travels from the nearest friendly or allied aura edge to the unit’s centre. Attached commanders use their host’s position. Inside an aura or without an eligible commander, orders arrive immediately. Outside, the gold label shows delivery time. Each message travels 2 MU per simulated second with its own allowance equal to the issuing officer’s Move each turn. For example, with 20 Move and a gap of 26 MU, a message travels 20 MU this turn and arrives 3 seconds into the next. Moving the officer later does not change that trip. An officer with zero Move cannot deliver outside the aura.
+
+The unit follows its received orders until the latest replacement arrives. Editing a pending plan replaces the message in transit. Steps already completed on a shared route are skipped. Delivery preserves spent movement, stamina and shots. Automatic movement, targeting reactions and routing require no message.
+
 **Movement.** A block has a forward allowance and a backward allowance per turn. Turning spends forward allowance at the block's *turn cost per 90 degrees*. Speeds decide how fast the block covers ground during the movement phase, which decides who gets where first.
 
-**Group moves.** Every selected block is moved by the same offset from where its own route ends, so a formation keeps its shape. If any block cannot make the whole distance (its allowance runs out or terrain slows it), the entire group stops short together. Ctrl+G makes a selection into a standing group: from then on, ordering any one of its blocks orders the whole formation, so a move always keeps the shape it was set up in. Ctrl+G again breaks the group up. The blocks of a formation are bracketed on the map in pale blue. Groups are kept with the game, so they survive saving and loading.
+**Group moves.** Every selected block is moved by the same offset from where its own route ends, so a formation keeps its shape. Each block advances at its own pace and carries its remaining waypoints forward. Different delivery times, terrain and movement allowances can spread the group out. Ctrl+G makes a selection into a standing group: from then on, ordering any one of its blocks orders the whole formation, so their destinations retain the original spacing. Ctrl+G again breaks the group up. The blocks of a formation are bracketed on the map in pale blue. Groups are kept with the game, so they survive saving and loading.
 
 **Pivoting.** Right-dragging a standing group turns it as one piece rather than turning each block on the spot. The block the drag starts on is the pivot: it stays where it is and turns towards the pointer, and every other block swings round it by the same angle and turns with it, so the shape and the spacing are kept. A block the swing carries backwards travels in reverse rather than turning about first, which would cost it most of a turn. If a block cannot make the swing, the whole pivot stops short together, exactly as a group move does, and the pivot block turns only part of the way. A plain multi-selection (no Ctrl+G group) still just turns every block to face the same way.
 
-**Formation orders.** Each switch costs 1 MU. Density changes are free. Changes execute in route order.
+**Formation orders.** Each switch costs 1 MU. Density changes are free. Lower density spreads soldiers farther apart in both directions while keeping their size fixed. Density 10 uses the listed dimensions. Density 1 triples the spacing and density 0 quadruples it. Changes execute in route order.
 
 **Terrain.** A movement penalty of 40% means the block covers 40% less ground for the same allowance, and moves 40% slower. Overlapping areas add up (capped at 90%). A negative penalty works as a bonus, which is handy for roads. Stamina cost is charged per MU moved inside the area, and a height area can charge a one-off climbing cost. Cavalry uses the cavalry columns for movement and damage, and its heavy or light column for stamina.
 
@@ -135,13 +163,13 @@ Right-click an eligible enemy or building to open the painted order menu. Click 
 
 **The plotted route** is drawn as a band the width of the block rather than a line, so you can see where the block will actually sit at each stage and what it will have to get past. A backward leg is drawn hollow with a dashed centre.
 
-**Armour.** Missile blocks have a second damage profile for each range band, "vs armour". It is used instead of the normal one against a heavy block from any direction, and against a shielded block when the shot comes from its front (within 45 degrees either side of the way it faces). Shielded is a tick box on any block and is drawn as a pale bar along its front edge. Shots from the side or rear of a shielded light block use the normal profile.
+**Armour.** Add the signed armour modifier for the current range band against heavy blocks from any direction, shielded blocks within 45 degrees of their front, and shielded squares from any direction. Apply it once even if the target is both heavy and shielded. Existing saved numbers now count as modifiers. For example, 2 base damage with a −1 modifier deals 1.
 
 **Starting values.** A new block is 3 x 2 MU with 3 organization, 3 morale and 3 stamina. Infantry moves 7 MU at speed 3 and cavalry 14 MU at speed 6 (changing a block's type switches between them unless you have already changed its movement). Missile ranges are 6, 12 and 18 MU. A missile block also carries 5 ammo, good for five turns of fire, and a supply block starts with a supply radius of 6 MU and 6 surplus.
 
-Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral, 0.5/0 losing and 0/0 negligible. Missile damage starts at 2/1 short, 2/0 medium and 1/0 long range, and the "vs armour" profile at 1/0.5, 1/0 and 0.5/0. These only apply to newly created blocks.
+Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral, 0.5/0 losing and 0/0 negligible. Missile damage starts at 2/1 short, 2/0 medium and 1/0 long range, and the armour modifiers at −1/−0.5, −1/0 and −0.5/0. These only apply to newly created blocks.
 
-**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. Movement pauses at the first legal shot. Each shooter fires once per turn, using its range band and all eligible targets at that instant. Resolve all shooters at that pause before continuing movement. Destroyed blocks disappear and newly routed blocks stop their planned moves. Each band has three damage profiles: the normal one, "vs armour" (heavy blocks from any side, shielded blocks hit from the front) and "vs cavalry" (mounted blocks). Against a mounted block the "vs cavalry" numbers for that band are added to whichever of the other two is used, and can be negative. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
+**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. Movement pauses at the first legal shot. Each shooter fires once per turn, using its range band and all eligible targets at that instant. Resolve all shooters at that pause before continuing movement. Destroyed blocks disappear and newly routed blocks stop their planned moves. Each band has base damage and two signed modifiers. Add both modifiers for armoured cavalry. Apply the zero floor to each damage channel after adding the applicable modifiers and ground advantage. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
 
 **Ammunition and supply.** Every missile block carries **ammo**: it spends 1 point on any turn in which it fires, however many targets it shot at, and at 0 it cannot shoot at all — its fire order stands, so it starts again by itself the moment it is resupplied. The missile review shows each shooter's ammo. A **supply wagon** (its own Role on the Units tab) and any block ticked as *carrying supplies* have a **supply radius** and a **surplus**. At the start of every turn, a block within a supply radius of one of them refills its ammo to full, and a supply block beside a wagon refills its own surplus; every block refilled costs that supplier 1 surplus, whatever it received, and a supplier whose surplus is gone gives nothing more. A selected supply block shows its radius as a green ring on the map, and every refill is written into the log.
 
@@ -157,7 +185,35 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 
 **Casualties and magnitude.** Each marker costs a share of 25% of the troops present at the start of the current magnitude. Each lost magnitude reduces outgoing damage by 25 percentage points.
 
-**Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3. It is a figure for the Game Master to read and set: no rule reads it yet.
+**Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3.
+
+**Melee suggestions.** Each fighter starts at Neutral. Each point of current magnitude advantage raises its result one category and lowers its opponent’s result one category. Quality does the same for every complete two points of advantage. At equal stamina, quality 4 and magnitude 2 against quality 2 and magnitude 3 gives Neutral on both sides before formation and impact modifiers.
+
+**Brace** adds support from connected soldiers behind a stationary front during a frontal collision. Each supporting soldier contributes 50% of its power plus the Brace value of the front unit. The default of 1.0 gives 150% support at a standstill. Zero keeps ordinary 50% support. Brace leaves mass and melee categories unchanged.
+
+Stamina is Fresh at full or above, Winded at 75%, Tired at 50%, Exhausted at 25% and Spent at zero. Round partial stamina to the nearest of the three middle states, breaking ties toward the fresher state. A lead of two states gives the fresher fighter one category of advantage. A lead of three or four gives two. The more fatigued fighter receives no stamina penalty. Movement still uses the exact stamina fraction.
+
+Add all shifts before limiting the result to Negligible through Overwhelming. Hover over a result in the melee panel to see the breakdown. The GM can change a result or edit the damage before clicking **Resolve fight**.
+
+### Charge playtest
+
+Load **Charge Playtest.bmsave** and resolve the pre-plotted turn. From top to bottom, compare shock infantry charging stationary heavy cavalry, both units charging, and both units standing in contact. Inspect the three fights before applying damage. The results are suggestions and the GM retains the final say.
+
+**Formation integrity** measures displacement from assigned positions at peak contact. A whole formation can rotate or move backwards without losing integrity. Each soldier loses a quarter of their contribution per soldier diameter of displacement, down to zero. The formation score is the rounded average. Garrison positions and single figures are exempt. Deliberate manoeuvres that pull individuals out of position can also reduce the score.
+
+| Integrity | Condition | Category shift |
+|---|---|---|
+| 90–100% | Ordered | 0 |
+| 75–89% | Strained | 0 |
+| 50–74% | Disordered | −1 |
+| 25–49% | Disrupted | −2 |
+| 0–24% | Shattered | −3 |
+
+**Impact** uses momentum just before first contact plus the unit's **Charge bonus at impact** on the Units tab. A forward approach toward the enemy counts even with a normal move order. Stationary, retreating and already engaged troops get no impact from stored momentum. Compare both impact scores. A lead of at least 5, 10 or 20 raises the leading side by 1, 2 or 3 categories respectively. The bonus changes the melee suggestion only. It does not increase physical push.
+
+Generic heavy cavalry start with 5, levy shock infantry 3, light cavalry 2 and levy footmen 1. Other Generic units start with zero. Older sheets and scenarios without a bonus use those exact unit names as defaults. Explicit values, including zero, take precedence.
+
+**Pressure received** counts front contacts once, flank contacts twice and rear contacts three times at peak contact. It is an unnormalized observation for comparing how the troops engaged. Neither pressure nor pushback awards another category shift.
 
 **Rout.** At 0 morale a block is routing. On the next movement phase it ignores its orders, turns, and runs in a straight line directly away from the enemy (nearer enemies count for more) for its full move allowance. It stops at the map edge, at impassable terrain, or against another block, and it does not shoot. The plotting screen shows the path it will take. A routing block cannot be given orders until it recovers some morale.
 
@@ -165,7 +221,7 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 
 **Rollback turn.** During resolution, the Game Master can restore the board to just before Resolve. The side locks are cleared but the plotted orders are kept for editing.
 
-**Pursuit.** After the fighting, the game runs a movement step before recovery. Blocks that broke this turn (and so are routing) flee at once, and blocks whose orders were cut short, because something was in their way that has since gone, carry on with what they had left, using the movement they had not yet spent. Together this lets a victor pursue a routed enemy in the same turn. Blocks that were already routing when the turn began ran in the normal movement phase and do not run a second time, and a block that has fled once this turn does not flee again. Any new contact made during the pursuit, and any breakthrough by cavalry, is fought in a further melee that turn; pairs that already fought are not repeated. **If that melee leaves the pursuer with movement still to spend, another pursuit step follows it**, so a charge can ride down one block after another and engage again and again until its movement is gone.
+**Pursuit.** After fighting, units whose paths have cleared can finish their orders using only their unspent movement. A unit that breaks stops its order immediately. If still routing next turn, it flees when everyone else starts moving. Any new contact made during the pursuit, and any breakthrough by cavalry, is fought in a further melee that turn; pairs that already fought are not repeated. **If that melee leaves the pursuer with movement still to spend, another pursuit step follows it**, so a charge can ride down one block after another and engage again and again until its movement is gone.
 
 **Friends in the way.** A routing block is stopped by friendly blocks like any other. It may swing through friends it is packed against while it turns to run, but they still stop it if they lie in its path. A block it cannot get past is shoved a little way as it runs, though, so a block that is only partly hemmed in works itself room to escape over several turns. If it is hemmed in it stays where it is, and anything that reaches it can fight it. Leave your own fleeing blocks room to escape, or use them as a screen.
 
@@ -270,6 +326,17 @@ The game's development checks run against a server inside the window (`--solo`):
 
 ```
 Godot_v4.7.2-stable_win64_console.exe --headless --path . -- --solo --rulecheck
+Godot_v4.7.2-stable_win64_console.exe --headless --path . -- --solo --staminacheck
+Godot_v4.7.2-stable_win64_console.exe --headless --path . -- --solo --flowcheck
 Godot_v4.7.2-stable_win64_console.exe --headless --path . -- --solo --inputcheck
 ```
 
+Run these on an empty board. Set `BLOCKMOVE_TEST_DIR` to a writable scratch directory for the terrain image. Flow checks use the original block solver for legacy contact pauses, ride-bys and wedge permissions. Live wedges resolve through soldier contact and GM melee rulings.
+
+Run `Godot_v4.7.2-stable_win64_console.exe --headless --path . -s res://tests/playbackcheck.gd` for playback and interrupted building entry. An immediate cancellation starts reforming on resume. If a courier is needed, the deployment continues until the cancellation arrives.
+
+### GM unit templates
+
+During plotting, choose a named unit to edit its template. Add uses the current draft for new blocks. Use Save as... to keep it in the library and confirm replacement if using an existing name. Changing templates or factions discards unsaved edits. Clicking a board unit switches the form to that unit. Select the template again to reload its saved stats.
+
+Older Generic Levy Crossbowmen sheets with positive depth below 0.2 MU load at the minimum depth of 0.2 MU.

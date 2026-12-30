@@ -7,6 +7,8 @@ var tree: SceneTree
 var failed := false
 var timelines := 0
 var original_frames: Array = []
+var last_momentum := 0.0
+var carried_momentum := -1.0
 var port: int
 var role := ""
 
@@ -16,7 +18,13 @@ func run(node: Node, args: Dictionary):
 	role = args.side
 	port = int(args.port)
 	Game.timeline_started.connect(on_playback)
+	Game.state_changed.connect(record_carry)
 	start.call_deferred()
+
+func record_carry():
+	# Turn 2 and the GM's subsequent edit can arrive in the same frame.
+	if carried_momentum<0 and Game.state.get("turn")==2:
+		carried_momentum = Game.state.units[4 if role=="blue" else 3].momentum
 
 func check(ok: bool, label: String):
 	if not ok:
@@ -41,16 +49,25 @@ func on_playback(tl: Dictionary):
 	if Game.state.turn==2:
 		check(not frames.is_empty() and frames[0].has(3),"volley pause positions")
 		return
-	check(frames.size()>100,"received movement")
 	var own := 4 if role=="blue" else 3
+	# A splinter pause ends the first segment. The continuation can be
+	# short and need not contain another melee or a fresh acceleration.
+	# The continuation includes the previous interpolation key. A reconnect
+	# partway through the first segment is still checked against that replay.
+	var continuation: bool = timelines>1 and tl.rank_start>=original_frames.size()-2
+	check(not frames.is_empty() if continuation else frames.size()>100,"received movement")
 	if timelines == 1:
 		original_frames = frames
 		check(frames[0][own].momentum==0,"initial momentum")
 	else:
 		check(tl.rank_start > 0 and tl.rank_start == int(tl.offset*30),"resume excludes played history")
-		check(frames[0][own].momentum>0,"momentum retained at cut")
-		check(frames[0][own].momentum==original_frames[tl.rank_start][own].momentum,"momentum matches original replay")
-	check(frames.any(func(frame):return frame[own].momentum>0) and frames[-1][own].momentum==0,"momentum gained and exhausted in melee")
+		if not continuation: check(frames[0][own].momentum>0,"momentum retained at cut")
+		if tl.rank_start<original_frames.size():
+			check(frames[0][own].momentum==original_frames[tl.rank_start][own].momentum,"momentum matches original replay")
+	last_momentum = frames[-1][own].momentum
+	if not continuation:
+		check(frames.any(func(frame):return frame[own].momentum>0),"momentum gained")
+		if role=="blue": check(last_momentum==0,"momentum exhausted in melee")
 	var fighting := false
 	for frame in frames:
 		if role!="gm" and frame.has(5):
@@ -58,7 +75,7 @@ func on_playback(tl: Dictionary):
 			break
 		for row in frame.values():
 			if row.counts.max()>0: fighting = true
-	check(fighting,"contact counts")
+	if not continuation: check(fighting,"contact counts")
 	print("history ",hash(frames.map(func(frame): return frame[4 if role=="blue" else 3].p)))
 
 func start():
@@ -136,6 +153,13 @@ func start():
 		Game.connect_to("127.0.0.1",port,"Blue",role,"")
 		if not await until(func():return timelines==3 and Game.state.phase=="move","rejoin"): return
 		check(main.board._tl_t>0.3 and main.board.rank_frame().has(4),"joined mid-movement")
+	if role=="gm":
+		while true:
+			if not await until(func():return Game.state.phase in ["paused","melee"],"split or melee"): return
+			if Game.state.phase=="melee": break
+			check(Game.state.units.values().any(func(u):return u.get("is_splinter",false)),"splinter pause")
+			Game.pause_action("resume")
+			if not await until(func():return Game.state.phase!="paused","resume after split"): return
 	if not await until(func():return Game.state.phase=="melee","melee"): return
 	if role=="gm":
 		check(not Game.state.units.has(6) and Game.state.units[5].get("commander",{}).get("hold")==0.5,"commander attached after rewind")
@@ -150,13 +174,13 @@ func start():
 			Game.apply_melee({"a_org":Game.state.units[target].org,"a_mor":0.0,"b_org":0.0,"b_mor":0.0})
 			if not await until(func():return Game.state.phase!="melee" or Game.state.selected_melee!=id,"ruling"): return
 	if not await until(func():return Game.state.turn==2,"turn 2"): return
+	check(is_equal_approx(carried_momentum,last_momentum),"final playback momentum carries over (%s vs %s)" % [carried_momentum,last_momentum])
 	if role=="gm": check(Game.state.units.values().any(func(u):return u.casualties==1 and u.soldiers<40),"casualty markers")
 	check(Game.state.rank_positions.has(3 if role=="red" else 4),"carry positions")
 	if role!="gm": check(not Game.state.rank_positions.has(5),"private offsets")
 	if role=="gm":
 		var path := OS.get_environment("BLOCKMOVE_TEST_DIR").path_join("net-ranks-%d.bmsave"%port)
 		var saved: Dictionary = Game.state.rank_positions.duplicate(true)
-		check(Game.state.units[3].momentum==0,"spent momentum carries over")
 		Game.gm_set_unit_field(3,"momentum",3.25)
 		if not await until(func():return Game.state.units[3].momentum==3.25,"save nonzero momentum"): return
 		var momentum: float = Game.state.units[3].momentum

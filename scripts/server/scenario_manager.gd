@@ -150,7 +150,12 @@ static func _check_state(st: Dictionary) -> String:
 		var order: Variant = st.orders[uid]
 		if not uid is int or not order is Dictionary or not order.get("fire",{}) is Dictionary or not order.get("steps",[]) is Array:
 			return "Invalid unit order."
-		for step in order.get("steps",[]):
+		if order.has("received"):
+			if not order.received is Dictionary or not order.received.get("steps") is Array or not order.received.get("fire") is Dictionary:
+				return "Invalid received order."
+			for key in ["delay","courier_mu"]:
+				if not Defs.num_valid(order.get(key)) or order[key]<0: return "Invalid order travel."
+		for step in order.get("steps",[])+order.get("received",{}).get("steps",[]):
 			if not step is Dictionary or not step.get("p") is Vector2 or not step.p.is_finite():
 				return "Invalid route waypoint."
 			if step.has("buildings"):
@@ -200,6 +205,7 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			u.acceleration = maxf(u.get("momentum",10)/10.0,0.0)
 			u.momentum = 0.0
 		var tmpl := Defs.new_unit(uid, uteam, Vector2.ZERO)
+		if not u.has("charge_bonus"): u.charge_bonus = Soldiers.Impact.BONUS.get(u.get("name",""),0.0)
 		if u.get("role")=="commander":
 			u.soldiers = 1
 			u.merge(Commanders.DEFAULTS)
@@ -238,6 +244,18 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			st["orders"].erase(uid)
 			continue
 		st.orders[uid].merge(clean_orders(st.orders[uid]),true)
+		var plan: Dictionary = st.orders[uid]
+		if plan.has("received"):
+			var received := clean_orders(plan.received)
+			var old_target: Variant = plan.received.get("charge")
+			if old_target is int and Charge.eligible(st,uid,old_target):
+				received.charge = old_target
+				if plan.received.get("chase")==true: received.chase = true
+			if plan.received.get("reform_target_id") is int: received.reform_target_id = plan.received.reform_target_id
+			plan.received = received
+		else:
+			plan.erase("delay")
+			plan.erase("courier_mu")
 		var fo: Dictionary = st["orders"][uid].get("fire", {})
 		var target: Variant = st["orders"][uid].get("charge")
 		var attachment: Variant = st.orders[uid].get("attach")
@@ -247,6 +265,8 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			st.orders[uid].erase("attach")
 		if not target is int or not Charge.eligible(st, uid, target):
 			st["orders"][uid].erase("charge")
+		if not st.orders[uid].has("charge") or st.orders[uid].get("chase")!=true:
+			st.orders[uid].erase("chase")
 		if fo.get("mode") == "target" and not st["units"].has(fo.get("target")):
 			st["orders"][uid]["fire"] = {"mode": "none"}
 	st["next_id"] = maxi(int(st.get("next_id", 1)), max_id + 1)

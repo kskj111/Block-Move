@@ -665,7 +665,8 @@ static func _walk_result(m: Mover, wd: World) -> Dictionary:
 		if m.detoured and not m.partial_route:
 			for bend: Dictionary in m.via:
 				remaining.append(bend["p"])
-			remaining.append(steps[m.si]["p"])
+		for index in range(m.si,steps.size()):
+			remaining.append(steps[index].p)
 	return {
 		"remaining_path": remaining,
 		"ghosts": ghosts,

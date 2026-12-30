@@ -46,18 +46,30 @@ func start():
 	shooter.merge({"soldiers":17,"shooting_ranks":2},true)
 	var short_row: Dictionary = sample(state)[0]
 	check(short_row.shooters.full==10 and short_row.shooters.half==7 and is_equal_approx(short_row.org,27.0/17),"short rear rank")
+	var loose := state.duplicate(true)
+	for level in 11:
+		loose.units[4].density = level
+		var shot: Dictionary = sample(loose)[0]
+		var factor := minf(1.0,0.5+level*0.1)
+		check(is_equal_approx(shot.org,short_row.org*factor) and is_equal_approx(shot.mor,short_row.mor*factor),"missile resistance "+str(level))
 	var split := state.duplicate(true)
 	split.units[2].merge({"pos":Vector2(270,427),"w":1.0,"d":1.0},true)
 	split.units[4].merge({"pos":Vector2(270,550),"w":1.0,"d":1.0},true)
 	split.orders[3].fire = {"mode":"at_will"}
 	var shots := sample(split)
-	check(shots.size()==2 and is_equal_approx(shots[0].org+shots[1].org,short_row.org),"split volley")
+	check(shots.size()==2 and is_equal_approx(shots[0].org,short_row.org/2*0.9) and is_equal_approx(shots[1].org,short_row.org/2),"split volley at densities 4 and 8")
+	var changing := state.duplicate(true)
+	changing.units[4].density = 0
+	changing.orders[4].steps = [{"p":target.pos,"density_order":10,"face":null,"back":false}]
+	var opening: Dictionary = sample(changing)[0]
+	check(is_equal_approx(opening.org,short_row.org*0.5),"opening shot retains target density")
 	var commanded := split.duplicate(true)
 	commanded.units[3]["commander"] = {"shock_org":2.0,"shock_mor":1.0}
 	commanded.units[2]["commander"] = {"hold":0.25}
 	for shot in sample(commanded):
 		var blocked := 0.25 if shot.t==2 else 0.0
-		check(is_equal_approx(shot.org,short_row.org/2+1-blocked) and is_equal_approx(shot.mor,short_row.mor/2+0.5-blocked),"split Shock and individual Hold")
+		var factor := 0.9 if shot.t==2 else 1.0
+		check(is_equal_approx(shot.org,(short_row.org/2+1-blocked)*factor) and is_equal_approx(shot.mor,(short_row.mor/2+0.5-blocked)*factor),"split Shock and individual Hold")
 	var armoured := state.duplicate(true)
 	armoured.units[4].heavy = true
 	armoured.units[4].branch = "cavalry"
@@ -79,6 +91,7 @@ func start():
 	var point: Dictionary = sample(wedge)[0]
 	check(point.shooters.full==3 and point.shooters.half==5 and point.shooters.total==28,"wedge row sizes")
 	shooter.name = "Archers"
+	target.density = 0
 	main.board.select(3)
 	Server.commit()
 	await tree.process_frame
@@ -95,7 +108,7 @@ func start():
 		await RenderingServer.frame_post_draw
 		tree.root.get_texture().get_image().save_png("res://../ranks-volley.png")
 	main.missile._on_apply()
-	check(is_equal_approx(org-target.org,27.0/17) and is_equal_approx(morale-target.morale,13.5/17),"preserve exact fraction through review")
+	check(is_equal_approx(org-target.org,13.5/17) and is_equal_approx(morale-target.morale,6.75/17),"apply density 0 once and preserve exact fraction through review")
 	check(shooter.ammo==4,"one ammo")
 	print("VOLLEY ", "FAIL" if failed else "PASS")
 	tree.quit(1 if failed else 0)

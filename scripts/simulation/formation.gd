@@ -3,20 +3,11 @@ extends RefCounted
 const Geometry = preload("geometry.gd")
 const CHANGE_MU := 1.0
 
-# Exact threshold hits belong to the lower band. Never cross the half/zero
-# checkpoints early, even when an organization value is fractional.
 static func org_cap(u: Dictionary) -> int:
-	var maximum := float(u.get("org_max",1.0))
-	var ratio := clampf(float(u.get("org",maximum))/maximum,0,1) if maximum>0 else 0.0
-	if ratio<=0.0: return 5
-	if ratio<=0.25: return 6
-	if ratio<=0.5: return 7
-	if ratio<=2.0/3.0: return 8
-	if ratio<=5.0/6.0: return 9
-	return 10
+	return Geometry.org_cap(u)
 
 static func density(u: Dictionary) -> float:
-	return clampf(float(u.get("density",3)),0,org_cap(u))
+	return Geometry.density(u)
 
 static func cohesion(u: Dictionary) -> int:
 	return clampi(u.get("cohesion",6),1,org_cap(u))
@@ -38,7 +29,7 @@ static func planned(u: Dictionary, steps: Array, ppm: float) -> Dictionary:
 
 static func change_formation(u: Dictionary, formation: String):
 	if u.formation==formation: return
-	var pitch: float = layout(u,1.0).pitch
+	var pitch: float = layout(u,1.0).base_pitch
 	if Geometry.is_square(u):
 		u.rank_depth = u.get("prior_depth",0)
 		u.erase("prior_depth")
@@ -51,7 +42,7 @@ static func change_formation(u: Dictionary, formation: String):
 	# Fit the footprint to the incoming soldier spacing. Both the rendered
 	# radius and the collision disc follow the tightest gap in the layout.
 	if formation!="square" and u.has("soldiers"):
-		var scale: float = pitch/layout(u,1.0).pitch
+		var scale: float = pitch/layout(u,1.0).base_pitch
 		if not is_equal_approx(scale,1.0):
 			# Discard Vector2 rounding noise on round trips.
 			u.w = snappedf(u.w*scale,0.000001)
@@ -88,7 +79,9 @@ static func square_layout(u: Dictionary, ppm: float, n: int) -> Dictionary:
 	if pitch<=0:
 		var line := u.duplicate()
 		line.formation = "line"
-		pitch = layout(line,ppm).pitch
+		pitch = layout(line,ppm).base_pitch
+	var base_pitch := pitch
+	pitch *= Geometry.spacing_scale(u)
 	var fill := density(u)/10
 	var spots := PackedVector2Array()
 	var directions := PackedFloat32Array()
@@ -109,7 +102,7 @@ static func square_layout(u: Dictionary, ppm: float, n: int) -> Dictionary:
 				var along := float(k)*length/number-length*0.5
 				spots.append(Vector2(length*0.5,along).rotated(angle)*pitch)
 				directions.append(angle)
-	return {"spots":spots,"angles":directions,"r":pitch*(0.32+0.16*fill),"pitch":pitch,"fill":fill,"widths":widths}
+	return {"spots":spots,"angles":directions,"base_pitch":base_pitch,"r":base_pitch*0.48,"pitch":pitch,"fill":fill,"widths":widths}
 
 static func layout(u: Dictionary, ppm: float) -> Dictionary:
 	var n := clampi(u.get("soldiers",30),1,120)
@@ -121,10 +114,10 @@ static func layout(u: Dictionary, ppm: float) -> Dictionary:
 			offsets.append((gar.cells[i].p-gar.anchor).rotated(-gar.rot))
 			directions.append(gar.cells[i].angle-gar.rot)
 		var occupied := density(u)/10.0
-		return {"spots":offsets,"angles":directions,"pitch":gar.pitch,"fill":occupied,
-			"r":gar.pitch*(0.32+0.16*occupied),"widths":[n]}
+		return {"spots":offsets,"angles":directions,"pitch":gar.pitch,"base_pitch":gar.pitch,"fill":occupied,
+			"r":gar.pitch*0.48,"widths":[n]}
 	if Geometry.is_square(u): return square_layout(u,ppm,n)
-	var size := Geometry.span(u)*ppm
+	var size := Geometry.base_span(u)*ppm
 	var wedge := Geometry.is_wedge(u)
 	var rows := clampi(roundi(sqrt(n*size.y/size.x*(2.0 if wedge else 1.0))),1,n)
 	var manual := int(u.get("rank_depth",0))>0
@@ -150,12 +143,16 @@ static func layout(u: Dictionary, ppm: float) -> Dictionary:
 		var w: int = widths[row]
 		var space := size.x/files if drawn else size.x/w
 		if wedge: space = pitch if manual else space*float(row+1)/rows
-		var gap := lerpf(space,minf(space,pitch),fill)
+		var gap := minf(space,pitch)
 		for col in w:
 			var slot := Vector2((rows-1-2*row)*0.5*size.y/rows,(col-(w-1)*0.5)*gap)
 			spots.append(slot)
 			pitch = minf(pitch,gap)
-	return {"spots":spots,"r":pitch*(0.32+0.16*fill),"fill":fill,"pitch":pitch,"widths":widths}
+	var base_pitch := pitch
+	var scale := Geometry.spacing_scale(u)
+	for i in spots.size(): spots[i] *= scale
+	pitch *= scale
+	return {"spots":spots,"base_pitch":base_pitch,"r":base_pitch*0.48,"fill":fill,"pitch":pitch,"widths":widths}
 
 static func reformed(u: Dictionary, ppm: float, files: int) -> Dictionary:
 	var shape := layout(u,ppm)
@@ -171,5 +168,5 @@ static func reformed(u: Dictionary, ppm: float, files: int) -> Dictionary:
 		rows = clampi(roundi(2.0*n/files)-1,mini(n,2),n)
 		result.rank_depth = rows
 		files = layout(result,ppm).widths.max()
-	result.merge({"rank_depth":rows,"w":files*shape.pitch/ppm,"d":rows*shape.pitch/ppm},true)
+	result.merge({"rank_depth":rows,"w":files*shape.base_pitch/ppm,"d":rows*shape.base_pitch/ppm},true)
 	return result

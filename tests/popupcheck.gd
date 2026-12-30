@@ -38,15 +38,33 @@ func start(main: Node,args: Dictionary):
 	await tree.process_frame
 	var at: Vector2 = board.get_canvas_transform()*Game.state.units[b].pos
 	var menu = board._alter_menu
-	check(board._order_menu(at) and menu.item_count==4,"charge and three placeholders")
+	check(board._order_menu(at) and menu.item_count==2 and menu.get_item_text(1)=="Chase unit","charge and persistent chase")
 	await tree.process_frame
 	if args.has("photos"): await capture(main,menu,"charge")
 	var first: Vector2 = menu.area.position+Vector2(80,menu.row_height*0.5)
 	mouse(main,first+Vector2(0,menu.row_height),true)
-	check(menu.visible and menu.active==1 and not Game.get_orders(a).has("charge"),"inert placeholder")
+	check(not menu.visible and Game.get_orders(a).get("chase",false) and Game.get_orders(a).charge==b,"chase click")
+	var own_at: Vector2 = board.get_canvas_transform()*Game.state.units[a].pos
+	check(board._order_menu(own_at) and menu.get_item_text(1)=="Cancel chase","cancel chase menu")
+	menu.id_pressed.emit(board.CANCEL_CHASE)
+	menu.hide()
+	check(not Game.get_orders(a).has("charge") and not Game.get_orders(a).has("chase"),"cancel chase click")
+	board._order_menu(at)
+	menu.id_pressed.emit(board.CHASE)
+	menu.hide()
+	board.undo_step()
+	check(not Game.get_orders(a).has("chase") and not Game.get_orders(a).has("charge"),"undo clears chase")
+	board._order_menu(at)
+	await tree.process_frame
 	mouse(main,first,true)
 	check(not menu.visible and Game.get_orders(a).get("charge")==b,"charge click")
 	board.clear_orders()
+	board.select(-1)
+	board._right_press(board.get_canvas_transform()*Game.state.units[a].pos)
+	check(menu.visible and menu.item_count==1 and menu.get_item_text(0)=="Inspect","right-click without a selection")
+	mouse(main,menu.area.get_center(),true)
+	check(board.sel_unit==a and main.inspector.is_visible_in_tree(),"Inspect selects and opens the report")
+	main.close_side.pressed.emit()
 	var center := Vector2(920,490)
 	var poly := PackedVector2Array()
 	for corner in [Vector2(-1,-1),Vector2(1,-1),Vector2(1,1),Vector2(-1,1)]:

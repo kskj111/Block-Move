@@ -125,6 +125,11 @@ func review(ids: Array) -> void:
 			band += " (split %d ways)" % int(row["split"])
 		if row.get("armoured", false):
 			band += ", vs armour"
+			if row.has("armour"):
+				var armour: Vector2 = row.armour
+				band += " %s/%s" % [
+					("+" if armour.x > 0.0 else "") + _num(armour.x),
+					("+" if armour.y > 0.0 else "") + _num(armour.y)]
 		var cav: Vector2 = row.get("cav", Vector2.ZERO)
 		if cav.x != 0.0 or cav.y != 0.0:
 			band += ", vs cavalry %s/%s" % [
@@ -143,6 +148,8 @@ func review(ids: Array) -> void:
 			band += "\n%s%% damage" % snappedf(counts.scale*100,0.1)
 			if counts.get("strength",1.0)<1.0:
 				band += "\nIncludes -%d%% from losses" % roundi(100*(1.0-counts.strength))
+		if row.has("density_resistance"):
+			band += "\nDensity reduces damage by %d%%" % roundi(row.density_resistance*100)
 		_cell(band)
 		var org := _spin(float(row["org"]),ranked)
 		var mor := _spin(float(row["mor"]),ranked)

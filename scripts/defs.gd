@@ -161,6 +161,35 @@ static func branch_move(branch: String) -> Vector2:
 	return UnitData.branch_move(branch)
 
 
+const STAMINA_STATES := ["Spent", "Exhausted", "Tired", "Winded", "Fresh"]
+
+
+static func stamina_rank(u: Dictionary) -> int:
+	if u.stamina_max <= 0 or u.stamina <= 0: return 0
+	if u.stamina >= u.stamina_max: return 4
+	return clampi(roundi(4.0 * u.stamina / u.stamina_max), 1, 3)
+
+
+static func stamina_state(u: Dictionary) -> String:
+	return STAMINA_STATES[stamina_rank(u)]
+
+
+static func melee_suggestion(u: Dictionary, foe: Dictionary, contact := {}) -> Dictionary:
+	var gap := stamina_rank(u) - stamina_rank(foe)
+	# Only the fresher fighter gets a stamina modifier.
+	var stamina := clampi(gap - 1, 0, 2)
+	var magnitude := int(u.magnitude) - int(foe.magnitude)
+	# Only complete pairs of quality points count, in either direction.
+	var quality := int((u.quality - foe.quality) / 2.0)
+	# Damage levels run from strongest to weakest. Clamp only after cancellation.
+	var formation := int(contact.get("formation",0))
+	var charge := int(contact.get("charge",0))
+	var total := stamina + magnitude + quality + formation + charge
+	var index := clampi(DMG_LEVELS.find("neutral") - total, 0, DMG_LEVELS.size() - 1)
+	return {"index":index, "stamina":stamina, "magnitude":magnitude, "quality":quality,
+		"formation":formation, "charge":charge}
+
+
 # Movement stats in the editor and save files always remain at full strength.
 static func stamina_factor(u: Dictionary) -> float:
 	var maximum := float(u.stamina_max)

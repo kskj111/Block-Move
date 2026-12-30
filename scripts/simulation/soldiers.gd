@@ -7,6 +7,7 @@ const Defs = preload("../defs.gd")
 const Terrain = preload("terrain_effects.gd")
 const Movement = preload("movement.gd")
 const Melee = preload("melee.gd")
+const Impact = preload("melee_impact.gd")
 const Fragments = preload("fragments.gd")
 const DWELL := 6
 const CONTACT_SPEED := 0.4
@@ -14,7 +15,8 @@ const CONTACT_SECONDS := 1
 const FLANK_SPEED := 0.2
 const FLANK_SECONDS := 2.0
 const WALK_ANGLES: Array[float] = [0.0, 0.65, -0.65, 1.2, -1.2]
-const DEFAULTS := {"soldiers":30,"rank_depth":0,"fighting_ranks":2,"shooting_ranks":2,
+const DEFAULT_BRACE := 1.0
+const DEFAULTS := {"soldiers":30,"rank_depth":0,"fighting_ranks":2,"shooting_ranks":2,"charge_bonus":0.0,"brace":DEFAULT_BRACE,
 	"half_damage_back":false,"mass":5.0,"momentum":0.0,"acceleration":1.0,"cohesion":6,"snap":false,"max_frontage":false,"magnitude_lost":0}
 const FIELDS := [
 	{"t":"header","label":"Soldier movement"},
@@ -25,7 +27,9 @@ const FIELDS := [
 	{"t":"bool","k":"half_damage_back","label":"Half damage for back ranks"},
 	{"t":"num","k":"density","label":"Density","step":1.0,"min":0,"max":10},
 	{"t":"num","k":"mass","label":"Mass","min":1.0,"step":0.01},
+	{"t":"num","k":"brace","label":"Brace (extra stationary support)","min":0.0,"step":0.1},
 	{"t":"num","k":"momentum","label":"Current momentum","min":0.0,"step":0.01},
+	{"t":"num","k":"charge_bonus","label":"Charge bonus at impact","min":0.0,"step":0.01},
 	{"t":"num","k":"acceleration","label":"Acceleration / MU","min":0.0,"step":0.01},
 	{"t":"int","k":"cohesion","label":"Cohesion","min":1,"max":10}]
 
@@ -39,6 +43,7 @@ var local_slot := PackedVector2Array()
 var radius := PackedFloat32Array()
 var shove := PackedVector2Array()
 var age := {}
+var pending_impacts := {}
 var history := []
 # Server-only sight samples. Keep these out of serialized soldier rows.
 var sight_samples := []
@@ -82,7 +87,7 @@ static func marker_strength(u: Dictionary, markers: int) -> void:
 		u.w *= float(fresh.widths.max())/old.widths.max()
 		u.d *= float(fresh.widths.size())/old.widths.size()
 		fresh = layout(u,1.0)
-	var scale: float = old.pitch/fresh.pitch
+	var scale: float = old.base_pitch/fresh.base_pitch
 	u.w *= scale
 	u.d *= scale
 
@@ -123,6 +128,7 @@ func refresh_layout(m: Types.Mover, g: Dictionary, ppm: float, facing: float):
 	var shape := layout(m.u,ppm)
 	g.spots = shape.spots
 	g.pitch = shape.pitch
+	g.base_pitch = shape.base_pitch
 	if shape.has("angles"): g.angles = shape.angles
 	else: g.erase("angles")
 	g.widths = shape.widths
@@ -272,7 +278,7 @@ func _enter(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, order: Dictionary
 			for i in mini(other.u.soldiers,other.u.garrison.cells.size()):
 				taken[other.u.garrison.cells[i].zone] = true
 	var zones := Buildings.reachable(ctx.wd,order,m.budget*m.allowance()*ctx.wd.ppm,taken)
-	var gar := Buildings.plan(zones,order,g.approach,g.pitch,g.r,g.n,ctx.wd.rect)
+	var gar := Buildings.plan(zones,order,g.approach,g.base_pitch,g.r,g.n,ctx.wd.rect)
 	if gar.is_empty(): return
 	for slot in gar.cells:
 		if Terrain.hits_impassable(ctx.wd,slot.p,0,g.r*2,g.r*2,false,order.buildings): return
@@ -353,7 +359,7 @@ func setup(ctx: Types.MoveCtx, previous: Dictionary = {}):
 		var prior: Dictionary = previous.get(m.id,{})
 		var carried_split: bool = Fragments.valid(prior.get("physical"),g.n) and prior.get("offsets",[]).size()==g.n
 		var carry: bool = carried_split or (prior.get("slots",null)==g.spots and prior.get("r",0)==g.r)
-		# Organisation changes can alter radius and spacing between turns.
+		# Formation changes can alter spacing between turns.
 		# Keep split soldiers in place and grow their discs as space opens.
 		if carried_split: g.r = minf(g.r,prior.r)
 		g.loose = m.rout or (carry and prior.get("loose",false))
@@ -406,7 +412,7 @@ func positions(ctx: Types.MoveCtx) -> Dictionary:
 		for i in g.assignment:
 			offsets.append((p[i]-m.pos).rotated(-m.rot))
 		result[m.id] = {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
-		if g.has("physical"): result[m.id].physical = Fragments.save(g)
+		if g.has("physical"): result[m.id].physical = Fragments.save(g,offsets,m.pos,m.rot)
 	return result
 
 # Retire figures from the end of this group's packed range. Other groups
@@ -426,6 +432,7 @@ func reduce_strength(u: Dictionary, ppm: float) -> Dictionary:
 			p[g.start+k] = g.cells[k].p
 			local_slot[g.start+k] = shape.spots[k]
 	g.pitch = shape.pitch
+	g.base_pitch = shape.base_pitch
 	g.n = shape.spots.size()
 	g.target_r = shape.r
 	g.fill = shape.fill
@@ -452,7 +459,7 @@ func reduce_strength(u: Dictionary, ppm: float) -> Dictionary:
 		for side in row.sides:
 			if side>=0: row.counts[side] += 1
 	var saved := {"offsets":offsets,"slots":g.spots,"r":g.r,"loose":g.loose}
-	if g.has("physical"): saved.physical = Fragments.save(g)
+	if g.has("physical"): saved.physical = Fragments.save(g,offsets,u.pos,u.rot)
 	return saved
 
 func neighbors(skip_groups: Dictionary = {}, short_reach := false) -> Array:
@@ -785,7 +792,16 @@ func run_goal(ctx: Types.MoveCtx, m: Types.Mover, g: Dictionary, i: int, target:
 # formations. Each link must go strictly rearward along the original
 # facing, so a chain can't loop, fan out, or count neighbors abreast.
 const DRIVE_SUPPORT := 0.5
-const BRACED_SUPPORT := 1.5
+
+# Scale the entire file once. An unopposed advance keeps its existing drive
+# curve. In a head-on contest both files resist the opposing advance.
+static func _file_force(body: Dictionary, support: float, projection: float, resisting: bool) -> float:
+	var fill: float = body.fill
+	if body.march<0.001:
+		var braced_support := DRIVE_SUPPORT + float(body.get("brace",DEFAULT_BRACE))
+		return (body.power*0.65+braced_support*support)*fill
+	var scale := fill if resisting else (0.55+0.65*fill)/1.2
+	return (body.power+DRIVE_SUPPORT*support)*projection*scale
 
 func _file_support(i: int, normal: Vector2, near: Array) -> float:
 	var body: Dictionary = groups[ids[i]]
@@ -827,9 +843,10 @@ func _impact(i: int, j: int, near: Array) -> float:
 	if speed<=0: return 0.0
 	var drive: Vector2 = a.drive
 	if drive.dot(a.forward)<0.8 or drive.dot(p[j]-p[i])<=0: return 0.0
-	var attack: float = a.power+DRIVE_SUPPORT*_file_support(i,drive,near)
+	var attack := _file_force(a,_file_support(i,drive,near),1.0,false)
 	var support := _file_support(j,-drive,near)
-	var resistance: float = b.power*0.65+BRACED_SUPPORT*support if b.march<0.001 else b.power+DRIVE_SUPPORT*support
+	var resistance := _file_force(b,support,1.0,true)
+	if attack<=0: return 0.0
 	var ratio: float = a.mass/b.mass
 	return speed*(ratio-1.0)/ratio*attack/(attack+resistance)
 
@@ -837,7 +854,7 @@ func _impact(i: int, j: int, near: Array) -> float:
 func _breach_drag(ctx: Types.MoveCtx, i: int, j: int):
 	var a: Dictionary = groups[ids[i]]
 	var b: Dictionary = groups[ids[j]]
-	if a.loose or a.march<=b.r*1.3 or a.drive.dot(a.forward)<0.8: return
+	if b.fill<=0 or a.loose or a.march<=b.r*1.3 or a.drive.dot(a.forward)<0.8: return
 	if a.drive.dot(p[j]-p[i])<=0 or b.forward.dot(a.drive)>-0.5: return
 	var mover: Types.Mover = ctx.by_id[ids[i]]
 	if mover.u.branch!="cavalry" or a.get("drag_left",0.0)>0: return
@@ -846,14 +863,24 @@ func _breach_drag(ctx: Types.MoveCtx, i: int, j: int):
 	var depth := sqrt(float(b.widths.size())/6.0)
 	var offset := absf(a.drive.cross(mover.pos-target.pos))
 	var coverage := clampf(((mover.w+target.w)*0.5-offset)/mover.w,0.0,1.0)
-	a.drag = 0.92*coverage
+	# Keep the mass advantage when the rider spends the last of its
+	# momentum. Equal or lighter riders still take the full density penalty.
+	var mass_resistance := pow(minf(1.0,b.mass/a.mass),4)
+	a.drag = 0.92*coverage*b.fill*mass_resistance
 	a.drive_ratio = pow(ratio/2.0,4)/depth
 	a.drag_axis = a.drive
 	a.drag_left = mover.d+target.d
 
-func _press_file(winner: int, loser: int, strength: float, next: PackedVector2Array, near: Array):
+# A rider on the outside of the wedge can be farther from the centerline
+# than the soldier it hits. Use the outward normal of the whole flank.
+static func _wedge_normal(drive: Vector2, offset: Vector2, width: float, depth: float) -> Vector2:
+	var side := drive.orthogonal()
+	if side.dot(offset)<0: side = -side
+	return (drive*width+side*(2.0*depth)).normalized()
+
+func _press_file(winner: int, loser: int, strength: float, next: PackedVector2Array, near: Array, normal := Vector2.ZERO):
 	var lead: Dictionary = groups[ids[winner]]
-	var normal := p[winner].direction_to(p[loser])
+	if normal==Vector2.ZERO: normal = p[winner].direction_to(p[loser])
 	var impulse: float = strength*minf(lead.march*1.8,radius[loser]*9.0)
 	# Glancing hits slide along the wedge. A centered hit pushes straight back.
 	var axis: Vector2 = (normal-0.65*lead.drive*normal.dot(lead.drive)).normalized()
@@ -1047,6 +1074,11 @@ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots:
 		if not is_equal_approx(g.fill,density(m.u)/10.0):
 			var reduced := layout(m.u,ctx.wd.ppm)
 			g.fill = reduced.fill
+			g.pitch = reduced.pitch
+			var footprint := Geometry.span(m.u)*ctx.wd.ppm
+			m.w = footprint.x
+			m.d = footprint.y
+			m.rad = footprint.length()*0.5+1.0
 			g.target_r = reduced.r
 			g.spots = reduced.spots
 			g.on_slots = false
@@ -1133,12 +1165,14 @@ func _advance_orders(ctx: Types.MoveCtx, origins: PackedVector2Array, prev_rots:
 			flags.short_reach = false
 		g.forward = Geometry.fwd(m.rot)
 		g.mass = maxf(m.u.get("mass",5.0),1.0)
+		g.brace = maxf(m.u.get("brace",DEFAULT_BRACE),0.0)
 		# Carry resistance through the formation until the rear files clear.
 		if g.get("drag_left",0.0)>0 and g.march>0 and not g.loose:
 			# Re-evaluate the same resistance with the remaining momentum.
 			var drag: float = g.drag/(1.0+(g.drive_ratio*pow(g.momentum/16.0,3) if g.drive_ratio>0 and g.momentum>0 else 0.0))
 			g.stride *= 1.0-drag*minf(1.0,g.drag_left/m.d)*maxf(0,g.drag_axis.dot(g.drive))
-		g.power = (5.0+g.momentum)*(g.mass+2.0)*(0.55+g.fill*0.65)
+		# Full-density power before resolving drive or resistance at contact.
+		g.power = (5.0+g.momentum)*(g.mass+2.0)*1.2
 		# Leave arithmetic headroom for sums of supporting files.
 		if g.power>MAX_FINITE/1024: g.power = MAX_FINITE/1024
 		if g.loose: g.power *= 0.25
@@ -1356,6 +1390,12 @@ func _plan_steps(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, goals: Pack
 	return subdivisions
 
 
+# Use the unresisted fraction to steer displaced soldiers out of the way.
+static func _exposure(lead: Dictionary, target: Dictionary) -> float:
+	if lead.loose or lead.march<0.001: return 0.0
+	if lead.drive.dot(lead.forward)<0.8: return 0.0
+	return 1.0-target.fill
+
 func _apply_pressure(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, pairs: Array):
 	var p_arr := p
 	var r_arr := radius
@@ -1401,10 +1441,8 @@ func _apply_pressure(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, pairs: 
 		if ax==0 and bx==0: continue
 		var support_a := _file_support(i,n,near)
 		var support_b := _file_support(j,-n,near)
-		var x: float = (a.power+DRIVE_SUPPORT*support_a)*ax
-		var y: float = (b.power+DRIVE_SUPPORT*support_b)*bx
-		if a.march<0.001: x = a.power*0.65+BRACED_SUPPORT*support_a
-		if b.march<0.001: y = b.power*0.65+BRACED_SUPPORT*support_b
+		var x := _file_force(a,support_a,ax,bx>0)
+		var y := _file_force(b,support_b,bx,ax>0)
 		var diff := x-y
 		if absf(diff)<2: continue
 		var loser: int = j if diff>0 else i
@@ -1412,14 +1450,21 @@ func _apply_pressure(ctx: Types.MoveCtx, rigid: Dictionary, near: Array, pairs: 
 		var lead: Dictionary = groups[ids[winner]]
 		if lead.march<0.001: continue
 		var strength := _impact(winner,loser,near)
-		if strength>0: _press_file(winner,loser,strength,next,near)
-		if held<DWELL: continue
 		var drive: Vector2 = lead.drive
+		var mover: Types.Mover = ctx.by_id[ids[winner]]
+		if strength>0:
+			var normal := Vector2.ZERO
+			if mover.u.branch=="cavalry" and Geometry.is_wedge(mover.u):
+				normal = _wedge_normal(drive,p_arr[loser]-mover.pre_pos,mover.w,mover.d)
+			_press_file(winner,loser,strength,next,near,normal)
+		if held<DWELL: continue
+		var exposure := _exposure(lead,groups[ids[loser]])
 		var side := drive.orthogonal()
-		var out := 1 if side.dot(p_arr[loser]-ctx.by_id[ids[winner]].pos)>=0 else -1
-		var advantage := clampf((absf(diff)-18)/120,0,1)
-		var axis := (drive+side*out*advantage*1.5).normalized()
+		var out := 1 if side.dot(p_arr[loser]-mover.pos)>=0 else -1
+		var advantage := maxf(exposure,clampf((absf(diff)-18)/120,0,1))
+		var axis := (drive+side*out*advantage*(1.5+exposure)).normalized()
 		var load := minf(r_arr[loser]*(0.7+advantage*0.6),lead.march*(1.18+advantage*1.32))
+		load = maxf(load,exposure*minf(lead.march*1.5,r_arr[loser]*3.0))
 		if next[loser].length()<load: next[loser] = axis*load
 	shove = next
 
@@ -1762,13 +1807,16 @@ func walk(wd: Types.World, i: int, near: Array, delta: Vector2):
 # live in groups so checkpoints restore both ownership and the next waypoint.
 const EDGE_PERIOD := 4
 
+# A compressed file may already overlap at the start of a route.
+# Only test obstacles we move toward. Receding ones cannot get closer
+# along this straight segment, and destination clearance is checked separately.
 func _edge_clear(ctx: Types.MoveCtx, i: int, a: Vector2, b: Vector2, obstacles: Array) -> bool:
 	var r := radius[i]
 	if not ctx.wd.rect.grow(-r).has_point(b): return false
 	for k: int in obstacles:
 		if k==i or dead.has(ids[k]): continue
 		var gap := radius[k]+r
-		if Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
+		if (p[k]-a).dot(b-a)<0.0 and Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
 			return false
 	if not ctx.wd.imp.is_empty():
 		var steps := maxi(1,ceili(a.distance_to(b)/r))
@@ -1794,7 +1842,7 @@ func _edge_clear_grid(ctx: Types.MoveCtx, i: int, a: Vector2, b: Vector2,
 			for k: int in bucket:
 				if k==i: continue
 				var gap := radius[k]+r
-				if Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
+				if (p[k]-a).dot(b-a)<0.0 and Geometry2D.get_closest_point_to_segment(p[k],a,b).distance_squared_to(p[k])<gap*gap:
 					return false
 	return true
 
@@ -2211,8 +2259,8 @@ func assigned_angles(g: Dictionary) -> PackedFloat32Array:
 		angles[g.assignment[k]-g.start] = g.angles[k]
 	return angles
 
-# A single charge names the defender. Otherwise use the same opening
-# front contacts as the melee report. Mutual attacks have no sole defender.
+# Movement slowdown depends on the opening alone. The later melee ruling
+# can also account for a formation bringing its front into the fight.
 static func _defender(a: Types.Mover, b: Types.Mover, direct: Dictionary) -> Types.Mover:
 	if a.charge==b.id or b.charge==a.id:
 		if a.charge==b.id and b.charge==a.id: return null
@@ -2227,23 +2275,52 @@ static func _defender(a: Types.Mover, b: Types.Mover, direct: Dictionary) -> Typ
 	return b if a_front else a
 
 
+func _opening(m: Types.Mover, foe: Types.Mover) -> Dictionary:
+	var g: Dictionary = groups[m.id]
+	var toward := m.pos.direction_to(foe.pos)
+	# An order alone is insufficient. Require a forward approach, including
+	# ordinary marches into contact, and exclude already touching formations.
+	var advancing: bool = history.size()>1 and not m.rout and not g.has("cells") and (
+		g.drive.dot(toward)>0.5 and g.drive.dot(Vector2.RIGHT.rotated(m.rot))>0.5)
+	var before: float = history[-1][m.id].momentum if not history.is_empty() and history[-1].has(m.id) else g.momentum
+	return Impact.opening(before,m.u.get("charge_bonus",0.0),advancing)
+
+
 func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 	var frame := {}
 	var table := {}
 	var nearest := {}
 	var updated := {}
+	var touching := {}
 	for pair: Vector2i in pairs:
 		var i := pair.x
 		var j := pair.y
 		var dist := p[i].distance_to(p[j])
 		if dist>(radius[i]+radius[j])*1.16: continue
+		# Save the first touch even when the dwell check delays the ruling.
+		var pair_id := Movement._pair_key(ids[i],ids[j])
+		if not fights.has(pair_id) and not touching.has(pair_id):
+			if pending_impacts.has(pair_id):
+				touching[pair_id] = pending_impacts[pair_id]
+			else:
+				var left: Types.Mover = ctx.by_id[ids[i]]
+				var right: Types.Mover = ctx.by_id[ids[j]]
+				touching[pair_id] = {left.id:_opening(left,right),right.id:_opening(right,left)}
 		if not age.has(pair):
 			_breach_drag(ctx,i,j)
 			_breach_drag(ctx,j,i)
 		updated[pair] = age.get(pair,0)+1
 		if updated[pair]<DWELL:
 			var pressure := maxf(_impact(i,j,near),_impact(j,i,near))
-			updated[pair] += pressure*10.0
+			# Use the same speed bands as _impact. Slow shoves still need
+			# sustained contact to count as melee.
+			var a: Dictionary = groups[ids[i]]
+			var b: Dictionary = groups[ids[j]]
+			var gap := p[j]-p[i]
+			var exposure := 0.0
+			if a.drive.dot(gap)>0: exposure = _exposure(a,b)*smoothstep(0.5,2.0,a.march/b.r)
+			if b.drive.dot(gap)<0: exposure = maxf(exposure,_exposure(b,a)*smoothstep(0.5,2.0,b.march/a.r))
+			updated[pair] += maxf(pressure,exposure)*10.0
 			if updated[pair]<DWELL: continue
 		for k in [i,j]:
 			var other: int = i+j-k
@@ -2252,6 +2329,7 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 			if dist<best or (dist==best and other<nearest[k]):
 				nearest[k] = other
 	age = updated
+	pending_impacts = touching
 	var has_contacts := not nearest.is_empty()
 	var roots := PackedInt32Array()
 	var depths := PackedInt32Array()
@@ -2329,6 +2407,8 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 				if attacker.charge==defender.id:
 					Movement.Charge.begin_chase(ctx,attacker,defender)
 			fights[key] = {"count":0,"start_a":a.pos,"start_b":b.pos,"axis":a.pos.direction_to(b.pos),"through":false,"push":0.0,"opening":hit.direct.duplicate(true)}
+			fights[key].impact = pending_impacts[key]
+			pending_impacts.erase(key)
 		var e: Dictionary = fights[key]
 		if not e.has("exposed"): e.exposed = {}
 		for id in [hit.a,hit.b]:
@@ -2336,6 +2416,11 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 		if hit.count>e.count:
 			e.merge(hit,true)
 			e.time = history.size()*Movement.DT
+			e.contact = {}
+			for id in [hit.a,hit.b]:
+				var integrity := Impact.integrity(p,local_slot,groups[id],ctx.by_id[id].rot)
+				var other: int = hit.b if id==hit.a else hit.a
+				e.contact[id] = Impact.report(e.impact[id],e.impact[other],integrity,hit.rows[id])
 	for e: Dictionary in fights.values():
 		if not frame.has(e.a) or not frame.has(e.b): continue
 		var a: Types.Mover = ctx.by_id[e.a]
@@ -2346,7 +2431,22 @@ func capture(ctx: Types.MoveCtx, pairs: Array, near: Array = []):
 		if maxf(db,-da)>e.push:
 			e.push = maxf(db,-da)
 			e.pushed = b.id if db>=-da else a.id
-		if (b.pos-a.pos).dot(axis)<-0.5*(a.d+b.d):
+		# A wedge may still have its tail fighting on the entry side.
+		# Remember which wedge passed the defending centre, independently
+		# of full clearance, without changing the physical breakthrough flag.
+		var separation := (b.pos-a.pos).dot(axis)
+		if separation<0.0 and not e.has("piercer") and not e.through and (Geometry.is_wedge(a.u) or Geometry.is_wedge(b.u)):
+			for rider: Types.Mover in [a,b]:
+				if not Geometry.is_wedge(rider.u) or not e.impact[rider.id].advancing: continue
+				var defender := b if rider==a else a
+				var direction := axis if rider==a else -axis
+				var past := 0
+				for point in frame[rider.id].p:
+					if (point-defender.pos).dot(direction)>0: past += 1
+				if past*2>groups[rider.id].n:
+					e.piercer = rider.id
+					break
+		if separation<-0.5*(a.d+b.d):
 			# Confirm the crossing with individual positions, even for scattered ranks.
 			var crossed_a := 0
 			var crossed_b := 0
@@ -2384,9 +2484,25 @@ func reports(state: Dictionary) -> Array:
 		var reverse: bool = ca[0]<cb[0]
 		var target := ca if reverse else cb
 		var mutual: bool = ((ca[0]>0)==(cb[0]>0)) or Geometry.is_square(a) or Geometry.is_square(b)
+		# A corner can touch first during a wheel. Count the target's own
+		# fighting ranks at peak contact, excluding separate allied supports.
+		var peak: Array = e.rows[e.a if reverse else e.b]
+		var reply: bool = not mutual and peak[0]>0 and peak[0]>=peak[1]+peak[2]+peak[3]
+		mutual = mutual or reply
 		var kind := "front" if mutual else ("rear" if target[3]>target[1]+target[2] else "flank")
+		# A rear opening becomes contested only with penetration and a
+		# majority of the defender's own fighters engaged beyond the rear.
+		var pierced: bool = e.get("piercer",-1)==(e.b if reverse else e.a) and peak[1]>0 and peak[2]>0
+		var contested: bool = ((e.through or pierced) and kind=="rear" and not Defs.is_routing(a if reverse else b)
+				and peak[0]+peak[1]+peak[2]>peak[3])
+		if contested:
+			mutual = true
+			kind = "front"
 		var fight := Melee._engagement(wd,b if reverse else a,a if reverse else b,mutual,kind)
+		if contested: fight["breakthrough_reply"] = true
+		if reply: fight["front_reply"] = true
 		fight["ranks"] = e.rows
+		fight["contact"] = e.contact
 		var outcome := "Contact"
 		if e.through:
 			outcome = "Breakthrough"
@@ -2407,23 +2523,20 @@ func reports(state: Dictionary) -> Array:
 
 func snapshot() -> Dictionary:
 	var saved := groups.duplicate(true)
-	# Rush uses identity to distinguish successive identical waypoints.
-	for id in groups:
-		if groups[id].has("applied"): saved[id].applied = groups[id].applied
+	# TurnResolution restores the active rush against the copied mover steps.
 	return {"groups":saved,"slots":local_slot.duplicate(),"radius":radius.duplicate(),"cell":cell,"p":p.duplicate(),"shove":shove.duplicate(),"age":age.duplicate(),"history":history.size(),
-		"fights":fights.duplicate(true),"settle":settle,"dead":dead.duplicate()}
+		"pending_impacts":pending_impacts.duplicate(true),"fights":fights.duplicate(true),"settle":settle,"dead":dead.duplicate()}
 
 func restore(data: Dictionary):
 	split_events.clear()
 	groups = data.groups.duplicate(true)
-	for id in groups:
-		if groups[id].has("applied"): groups[id].applied = data.groups[id].applied
 	local_slot = data.slots.duplicate()
 	radius = data.radius.duplicate()
 	cell = data.cell
 	p = data.p.duplicate()
 	shove = data.shove.duplicate()
 	age = data.age.duplicate()
+	pending_impacts = data.pending_impacts.duplicate(true)
 	fights = data.fights.duplicate(true)
 	settle = data.settle
 	dead = data.dead.duplicate()

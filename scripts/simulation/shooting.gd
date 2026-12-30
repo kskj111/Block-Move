@@ -18,6 +18,7 @@ class ShotHit:
 	var armoured: bool
 	var uphill: float
 	var reach: float
+	var resistance := 0.0
 	var profile := {}
 
 	func _init(b: int, adj: float, armour: bool, up: float, extra_reach: float) -> void:
@@ -52,8 +53,13 @@ static func armoured_against(from: Vector2, target: Mover) -> bool:
 # Org and morale damage (x, y) of one shot at the given range band.
 static func shot_damage(u: Dictionary, band: int, armoured: bool) -> Vector2:
 	var b: String = Defs.BANDS[band]
-	var prefix := "ma_" if armoured else "ms_"
-	return Vector2(float(u[prefix + b + "_org"]), float(u[prefix + b + "_mor"]))
+	var base := Vector2(u["ms_%s_org" % b], u["ms_%s_mor" % b])
+	# Clamp only after cavalry and terrain modifiers have also been added.
+	return base + armour_modifier(u, b) if armoured else base
+
+
+static func armour_modifier(u: Dictionary, b: String) -> Vector2:
+	return Vector2(u.get("ma_%s_org" % b, 0.0), u.get("ma_%s_mor" % b, 0.0))
 
 
 # Returns the range band (0 short, 1 medium, 2 long) or -1 when m has no shot at c.
@@ -194,11 +200,12 @@ static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Di
 				continue
 			if not hits.has(m.id):
 				hits[m.id] = {}
-			# Keep the closest band (and the armour check made at that moment),
+			# Keep the closest band (and armour and density at that moment),
 			# plus the best defender's advantage seen.
 			var h: Dictionary = hits[m.id]
 			var bonus := Terrain.defend_bonus(wd, m.pos, c.pos)
 			var armoured := armoured_against(m.pos, c)
+			var resistance := maxf(0.0,5.0-Geometry.density(c.u))*0.1 if c.u.has("soldiers") else 0.0
 			var up := Terrain.height_penalty(m, c)
 			var reach := Terrain.height_reach_at(m.height)
 			var profile := m.shooting_profile
@@ -227,10 +234,12 @@ static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Di
 					cur.uphill = up
 					cur.reach = reach
 					cur.profile = profile
+					cur.resistance = resistance
 				cur.advantage = maxf(cur.advantage, bonus)
 			else:
 				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
 				h[c.id].profile = profile
+				h[c.id].resistance = resistance
 			if rec:
 				shots.append([t, m.id, c.id])
 
@@ -273,8 +282,8 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 				"s": sid,
 				"t": tid,
 				"band": b,
-				"org": adjusted.org,
-				"mor": adjusted.mor,
+				"org": adjusted.org*(1.0-hit.resistance),
+				"mor": adjusted.mor*(1.0-hit.resistance),
 				"split": split,
 				"adv": adv,
 				"cav": cav,
@@ -282,5 +291,7 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 				"up": up,
 				"armoured": armoured,
 			})
+			if armoured: report[-1]["armour"] = armour_modifier(sm.u, b)
+			if hit.resistance>0: report[-1]["density_resistance"] = hit.resistance
 			if not hit.profile.is_empty(): report[-1]["shooters"] = hit.profile
 	return report

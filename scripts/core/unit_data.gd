@@ -96,9 +96,9 @@ static func new_unit(id: int, team: String, pos: Vector2) -> Dictionary:
 		"ms_short_on": true, "ms_short_range": 6.0, "ms_short_org": 2.0, "ms_short_mor": 1.0,
 		"ms_medium_on": true, "ms_medium_range": 12.0, "ms_medium_org": 2.0, "ms_medium_mor": 0.0,
 		"ms_long_on": true, "ms_long_range": 18.0, "ms_long_org": 1.0, "ms_long_mor": 0.0,
-		"ma_short_org": 1.0, "ma_short_mor": 0.5,
-		"ma_medium_org": 1.0, "ma_medium_mor": 0.0,
-		"ma_long_org": 0.5, "ma_long_mor": 0.0,
+		"ma_short_org": -1.0, "ma_short_mor": -0.5,
+		"ma_medium_org": -1.0, "ma_medium_mor": 0.0,
+		"ma_long_org": -0.5, "ma_long_mor": 0.0,
 		"mc_short_org": 0.0, "mc_short_mor": 0.0,
 		"mc_medium_org": 0.0, "mc_medium_mor": 0.0,
 		"mc_long_org": 0.0, "mc_long_mor": 0.0,
@@ -136,7 +136,7 @@ static func unit_fields() -> Array:
 		{"t": "enum", "k": "team", "label": "Side", "opts": [["red", "Red"], ["blue", "Blue"], ["purple", "Purple"], ["green", "Green"]]},
 		{"t": "enum", "k": "branch", "label": "Type", "opts": [["infantry", "Infantry (X)"], ["cavalry", "Cavalry (diagonal)"], ["other", "Other (bar)"]]},
 		{"t": "bool", "k": "heavy", "label": "Heavy unit (unticked = light)"},
-		{"t": "bool", "k": "shielded", "label": "Shielded (takes armour-damage from shots to its front)"},
+		{"t": "bool", "k": "shielded", "label": "Shielded (armour modifier applies to frontal shots)"},
 		{"t": "enum", "k": "role", "label": "Role", "opts": [["melee", "Melee (V)"], ["missile", "Missile (T)"], ["wagon", "Supply wagon (+)"], ["commander","Commander"]]},
 		{"t": "enum", "k": "formation", "label": "Formation", "opts": [
 			["line", "Line (ordinary)"],
@@ -177,7 +177,7 @@ static func unit_fields() -> Array:
 	f.append({"t": "header", "label": "Extra damage dealt in each kind of terrain (positive = bonus, negative = penalty). This adds to whatever the terrain itself does."})
 	for t: String in TerrainData.ZONE_TYPES:
 		f.append({"t": "num", "k": "terr_%s" % t, "label": TerrainData.ZONE_NAMES[t], "step": 1.0, "min": -999})
-	f.append({"t": "header", "label": "Missile (used when Role = Missile). 'vs armour' applies to shielded blocks hit from the front, and to heavy blocks from any side. 'vs cavalry' applies to mounted blocks, on top of whichever of the other two is used"})
+	f.append({"t": "header", "label": "Missile damage. Add the armour modifier for heavy targets or frontal shield hits. Add the cavalry modifier for mounted targets. Both can apply."})
 	f.append({"t": "pair", "k": "ammo", "k2": "ammo_max", "label": "Ammo (1 is spent on any turn it fires; at 0 it cannot shoot)", "step": 1.0})
 	f.append({"t": "bool", "k": "shoot_moving", "label": "Can shoot while moving"})
 	f.append({"t": "bool", "k": "front_only", "label": "Front arc only (unticked = all round)"})
@@ -186,8 +186,8 @@ static func unit_fields() -> Array:
 		f.append({"t": "bool", "k": "ms_%s_on" % b, "label": "%s range" % bn})
 		f.append({"t": "num", "k": "ms_%s_range" % b, "label": "    reaches out to (MU)"})
 		f.append({"t": "pair", "k": "ms_%s_org" % b, "k2": "ms_%s_mor" % b, "label": "    damage (Org / Morale)", "step": 1.0, "min": -999})
-		f.append({"t": "pair", "k": "ma_%s_org" % b, "k2": "ma_%s_mor" % b, "label": "    vs armour (Org / Morale)", "step": 1.0, "min": -999})
-		f.append({"t": "pair", "k": "mc_%s_org" % b, "k2": "mc_%s_mor" % b, "label": "    vs cavalry (Org / Morale)", "step": 1.0, "min": -999})
+		f.append({"t": "pair", "k": "ma_%s_org" % b, "k2": "ma_%s_mor" % b, "label": "    vs armour modifier (Org / Morale)", "step": 1.0, "min": -999})
+		f.append({"t": "pair", "k": "mc_%s_org" % b, "k2": "mc_%s_mor" % b, "label": "    vs cavalry modifier (Org / Morale)", "step": 1.0, "min": -999})
 	f.append({"t": "header", "label": "Supply (used when Role = Supply wagon, or the block is ticked as carrying supplies). At the start of a turn, blocks within the supply radius refill their ammo; a supply block's own surplus refills beside a wagon"})
 	f.append({"t": "bool", "k": "supply", "label": "Carries supplies (a regular block can resupply others too)"})
 	f.append({"t": "num", "k": "supply_radius", "label": "Supply radius (MU)"})

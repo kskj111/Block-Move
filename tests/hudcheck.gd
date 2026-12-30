@@ -92,6 +92,20 @@ func start(main: Node, args: Dictionary):
 		hover(main,panel.cards[b])
 		await tree.process_frame
 		check(not control.menu.visible,"menu closes on exit")
+	main.side_buttons.get_child(0).pressed.emit()
+	for frame in 5: await tree.process_frame
+	check(main.play_settings.is_visible_in_tree() and not main.glossary.is_visible_in_tree() and not main.inspector.is_visible_in_tree(),"GM Play opens with options only")
+	var compact_height: float = main.side_panel.size.y
+	for enabled in [true,false]:
+		main.glossary_button.set_pressed_no_signal(enabled)
+		main.glossary_button.pressed.emit()
+		for frame in 5: await tree.process_frame
+		check(main.glossary.is_visible_in_tree()==enabled and (main.side_panel.size.y>compact_height)==enabled,"GM glossary toggle and panel size "+str(enabled))
+		if args.has("photos"):
+			await RenderingServer.frame_post_draw
+			var image: Image = main.get_viewport().get_texture().get_image()
+			image.get_region(Rect2i(image.get_width()-400,0,400,image.get_height())).save_png("res://.godot/glossary-%s.png"%enabled)
+	main.close_side.pressed.emit()
 	Game.gm_set_unit_field(a,"role","melee")
 	panel.formation.choices[2].pressed.emit()
 	check(main.board.planned_unit(a).formation=="wedge","formation order")

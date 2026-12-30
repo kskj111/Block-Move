@@ -4,6 +4,8 @@ var dest := 1
 var status := CONNECTION_CONNECTING
 var inbox := []
 var connected := {}
+# One independent sequence per role. Old marker files never reopen a peer.
+var role_ids := [2,3,4]
 var sent := {}
 var received := {}
 var channel := 0
@@ -16,6 +18,9 @@ func create_server(_port,_max) -> int:
 	return OK
 func create_client(_addr,_port) -> int:
 	uid = {"gm":2,"red":3,"blue":4}[preload("res://scripts/defs.gd").parse_args().side]
+	# A reconnect gets a fresh peer ID and packet sequence, as with ENet.
+	while FileAccess.file_exists(folder+str(uid)):
+		uid += 3
 	FileAccess.open(folder+str(uid),FileAccess.WRITE).close()
 	return OK
 func _get_unique_id(): return uid
@@ -45,7 +50,11 @@ func _put_packet_script(data):
 		sent[id]=n+1
 	return OK
 func _poll():
-	for id in ([2,3,4] if uid==1 else [1]):
+	for id in (role_ids if uid==1 else [1]):
+		if FileAccess.file_exists(folder+"closed"+str(id)):
+			if uid==1: role_ids[(id-2)%3] += 3
+			if connected.erase(id): peer_disconnected.emit(id)
+			continue
 		if not connected.has(id):
 			var path := folder+str(id) if uid==1 else folder+"ready"+str(uid)
 			if not FileAccess.file_exists(path): continue
@@ -60,7 +69,10 @@ func _poll():
 			inbox.append([id,FileAccess.get_file_as_bytes(path)])
 			DirAccess.remove_absolute(path)
 			received[id]=n+1
-func _close(): status=CONNECTION_DISCONNECTED
+func _close():
+	if status!=CONNECTION_DISCONNECTED:
+		FileAccess.open(folder+"closed"+str(uid),FileAccess.WRITE).close()
+	status=CONNECTION_DISCONNECTED
 func _disconnect_peer(_id,_force): pass
 func _is_refusing_new_connections(): return false
 func _set_refuse_new_connections(_v): pass

@@ -156,3 +156,11 @@ func set_data(d: Dictionary) -> void:
 					ob.select(i)
 					break
 	_loading = false
+
+
+func set_template_mode(active: bool) -> void:
+	for key in ["team","momentum","casualties","org","morale","stamina","ammo","surplus"]:
+		if not _ctl.has(key): continue
+		var control: Control = _ctl[key]
+		if control is SpinBox: control.editable = not active
+		elif control is OptionButton: control.disabled = active

@@ -22,7 +22,9 @@ func run(p_main: Node, args: Dictionary) -> void:
 	main = p_main
 	tree = main.get_tree()
 	port = int(args.get("port", "24567"))
-	if args.get("netcheck") == "garrison":
+	if args.get("netcheck") in ["melee","impact","frontage"]:
+		_melee_check.call_deferred(args.netcheck=="impact",args.netcheck=="frontage")
+	elif args.get("netcheck") == "garrison":
 		_garrison_check.call_deferred()
 	elif args.get("netcheck") == "sync":
 		_sync_check.call_deferred()
@@ -596,4 +598,77 @@ func _garrison_check() -> void:
 		Game.set_lock("red",true)
 		await _wait(0.5)
 	print("GARRISON %d failed" % fails)
+	tree.quit(int(fails>0))
+
+
+func _melee_check(impact: bool, diagonal: bool):
+	main.get_window().size = Vector2i(1280,720)
+	if not await _until(func(): return Game.role == "gm" and Game.state.has("units"), 8):
+		tree.quit(1)
+		return
+	Game.gm_set_auto_resolve(false)
+	var ppm: float = float(Game.state.map.w) / Game.state.map.width_mu
+	var direction := Vector2.RIGHT.rotated(deg_to_rad(-55))
+	for team in ["red","blue"]:
+		if diagonal:
+			var start := Vector2(600,445)-direction*160 if team=="red" else Vector2(600,500)
+			Game.add_unit(team,start,{"name":team,"formation":"line","role":"melee","w":4.0,"d":2.0,
+				"move":10.0,"speed":6.0,"soldiers":24,"density":3})
+			continue
+		var pos := Vector2(500,500)
+		if team == "blue": pos.x += (7 if impact else 4) * ppm
+		Game.add_unit(team,pos,{"name":team,"formation":"line","role":"melee","w":6.0,"d":4.0,
+			"charge_bonus":6.0 if impact else 0.0,
+			"brace":1.25 if team=="red" else 1.0,
+			"quality":5 if team=="red" else 3,"magnitude":3,"stamina_max":4.0})
+	var ready := await _until(func(): return Game.state.units.size()==2, 5)
+	check("two fighters spawned",ready)
+	if ready and not diagonal:
+		for u in Game.state.units.values():
+			check("brace replicated "+u.team,u.brace==(1.25 if u.team=="red" else 1.0))
+	if diagonal and ready:
+		for u in Game.state.units.values():
+			if u.team=="red":
+				Game.gm_place_units([{"id":u.id,"pos":u.pos,"rot":direction.angle()}])
+				Game.set_orders(u.id,{"steps":[{"p":u.pos+direction*200,"face":null,"back":false}]})
+	if impact and ready:
+		for u in Game.state.units.values():
+			if u.team=="red":
+				Game.set_orders(u.id,{"steps":[{"p":u.pos+Vector2.RIGHT*6*ppm,"face":null,"back":false}]})
+	if ready:
+		Game.resolve_turn()
+		ready = await _until(func(): return not Game.pending_melees().is_empty(), 10)
+		check("melee pending",ready)
+	if ready:
+		Game.select_melee(Game.pending_melees()[0].ruling_id)
+		ready = await _until(func(): return main.melee.visible, 5)
+		check("GM sees melee",ready)
+	if ready:
+		var fight := Game.selected_melee()
+		if diagonal:
+			check("red can reply after diagonal contact",fight.mutual and fight.get("front_reply",false) and
+				Game.state.units[fight.b].team=="red" and main.melee._rows.b.box.visible and main.melee._facts.text.contains("Both sides fight"))
+		for size in [Vector2i(1024,640),Vector2i(1600,900)]:
+			main.get_window().size = size
+			for i in 6: await tree.process_frame
+			check("resolution controls on screen "+str(size),main.melee.get_viewport_rect().encloses(main.melee._buttons.get_global_rect()))
+		for key in ["a","b"]:
+			var row: Dictionary = main.melee._rows[key]
+			var u: Dictionary = Game.state.units[fight[key]]
+			var result := "winning" if u.team=="red" else "losing"
+			if diagonal:
+				check("damage controls active "+u.team,row.box.is_visible_in_tree())
+				continue
+			if impact:
+				var data: Dictionary = fight.contact[u.id]
+				check("impact replicated "+u.team,data.charge>=1 if u.team=="red" else data.impact==0)
+				check("impact details "+u.team,main.melee._contact[key].text.contains("Integrity") and row.level.tooltip_text.contains("Impact"))
+				var foe: Dictionary = Game.state.units[fight["b" if key=="a" else "a"]]
+				result = Defs.DMG_LEVELS[Defs.melee_suggestion(u,foe,data).index]
+			check("suggested "+result,row.level.selected==Defs.DMG_LEVELS.find(result) and is_equal_approx(row.org.value,u["dmg_"+result+"_org"]))
+		main.melee._rows.a.org.value = 0.7
+		main.melee.refresh()
+		check("GM override retained",main.melee._rows.a.level.text=="Custom" and is_equal_approx(main.melee._rows.a.org.value,0.7))
+		main.melee._on_apply()
+		check("GM resolves melee",await _until(func(): return Game.selected_melee().is_empty(),5))
 	tree.quit(int(fails>0))

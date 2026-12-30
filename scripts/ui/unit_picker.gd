@@ -1,10 +1,15 @@
 extends VBoxContainer
 
 const Generic = preload("res://scripts/core/generic_units.gd")
+const Armies = preload("res://scripts/core/playtest_armies.gd")
 const Profile = preload("res://scripts/core/unit_profile.gd")
 const DEFAULT_PATH := "user://dot_move_units_v2.dat"
 const LEGACY_PATH := "user://dot_move_units_v1.dat"
-enum Action { OVERWRITE, REMOVE_UNIT, REMOVE_FACTION, RESTORE }
+const ARMY_REVISION := 1
+signal template_selected
+signal unit_list_changed
+var draft := {}
+enum Action { OVERWRITE, REMOVE_UNIT, REMOVE_FACTION, RESTORE, RESTORE_ARMIES }
 
 var path := ProjectSettings.globalize_path(DEFAULT_PATH)
 var legacy_path := ProjectSettings.globalize_path(LEGACY_PATH)
@@ -36,7 +41,8 @@ func _ready() -> void:
 	unit.size_flags_stretch_ratio = 1.8
 	faction.tooltip_text = "Faction"
 	unit.tooltip_text = "Choose a unit, then use Add for the desired side."
-	unit.item_selected.connect(func(_index): unit.tooltip_text = unit.text + ". Choose Add for the desired side.")
+	unit.allow_reselect = true
+	unit.item_selected.connect(choose_template)
 	faction.item_selected.connect(func(_index): refresh_units())
 	var actions := HBoxContainer.new()
 	add_child(actions)
@@ -49,6 +55,7 @@ func _ready() -> void:
 	menu.add_item("Delete faction...", Action.REMOVE_FACTION)
 	menu.add_separator()
 	menu.add_item("Restore missing playtest units...", Action.RESTORE)
+	menu.add_item("Restore Salt League and Thorn March...", Action.RESTORE_ARMIES)
 	menu.about_to_popup.connect(update_menu)
 	menu.id_pressed.connect(request_action)
 	for button: Button in [create, save, manage]:
@@ -73,6 +80,7 @@ func _ready() -> void:
 	# V1 stored only additions. V2 stores complete rosters so deleted
 	# defaults stay deleted, even when the last faction is removed.
 	var load_path := path if FileAccess.file_exists(path) else legacy_path
+	var add_armies := true
 	if FileAccess.file_exists(load_path):
 		var file := FileAccess.open(load_path, FileAccess.READ)
 		var data: Variant = file.get_var(false) if file else null
@@ -83,9 +91,15 @@ func _ready() -> void:
 					library[group].merge(data[group])
 			else:
 				library = data
+				# Older V2 files end after the dictionary. A trailing version
+				# records that the player has already received these armies.
+				add_armies = file.get_position() == file.get_length() or file.get_8() < ARMY_REVISION
 		else:
 			writable = false
 			show_error.call_deferred("Could not read the unit library. Saving is disabled to protect the file.")
+	repair_crossbows()
+	if add_armies:
+		Armies.add_missing(library)
 	refresh_factions()
 
 
@@ -118,16 +132,45 @@ func refresh_units(label := "") -> void:
 	faction.tooltip_text = "Faction: " + faction.text
 	unit.tooltip_text = "Choose a unit, then use Add for the desired side."
 	unit.disabled = library.is_empty()
+	draft = {}
 	unit.clear()
 	unit.add_item("Blank unit")
 	unit.select(0)
 	for key in roster():
 		unit.add_item(key)
 		if key == label: unit.select(unit.item_count - 1)
+	unit_list_changed.emit()
 	update_buttons()
 
 
+func repair_crossbows() -> void:
+	# Older single-rank sheets could record less than the legal block depth.
+	var sheet: Dictionary = library.get("Generic", {}).get("Levy Crossbowmen", {})
+	if sheet.get("d") is float and sheet.d > 0 and sheet.d < 0.2:
+		sheet.d = 0.2
+
+
+func choose_template(index: int) -> void:
+	if index <= 0:
+		draft = {}
+	else:
+		var block := Profile.Defs.new_unit(-1, "red", Vector2.ZERO)
+		block.merge(Profile.Soldiers.DEFAULTS)
+		if not Profile.apply(block, roster()[unit.text]):
+			draft = {}
+			show_error("Cannot load the saved stats for " + unit.text)
+			return
+		draft = block
+	template_selected.emit()
+
+
+func save_source() -> Dictionary:
+	return Game.state.units.get(source, draft)
+
+
 func profile() -> Dictionary:
+	if not draft.is_empty():
+		return Profile.capture(draft, draft.name)
 	return {} if unit.selected <= 0 else roster()[unit.text].duplicate(true)
 
 
@@ -139,7 +182,7 @@ func set_source(uid: int, editing: bool) -> void:
 
 
 func update_buttons() -> void:
-	save.disabled = create.disabled or source < 0 or library.is_empty()
+	save.disabled = create.disabled or (source < 0 and draft.is_empty()) or library.is_empty()
 	save.tooltip_text = "Select a block and a faction to save a unit." if save.disabled else "Save a fresh copy in " + faction.text
 
 
@@ -167,7 +210,7 @@ func request_action(action: int) -> void:
 	confirm.get_ok_button().text = "Delete"
 	match action:
 		Action.OVERWRITE:
-			if unit.selected <= 0 or not Game.state.units.has(source): return
+			if unit.selected <= 0 or save_source().is_empty(): return
 			save_sheet(label)
 			return
 		Action.REMOVE_UNIT:
@@ -184,6 +227,10 @@ func request_action(action: int) -> void:
 			confirm.title = "Restore playtest units"
 			confirm.get_ok_button().text = "Restore"
 			confirm.dialog_text = "Restore %d missing units in Generic? Existing units will be kept." % missing_defaults().size()
+		Action.RESTORE_ARMIES:
+			confirm.title = "Restore playtest armies"
+			confirm.get_ok_button().text = "Restore"
+			confirm.dialog_text = "Restore missing factions and units for Salt League and Thorn March? Existing units will be kept."
 		_:
 			return
 	confirm.popup_centered()
@@ -194,7 +241,7 @@ func open_prompt(for_unit: bool) -> void:
 	prompt.title = "Save unit in " + faction.text if for_unit else "New faction"
 	prompt.get_ok_button().text = "Save" if for_unit else "Create"
 	entry.placeholder_text = "Unit name" if for_unit else "Faction name"
-	entry.text = Game.state.units[source].name if for_unit else ""
+	entry.text = save_source().name if for_unit else ""
 	prompt.popup_centered()
 	entry.grab_focus()
 	entry.select_all()
@@ -218,11 +265,11 @@ func submit() -> void:
 
 
 func save_sheet(label: String) -> void:
-	if not Game.state.units.has(source) or not library.has(faction.text): return
-	var block: Dictionary = Game.state.units[source]
+	if save_source().is_empty() or not library.has(faction.text): return
+	var block: Dictionary = save_source()
 	pending = {"group":faction.text,"label":label,"sheet":Profile.capture(block,label)}
 	if roster().has(label):
-		replace.dialog_text = "Replace %s in %s with the selected block (%s)? The saved name will stay the same." % [label,faction.text,block.name]
+		replace.dialog_text = "Replace %s in %s with the current stats (%s)? The saved name will stay the same." % [label,faction.text,block.name]
 		replace.popup_centered()
 	else:
 		store_pending()
@@ -243,6 +290,9 @@ func store_pending() -> void:
 		Action.RESTORE:
 			if not updated.has(group): updated[group] = {}
 			updated[group].merge(missing_defaults())
+		Action.RESTORE_ARMIES:
+			Armies.add_missing(updated, true)
+			if not updated.has(group): group = updated.keys()[0]
 		_:
 			if not updated.has(group): updated[group] = {}
 			if label != "": updated[group][label] = pending.sheet
@@ -250,12 +300,15 @@ func store_pending() -> void:
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file:
 		file.store_var(updated)
+		file.store_8(ARMY_REVISION)
 		file.flush()
 		var error := file.get_error()
 		file.close()
 		if error == OK and DirAccess.rename_absolute(temp,path) == OK:
+			var keep_template := source < 0 and not draft.is_empty() and pending.has("sheet")
 			library = updated
 			refresh_factions(group, label)
+			if keep_template: choose_template(unit.selected)
 			return
 	show_error("Could not save the unit library to " + path)
 

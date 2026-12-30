@@ -38,6 +38,9 @@ func _unit(team: String, pos: Vector2, rot: float) -> int:
 	var id := Game.add_unit(team, pos)
 	var u: Dictionary = Game.state["units"][id]
 	u["rot"] = rot
+	if Server._sync_move_start == _blocks:
+		u["density"] = 10
+		u["rank_depth"] = 0
 	u["w"] = 6.0
 	u["d"] = 4.0
 	for k: String in ["org", "org_max", "morale", "morale_max", "stamina", "stamina_max"]:
@@ -70,12 +73,20 @@ func _wipe() -> void:
 		Game.delete_unit(uid)
 
 
+# Only legacy contact pauses, ride-bys and geometry use the block solver.
+# Use the regular soldier server for live combat, orders and casualty checks.
+func _blocks(board: Dictionary, _positions: Dictionary) -> Sim.MoveCtx:
+	var ctx := Sim.start_move(board)
+	ctx.idle_rulings = board.pause_after
+	return ctx
+
 func _go() -> void:
+	Server._sync_move_start = _blocks
 	Game.pause_action("automatic", 0, 0)
 	Game.gm_set_auto_resolve(false)
 	var units: Dictionary = Game.state["units"]
 
-	print("Leftover movement after the fighting")
+	print("Routing waits for simultaneous movement")
 	var a := _unit("red", Vector2(500, 500), 0.0)
 	var b := _unit("blue", Vector2(620, 500), PI)
 	units[b]["org"] = 5.0
@@ -84,6 +95,7 @@ func _go() -> void:
 	Game.resolve_turn()
 	var in_melee: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
 	check("the two blocks meet", in_melee, Game.state["phase"])
+	var break_position: Vector2 = units[b].pos
 	var stopped: Vector2 = units[a]["pos"]
 	check("the mover is held up short of its checkpoint", stopped.x < 560.0 and stopped.x >= 520.0, str(stopped))
 	_resolve_first({"a_org": 20.0, "a_mor": 20.0, "a_lvl": "overwhelming",
@@ -93,12 +105,9 @@ func _go() -> void:
 		float(units[a]["stamina"]) == 100.0 and int(units[a]["fight_turns"]) == 1,
 		str([float(units[a]["stamina"]), int(units[a]["fight_turns"])]))
 	await _until(func() -> bool: return Game.state["phase"] != "move", 12.0)
-	check("the turn goes on to the pursuit step", Game.state["phase"] == "pursue", Game.state["phase"])
 	var moved_on: bool = await _until(func() -> bool: return Game.state["phase"] != "pursue", 25.0)
-	check("the pursuit plays out", moved_on, Game.state["phase"])
-	check("the held-up block carried on once the way was clear",
-		units[a]["pos"].x > stopped.x + 20.0, "%s -> %s" % [stopped, units[a]["pos"]])
-	check("and the broken block ran", units[b]["pos"].x > 620.0, str(units[b]["pos"]))
+	check("post-melee movement finishes", moved_on, Game.state["phase"])
+	check("broken block does not get an immediate flight move", units[b].pos.is_equal_approx(break_position), str(units[b].pos))
 	if Game.state["phase"] == "melee":
 		_resolve_first({"skip": true})
 	if Game.state["phase"] == "recover":
@@ -132,6 +141,7 @@ func _go() -> void:
 	if Game.state["phase"] == "recover":
 		Game.apply_recovery([])
 
+	Server._sync_move_start = Server.MoveJob.start
 	print("Formations")
 	_to_plot()
 	_wipe()
@@ -269,6 +279,7 @@ func _go() -> void:
 	check("and rode on until its movement was gone",
 		float(Game.state["units"][rider]["pos"].x) > 1150.0, str(Game.state["units"][rider]["pos"]))
 
+	Server._sync_move_start = _blocks
 	print("Ride by across an enemy front")
 	_to_plot()
 	_wipe()
@@ -281,6 +292,7 @@ func _go() -> void:
 	var passed := await _until(func() -> bool: return Game.state.units[guard].org < 100.0, 8.0)
 	check("ride by and retaliation apply once to organization", passed and Game.state.units[guard].org == 98.0 and Game.state.units[skirmisher].org == 97.0)
 
+	Server._sync_move_start = Server.MoveJob.start
 	print("Terrain markers")
 	_to_plot()
 	var marker_path := (OS.get_environment("BLOCKMOVE_TEST_DIR") if OS.has_environment("BLOCKMOVE_TEST_DIR") else OS.get_user_data_dir()).path_join("flowcheck_markers.png")
@@ -372,13 +384,13 @@ func _go() -> void:
 	_wipe()
 	var foot := _unit("red", Vector2(500, 500), 0.0)
 	var horse := _unit("blue", Vector2(900, 500), PI)
-	Game.set_formation(foot, "square")
+	Game.gm_set_unit_field(foot, "formation", "square")
 	check("a formation can be set on a block",
 		str(Game.state["units"][foot]["formation"]) == "square", str(Game.state["units"][foot]["formation"]))
 	check("and the log records it", "square formation" in "\n".join(Game.state["log"]), str(Game.state["log"].back()))
-	Game.set_formation(foot, "rubbish")
+	Game.gm_set_unit_field(foot, "formation", "rubbish")
 	check("and nonsense is refused", str(Game.state["units"][foot]["formation"]) == "square", str(Game.state["units"][foot]["formation"]))
-	Game.set_formation(horse, "wedge")
+	Game.gm_set_unit_field(horse, "formation", "wedge")
 	check("any block can take a formation",
 		str(Game.state["units"][horse]["formation"]) == "wedge", str(Game.state["units"][horse]["formation"]))
 
@@ -423,6 +435,9 @@ func _go() -> void:
 		var cancelled_survivor: int = first["b"]
 		units[cancelled_survivor]["org"] = 90.0
 		Game.delete_unit(first["a"])
+		check("plot-only deletion refused during melee", units.has(first.a))
+		Server._remove_unit(first.a)
+		Server._seek_melee(Game.state.eng_index)
 		check("a cancelled fight leaves its other participant eligible for recovery",
 			Game.state["phase"] == "recover" and Game.state["recovery"].any(
 				func(row: Dictionary) -> bool: return row["id"] == cancelled_survivor))
@@ -453,6 +468,7 @@ func _go() -> void:
 
 	await _check_moving_fire()
 	await _check_two_pauses()
+	Server._sync_move_start = _blocks
 	await _check_contact_pauses()
 	await _check_pursuit_pause()
 	_check_volleys()
@@ -489,192 +505,77 @@ func _go() -> void:
 		and base_fights[0].b == defending_wedge and base_fights[0].kind == "rear"
 		and not base_fights[0].mutual and not base_fights[0].get("overrun", false), str(base_fights))
 
-	print("A wedge that pierces a rear")
+	# The solver still supports wedge permissions. The live server uses melee.
 	_to_plot()
-	_wipe()
-	var piercer := _unit("red", Vector2(500, 500), 0.0)
-	Game.state["units"][piercer]["formation"] = "wedge"
-	Game.state["units"][piercer]["move"] = 30.0
-	_unit("blue", Vector2(700, 500), 0.0)
-	_order(piercer, Vector2(1200, 500))
-	Game.resolve_turn()
-	# A wedge is held at the block until the Game Master rules it through.
-	await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 20.0)
-	if Game.state["phase"] == "breakthrough":
-		Game.apply_breakthrough({"through": true, "skip": true})
-	var clashed: bool = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
-	check("the wedge comes to blows", clashed, Game.state["phase"])
-	var rear_fight: Dictionary = {}
-	for e: Dictionary in Game.state["engagements"]:
-		if int(e["a"]) == piercer or int(e["b"]) == piercer:
-			rear_fight = e
-	check("a wedge that drove clean through a rear still fights it",
-		not rear_fight.is_empty(), str(Game.state["engagements"]))
-	check("and it is a one-sided rear attack, with the wedge as the striker",
-		str(rear_fight.get("kind", "")) == "rear" and int(rear_fight.get("a", 0)) == piercer
-			and not bool(rear_fight.get("mutual", true)),
-		str(rear_fight))
-	check("rear attack waits for a ruling before crossing", Game.state["units"][piercer]["pos"].x < 700.0)
-	_resolve_first({"skip": true})
-	await _until(func() -> bool: return Game.state["phase"] != "move", 20.0)
-	check("it really did come out the far side",
-		float(Game.state["units"][piercer]["pos"].x) > 740.0, str(Game.state["units"][piercer]["pos"]))
-	if Game.state["phase"] == "melee":
-		_resolve_first({"skip": true})
+	for facing in [0.0, PI]:
+		for through in [false, true]:
+			_wipe()
+			var wedge := _unit("red",Vector2(500,500),0)
+			var wall := _unit("blue",Vector2(700,500),facing)
+			units[wedge].merge({"formation":"wedge","move":30.0},true)
+			# A fresh infantry front costs more than 30 MU. Use cavalry
+			# for the traversal test and infantry for the refusal.
+			if through: units[wall].branch = "cavalry"
+			if facing==PI and not through:
+				units[wall].merge({"density":9.0,"heavy":true},true)
+			_order(wedge,Vector2(1100,500))
+			var ctx := Sim.start_move(Game.state.duplicate(true))
+			var held := Sim.step_move(ctx,true)
+			var key := Sim.Movement._break_key(wedge,wall)
+			var ask: Dictionary = held.attempts.get(key,{})
+			var at_block: Vector2 = held.final[wedge].pos
+			check("block solver holds the wedge at contact",held.get("held",false) and at_block.x>560 and at_block.x<660,str(at_block))
+			check("ruling identifies both units",ask.get("a")==wedge and ask.get("b")==wall)
+			if units[wall].heavy:
+				var weight := Sim.breakthrough_weight(units[wall],units[wedge],true)
+				var cost := Sim.breakthrough_cost(units[wedge],units[wall],true)
+				check("heavy infantry doubles defensive weight after density bonus",ask.get("doubled",false) and weight==636 and cost==636-Sim.breakthrough_weight(units[wedge],units[wall]) and cost>0)
+			ctx.wd.rulings[key] = "through" if through else "stop"
+			var clash := Sim.step_move(ctx,true)
+			var pair := Server._pair_key(wedge,wall)
+			check("one melee before crossing",clash.get("contacts",{}).size()==1 and clash.contacts.has(pair))
+			ctx.fought[pair] = true
+			var result := Sim.step_move(ctx,true)
+			check("resolved wedge never fights the same pair twice",not result.has("contacts"))
+			check("wedge crosses only with permission",result.final[wedge].pos.x>740 if through else result.final[wedge].pos.x<680,str(result.final[wedge].pos))
 
-	print("A wedge that stops against a front")
-	_to_plot()
-	_wipe()
-	var stopper := _unit("red", Vector2(500, 500), 0.0)
-	Game.state["units"][stopper]["formation"] = "wedge"
-	Game.state["units"][stopper]["move"] = 30.0
-	_unit("blue", Vector2(700, 500), PI)
-	_order(stopper, Vector2(1200, 500))
-	Game.resolve_turn()
-	await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 20.0)
-	if Game.state["phase"] == "breakthrough":
-		Game.apply_breakthrough({"through": true, "skip": true})
-	clashed = await _until(func() -> bool: return Game.state["phase"] == "melee", 20.0)
-	var its_fights := 0
-	for e: Dictionary in Game.state["engagements"]:
-		if int(e["a"]) == stopper or int(e["b"]) == stopper:
-			its_fights += 1
-	check("a wedge held against a front gives one fight, not two",
-		clashed and its_fights == 1, str(Game.state["engagements"]))
-	check("and it is fought front to front, both ways",
-		Game.state["engagements"].size() == 1 and bool(Game.state["engagements"][0]["mutual"])
-			and str(Game.state["engagements"][0]["kind"]) == "front",
-		str(Game.state["engagements"]))
-
-	print("Breakthroughs")
-	_to_plot()
-	_wipe()
-	var breach := _unit("red", Vector2(500, 500), 0.0)
-	Game.state["units"][breach]["formation"] = "wedge"
-	Game.state["units"][breach]["move"] = 30.0
-	var wall := _unit("blue", Vector2(700, 500), PI)
-	Game.state["units"][wall]["density"] = 9.0
-	Game.state["units"][wall]["heavy"] = true
-	_order(breach, Vector2(1200, 500))
-	Game.resolve_turn()
-	var asked: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
-	check("the movement stops and asks the Game Master", asked, Game.state["phase"])
-	var ask: Dictionary = Game.state.get("ask", {})
-	check("heavy infantry doubles full defensive weight after density bonus", ask.get("doubled", false) and ask.b_weight == 636.0 and ask.cost == 636.0 - ask.a_weight, str(ask))
-	check("and the question names both blocks, with what it will cost",
-		not ask.is_empty() and int(ask.get("a", -1)) == breach and int(ask.get("b", -1)) == wall
-			and float(ask.get("cost", 0.0)) > 0.0, str(ask))
-	check("the wedge is held short of the block",
-		Game.state["units"][breach]["pos"].x < 660.0, str(Game.state["units"][breach]["pos"]))
-	# While the screen is up the wedge must sit where it actually got to, not
-	# back at the spot it started the move from.
-	check("and it sits where it got to, not back where it started",
-		Game.state["units"][breach]["pos"].x > 560.0, str(Game.state["units"][breach]["pos"]))
-	Game.apply_breakthrough({"through": false, "skip": true})
-	asked = await _until(func() -> bool: return Game.state["phase"] == "melee", 25.0)
-	check("ruled against, the turn goes on to the melee", asked, Game.state["phase"])
-	check("and the wedge never got past the block",
-		Game.state["units"][breach]["pos"].x < 680.0, str(Game.state["units"][breach]["pos"]))
-	if Game.state["phase"] == "melee":
-		_resolve_first({"skip": true})
-	if Game.state["phase"] == "recover":
-		Game.apply_recovery([])
-
-	_to_plot()
-	_wipe()
-	var charger := _unit("red", Vector2(300, 500), 0.0)
-	Game.state["units"][charger]["formation"] = "wedge"
-	Game.state["units"][charger]["branch"] = "cavalry"
-	Game.state["units"][charger]["move"] = 30.0
-	Game.state["units"][charger]["speed"] = 6.0
-	var obstacle := _unit("blue", Vector2(700, 500), PI)
-	# Keep this traversal test independent of the infantry front bonus.
-	Game.state["units"][obstacle]["branch"] = "cavalry"
-	_order(charger, Vector2(1300, 500))
-	Game.resolve_turn()
-	asked = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
-	check("a cavalry wedge is held at the block as well", asked, Game.state["phase"])
-	# The map must play the movement out to where the wedge is held, hold it
-	# there while the screen is up, and carry on from that spot when the ruling
-	# comes back - not snap back and start the move over.
-	var board: Node = main.board
-	var was_at := 0.0
-	if board != null:
-		var played: bool = await _until(func() -> bool:
-			return float(board._tl_t) >= float(board._tl.get("duration", 0.0)), 30.0)
-		check("the movement plays out to where the wedge is held", played,
-			"%s of %s" % [board._tl_t, board._tl.get("duration", 0.0)])
+	Server._sync_move_start = Server.MoveJob.start
+	for scenario in ["rear","front","pass","break"]:
+		_to_plot()
+		_wipe()
+		var rider_id := _unit("red",Vector2(300,500),0)
+		var defender := _unit("blue",Vector2(700,500),0 if scenario=="rear" else PI)
+		var cavalry: Dictionary = units[rider_id]
+		cavalry.merge({"formation":"wedge","branch":"cavalry","move":30.0,"speed":6.0},true)
+		if scenario=="pass":
+			cavalry.mass = 12.0
+			units[defender].mass = 1.0
+		if scenario in ["rear","front"]: units[defender].mass = 15.0
+		_order(rider_id,Vector2(760 if scenario=="rear" else 1300,500))
+		Game.resolve_turn()
+		var contact := await _until(func(): return Game.state.phase=="melee",25)
+		var pending := Game.pending_melees()
+		check("soldier wedge gets one GM ruling: "+scenario,contact and pending.size()==1)
+		if pending.size()!=1: continue
+		var fight: Dictionary = pending[0]
+		var at_block: Vector2 = cavalry.pos
+		check("wedge contact uses soldier evidence",fight.has("ranks") and fight.a==rider_id and fight.b==defender and at_block.x>450,str(fight))
+		if scenario=="rear":
+			check("ordinary rear approach stays one-sided",fight.kind=="rear" and not fight.mutual,str(fight.kind))
+		else:
+			check("frontal wedge allows a reply",fight.kind=="front" and fight.mutual,str(fight.kind))
+		if scenario=="pass":
+			check("cavalry crossed and recorded its run",at_block.x>units[defender].pos.x and cavalry.run_mu>0,str(at_block))
 		await tree.create_timer(2.5).timeout
-		var held_at: Array = board._pose(charger)
-		check("and the map holds it there while the screen is up",
-			board.playing and held_at[0].x > 450.0,
-			"playing %s at %s, from 300" % [board.playing, held_at[0]])
-		was_at = float(board._tl_t)
-	Game.apply_breakthrough({"through": true, "skip": false,
-		"a_org": 2.0, "a_mor": 0.0, "b_org": 1.0, "b_mor": 0.0})
-	var carried_on: bool = await _until(func() -> bool: return Game.state["phase"] != "breakthrough", 25.0)
-	check("ruled through, the movement carries on", carried_on, Game.state["phase"])
-	if board != null:
-		check("and the animation carries on from where it was held, not from the start",
-			float(board._tl_t) >= was_at - 0.2, "t %s -> %s" % [was_at, board._tl_t])
-	check("and the block took the damage the Game Master set",
-		float(Game.state["units"][obstacle]["org"]) < float(Game.state["units"][obstacle]["org_max"]),
-		str(Game.state["units"][obstacle]["org"]))
-	check("the wedge took its share too",
-		float(Game.state["units"][charger]["org"]) < float(Game.state["units"][charger]["org_max"]),
-		str(Game.state["units"][charger]["org"]))
-	# The movement only lands on the block once the phase is over, so wait for
-	# that before reading where it got to.
-	var contact := await _until(func() -> bool: return Game.state["phase"] == "melee", 15.0)
-	check("wedge pauses for melee after breakthrough", contact and Game.state.get("movement_paused", false))
-	_resolve_first({"skip": true})
-	var run_recorded: bool = await _until(func() -> bool: return float(Game.state["units"][charger].get("run_mu", 0.0)) > 0.0, 30.0)
-	check("and its run of continuous movement is recorded", run_recorded,
-		str(Game.state["units"][charger].get("run_mu")))
-	check("and it came out the far side of the block rather than stopping in it",
-		Game.state["units"][charger]["pos"].x > Game.state["units"][obstacle]["pos"].x,
-		"%s vs %s" % [Game.state["units"][charger]["pos"], Game.state["units"][obstacle]["pos"]])
-	if Game.state["phase"] == "melee":
-		_resolve_first({"skip": true})
-	if Game.state["phase"] == "recover":
-		Game.apply_recovery([])
-
-	# A wedge broken by what it took on the breakthrough screen holds the ground
-	# it reached. It must not be run back to where it started the move and sent
-	# off from there.
-	_to_plot()
-	_wipe()
-	var breaker := _unit("red", Vector2(300, 500), 0.0)
-	Game.state["units"][breaker]["formation"] = "wedge"
-	Game.state["units"][breaker]["branch"] = "cavalry"
-	Game.state["units"][breaker]["move"] = 30.0
-	Game.state["units"][breaker]["speed"] = 6.0
-	_unit("blue", Vector2(700, 500), PI)
-	_order(breaker, Vector2(1300, 500))
-	Game.resolve_turn()
-	var to_break: bool = await _until(func() -> bool: return Game.state["phase"] == "breakthrough", 25.0)
-	check("a wedge is held at the block, to be broken on", to_break, Game.state["phase"])
-	var at_block: Vector2 = Game.state["units"][breaker]["pos"]
-	check("and it is drawn where it got to", at_block.x > 450.0, str(at_block))
-	# The block deals enough to break the wedge outright: morale to nothing.
-	Game.apply_breakthrough({"through": false, "skip": false,
-		"a_org": 0.0, "a_mor": 0.0, "b_org": 0.0, "b_mor": 100.0})
-	var went_on: bool = await _until(func() -> bool:
-		return Game.state["phase"] in ["melee", "recover", "plot"], 25.0)
-	check("ruled against and broken, the turn goes on", went_on, Game.state["phase"])
-	check("the wedge is broken", Defs.is_routing(Game.state["units"][breaker]),
-		str(Game.state["units"][breaker]["org"]))
-	check("and it holds the ground it reached, not back where it started the move",
-		absf(Game.state["units"][breaker]["pos"].x - at_block.x) < 40.0,
-		"%s, held at %s" % [Game.state["units"][breaker]["pos"], at_block])
-	if board != null:
-		var drawn: Array = board._pose(breaker)
-		check("and the map keeps it there rather than snapping it back",
-			absf(drawn[0].x - at_block.x) < 40.0, "%s, held at %s" % [drawn[0], at_block])
-	if Game.state["phase"] == "melee":
-		_resolve_first({"skip": true})
-	if Game.state["phase"] == "recover":
-		Game.apply_recovery([])
+		check("board holds pose while waiting for GM",Game.state.phase=="melee" and main.board._pose(rider_id)[0].distance_to(at_block)<1)
+		_resolve_first({"a_org":2.0,"a_mor":0.0,"b_org":1.0,"b_mor":100.0 if scenario=="break" else 0.0})
+		check("damage lands once on defender",units[defender].org==98.0)
+		check("only mutual combat damages wedge",cavalry.org==(100.0 if scenario=="rear" else 99.0))
+		if scenario=="break":
+			check("wedge broken by GM ruling",Defs.is_routing(cavalry))
+			check("broken wedge holds position on board and in state",cavalry.pos==at_block and main.board._pose(rider_id)[0].distance_to(at_block)<1)
+		check("ruling resumes without repeating contact",await _until(func(): return Game.state.phase in ["recover","plot"],15))
+		if Game.state.phase=="recover": Game.apply_recovery([])
 
 	print("Casualty markers")
 	_to_plot()
@@ -705,13 +606,11 @@ func _go() -> void:
 	Server._take_casualty(victim, "morale gone")
 	check("a marker for morale is tallied as well",
 		int(units[victim]["casualties"]) == mark_before + 1, str(units[victim]["casualties"]))
-	var cas_w := float(units[victim]["w"])
-	var cas_d := float(units[victim]["d"])
+	var base := int(units[victim].marker_base)
 	Server._take_casualty(victim, "made to fight while routing")
 	check("reaching the magnitude cuts the block down by a quarter",
-		absf(float(units[victim]["w"]) - cas_w * 0.75) < 0.001
-			and absf(float(units[victim]["d"]) - cas_d * 0.75) < 0.001,
-		"%s x %s -> %s x %s" % [cas_w, cas_d, units[victim]["w"], units[victim]["d"]])
+		units[victim].soldiers == base - roundi(base * 0.25),
+		str(units[victim].soldiers))
 	check("and the tally starts again from nothing",
 		int(units[victim]["casualties"]) == 0, str(units[victim]["casualties"]))
 	check("and the magnitude falls with the size, so the next one comes sooner",
@@ -858,9 +757,12 @@ func _check_moving_fire() -> void:
 		rows[0]["org"] = 100 if lethal else 1
 		rows[0]["mor"] = 100 if outcome == "rout" else 0
 		var stopped_at: Vector2 = units[target]["pos"]
+		var before_shot: float = Server._move_ctx.by_id[target].moved
 		Game.apply_missile(rows)
 		if outcome == "rout":
-			check("routing cancels remaining movement", Server._move_ctx.by_id[target].halted and units[target]["pos"] == stopped_at)
+			var halted: Sim.Mover = Server._move_ctx.by_id[target]
+			check("routing cancels remaining movement", halted.halted and halted.done and halted.moved == before_shot and units[target].morale == 0)
+			check("survivors stay at impact after closing ranks", units[target].pos.distance_to(stopped_at) < ppm)
 			Game.abort_to_plot()
 			continue
 		if lethal:

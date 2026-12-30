@@ -31,7 +31,6 @@ func bind_board(board: Dictionary, publish: bool) -> void:
 	ctx.wd.units = board.units
 	ctx.wd.allies = board.allies
 	ctx.wd.rulings = board.breakthroughs
-	if ctx.wd.asks: ctx.orders = board.orders
 	ctx.fought = board.fought
 
 

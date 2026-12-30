@@ -19,7 +19,7 @@ static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = f
 	if float(u.get("ammo", 0.0)) <= 0.0:
 		return false
 	var o: Dictionary = orders.get(int(u.get("id", -1)), {})
-	var fire: Dictionary = o.get("fire", {})
+	var fire: Dictionary = o.get("received",o).get("fire", {})
 	return str(fire.get("mode", "none")) != "none"
 
 

@@ -39,6 +39,7 @@ static func apply(unit: Dictionary, sheet: Dictionary) -> bool:
 	if not sheet.get("role") is String or not sheet.get("formation") is String:
 		return false
 	var allowed := fields(sheet.role, sheet.formation)
+	unit.charge_bonus = Soldiers.Impact.BONUS.get(sheet.name,0.0)
 	if sheet.role == "commander":
 		Defs.apply_unit_field(unit,"role","commander")
 	for key in sheet:

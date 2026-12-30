@@ -1,5 +1,6 @@
 extends RefCounted
 const Fragments = preload("../simulation/fragments.gd")
+const Formation = preload("../simulation/formation.gd")
 
 # Always filter before serializing. Clients never simulate or receive hidden units.
 static func visible(frame: Dictionary, allowed: Dictionary) -> Dictionary:
@@ -83,7 +84,7 @@ static func serialize(timeline: Dictionary, limit := 64*1024*1024-4) -> PackedBy
 
 # A saved layout is reusable only if the solver's slot and radius checks
 # also pass. Validate indices before it can be used by the solver or board.
-static func restore_positions(saved: Dictionary, units: Dictionary) -> Dictionary:
+static func restore_positions(saved: Dictionary, units: Dictionary, ppm := 1.0) -> Dictionary:
 	var result := {}
 	for uid in units:
 		var row: Variant = saved.get(uid)
@@ -100,8 +101,11 @@ static func restore_positions(saved: Dictionary, units: Dictionary) -> Dictionar
 			result[uid] = {"slots":row.slots,"offsets":row.offsets,"r":row.r,"loose":row.get("loose")==true}
 			if Fragments.valid(row.get("physical"),row.slots.size()):
 				var data: Dictionary = row.physical
-				var g := {"n":row.slots.size(),"pitch":row.r*2,"spots":row.slots,"widths":[],
-					"physical":{"main":data.main,"clock":data.clock,"ages":data.ages,"labels":data.labels}}
+				# Disc diameter no longer encodes spacing. Rebuild with the
+				# same pitch and rank widths as the live soldier solver.
+				var g := Formation.layout(units[uid],ppm)
+				g.n = row.slots.size()
+				g.physical = {"main":data.main,"clock":data.clock,"ages":data.ages,"labels":data.labels}
 				var points := PackedVector2Array()
 				for offset in row.offsets: points.append(units[uid].pos+offset.rotated(units[uid].rot))
 				if data.get("separation") is Dictionary:

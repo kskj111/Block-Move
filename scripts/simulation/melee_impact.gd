@@ -1,0 +1,45 @@
+extends RefCounted
+
+const BONUS := {"Heavy Cavalry":5.0, "Light Cavalry":2.0, "Levy Shock Infantry":3.0, "Levy Footmen":1.0}
+const STATES := ["Ordered", "Strained", "Disordered", "Disrupted", "Shattered"]
+
+
+# Remove the common translation. A figure four diameters away from its
+# assigned place contributes zero, without one straggler sinking the line.
+static func integrity(points: PackedVector2Array, slots: PackedVector2Array, g: Dictionary, facing: float) -> int:
+	if g.has("cells") or g.n < 2: return 100
+	var offset := Vector2.ZERO
+	for i in range(g.start,g.start+g.n):
+		offset += points[i] - slots[i].rotated(facing)
+	offset /= g.n
+	var loss := 0.0
+	var limit := maxf(8.0*g.r,0.001)
+	for i in range(g.start,g.start+g.n):
+		loss += minf(1.0,points[i].distance_to(offset+slots[i].rotated(facing))/limit)
+	return clampi(roundi(100.0*(1.0-loss/g.n)),0,100)
+
+
+static func condition(percent: int) -> int:
+	if percent >= 90: return 0
+	if percent >= 75: return 1
+	if percent >= 50: return 2
+	if percent >= 25: return 3
+	return 4
+
+
+static func opening(momentum: float, bonus: float, advancing: bool) -> Dictionary:
+	return {"momentum":momentum, "bonus":bonus if advancing else 0.0,
+		"impact":momentum+bonus if advancing else 0.0, "advancing":advancing}
+
+
+static func report(start: Dictionary, opposing: Dictionary, percent: int, contacts: Array) -> Dictionary:
+	var lead: float = start.impact - opposing.impact
+	var band := condition(percent)
+	var result := start.duplicate()
+	result.integrity = percent
+	result.condition = STATES[band]
+	result.formation = mini(0,1-band)
+	result.charge = 3 if lead >= 20 else (2 if lead >= 10 else (1 if lead >= 5 else 0))
+	# Contacts are counted on the receiving unit. Informational only.
+	result.pressure = contacts[0]+2*(contacts[1]+contacts[2])+3*contacts[3]
+	return result

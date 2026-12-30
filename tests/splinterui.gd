@@ -23,6 +23,11 @@ func start(main: Node):
 	check(not Server.Soldiers.Splinters.related(Server.state.units[ids[1]],Server.state.units[copy]),"a GM duplicate has no family privileges")
 	Server.set_orders(1,copy,{"steps":[{"p":Vector2.ZERO,"regroup":true}],"reform_target_id":ids[1]})
 	check(not Server.get_orders(copy).has("reform_target_id"),"server rejects unrelated merge")
+	main.board.select_many([ids[0],copy],false)
+	var at: Vector2 = main.board.get_canvas_transform()*Game.state.units[ids[0]].pos
+	var menu = main.board._alter_menu
+	check(main.board._order_menu(at) and menu.item_count==1 and menu.get_item_text(0)=="Inspect","unrelated selection cannot Reform")
+	menu.hide()
 	Server.delete_unit(1,copy)
 	Server.state.units[ids[2]].morale = 0.0
 	main.board.select(ids[0])
@@ -35,6 +40,16 @@ func start(main: Node):
 	check(ids.all(func(id):return Game.get_orders(id).get("reform_target_id")==ids[1]),"one selection rallies family")
 	main.reform_button.pressed.emit()
 	check(ids.all(func(id):return Game.get_orders(id).steps.is_empty()),"cancel all")
+	main.board.select_many(ids.slice(0,2),false)
+	for title in ["Reform","Cancel Reform"]:
+		main.board._right_press(at)
+		main.board._drag_end()
+		check(menu.visible and menu.item_count==2 and menu.get_item_text(1)==title,"right-click "+title)
+		menu.hide()
+		menu.id_pressed.emit(main.board.REFORM)
+		if title=="Reform":
+			check(Game.get_orders(ids[1]).get("reform_target_id")==ids[0] and Game.get_orders(ids[2]).steps.is_empty(),"clicked rally point and selected siblings only")
+	check(ids.all(func(id):return Game.get_orders(id).steps.is_empty()),"right-click cancellation")
 	main.board.select_many(ids.slice(0,2),false)
 	main.reform_button.pressed.emit()
 	check(Game.get_orders(ids[0]).get("reform_target_id")==ids[1] and Game.get_orders(ids[2]).steps.is_empty(),"partial selection")

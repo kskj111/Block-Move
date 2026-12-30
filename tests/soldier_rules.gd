@@ -120,7 +120,23 @@ func check_runs():
 	verify(loose_seen and not plain.ranks.history[-1][1].loose,"Faceless rush scatters and rallies")
 	verify(plain.by_id[1].pos.distance_to(Vector2(780,500))<1 and absf(plain.by_id[1].rot-0.5)<1e-6,"Faceless rush keeps heading")
 
+func check_diagonal_reply():
+	var st := Defs.new_state()
+	var direction := Vector2.RIGHT.rotated(deg_to_rad(-55))
+	var red := place(st,"red",Vector2(600,445)-direction*160,direction.angle())
+	var blue := place(st,"blue",Vector2(600,500),PI)
+	for u in [red,blue]:
+		u.merge(Ranks.DEFAULTS)
+		u.merge({"move":10.0,"speed":6.0,"soldiers":24,"w":4.0,"d":2.0,"density":3},true)
+	st.orders[red.id] = {"steps":[{"p":red.pos+direction*200,"back":false,"face":null}]}
+	var run = solve(st).ranks
+	var fights: Array = run.reports(st)
+	verify(fights.size()==1 and fights[0].b==red.id and fights[0].mutual and fights[0].get("front_reply",false),
+		"diagonal march opens on the side then establishes a fighting front")
+
+
 func _init():
+	check_diagonal_reply()
 	check_runs()
 	check_legacy()
 	check_visibility()
@@ -150,6 +166,23 @@ func _init():
 	verify(run.history.back()[red.id].counts==[6,0,0,0],"Default two ranks")
 	verify(run.history.back()[enemy.id].counts==[3,0,0,0],"Independent allowance")
 	verify(run.reports(st)[0].ranks[red.id]==[6,0,0,0],"GM includes support")
+	# Reproduce a diagonal approach with an initial side contact. Only the
+	# contact tallies are known from the screenshot, not the original orders.
+	var encounter: Dictionary = run.fights.values()[0]
+	encounter.opening = {red.id:[0,0,1,0],enemy.id:[1,0,0,0]}
+	encounter.rows = {red.id:[8,0,3,0],enemy.id:[3,0,3,0]}
+	var ruling: Dictionary = run.reports(st)[0]
+	verify(ruling.mutual and ruling.kind=="front" and ruling.front_reply and ruling.b==red.id,"8 front vs 3 side lets red reply")
+	encounter.opening = {red.id:[1,0,0,0],enemy.id:[0,1,0,0]}
+	ruling = run.reports(st)[0]
+	verify(ruling.mutual and ruling.front_reply and ruling.b==enemy.id,"3 front vs 3 side lets blue reply")
+	encounter.rows[enemy.id] = [1,2,1,0]
+	ruling = run.reports(st)[0]
+	verify(not ruling.mutual and ruling.kind=="flank" and ruling.a==red.id,"minor front contact preserves flank")
+	encounter.opening[enemy.id] = [0,0,0,1]
+	encounter.rows[enemy.id] = [0,0,0,4]
+	ruling = run.reports(st)[0]
+	verify(not ruling.mutual and ruling.kind=="rear","rear remains one-sided")
 	red.fighting_ranks = 3
 	verify(solve(st).ranks.history.back()[red.id].counts==[9,0,0,0],"Three ranks through two friendly links")
 	red.rot = PI/2
