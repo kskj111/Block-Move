@@ -25,6 +25,7 @@ func clash(level: int, single: bool, attack_density := 10) -> float:
 		b.merge({"soldiers":1,"rank_depth":1,"w":0.15,"d":0.15},true)
 	st.units = {1:a,2:b}
 	st.orders[1] = {"steps":[{"p":Vector2(1050,600),"face":null,"back":false}]}
+	st.orders[2] = {"steps":[{"p":b.pos,"face":null,"back":false,"brace_order":true}]}
 	var ctx := Sim.start_move(st)
 	ctx.ranks = Soldiers.new()
 	ctx.ranks.setup(ctx)
@@ -61,6 +62,8 @@ func clash(level: int, single: bool, attack_density := 10) -> float:
 func _init():
 	for level in 11:
 		var body := {"fill":level/10.0,"power":100.0,"march":0.0}
+		check(is_equal_approx(Soldiers._file_force(body,30,1,true),8.0*level),"unpaid stationary resistance")
+		body.brace = Soldiers.DEFAULT_BRACE
 		check(is_equal_approx(Soldiers._file_force(body,30,1,true),11.0*level),"braced resistance "+str(level))
 		body.brace = 0.0
 		check(is_equal_approx(Soldiers._file_force(body,30,1,true),8.0*level),"zero brace retains ordinary support")

@@ -128,8 +128,12 @@ static func start_move(state: Dictionary) -> MoveCtx:
 				m = Movement.make_rout_mover(ctx.wd, state["units"], u)
 		elif Geometry.is_square(u):
 			var square_steps := []
+			var planned: Array = ctx.orders.get(uid,{}).get("steps",[])
 			if u.has("square_pitch") and state.get("welds",[]).is_empty():
-				square_steps = Soldiers.square_orders(u,ctx.orders.get(uid,{}).get("steps",[]))
+				square_steps = Soldiers.square_orders(u,planned)
+			elif not planned.is_empty() and planned[0].has("brace_order"):
+				# Legacy squares hold position but can still pay for support.
+				square_steps = [planned[0]]
 			m = Movement.make_mover(ctx.wd, u, square_steps)
 		else:
 			var o: Dictionary = ctx.orders.get(uid, {})

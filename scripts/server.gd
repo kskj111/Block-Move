@@ -101,6 +101,7 @@ func _exit_tree() -> void:
 
 var _segment := {}
 var _remaining_budget := {}
+var _paid_brace := {}
 var _continuation := ""
 var _allowances := {}
 var _pause_serial := 0
@@ -206,6 +207,7 @@ func _reset_runtime() -> void:
 	_views.clear()
 	_revisions.clear()
 	_remaining_budget.clear()
+	_paid_brace.clear()
 	_marched.clear()
 	_segment = {}
 	_continuation = ""
@@ -840,10 +842,12 @@ func _hold(next: String) -> void:
 	state["pause_id"] = _pause_serial
 	state["editing"] = {}
 	state["budgets"] = {}
+	state.brace_paid = {}
 	if _move_ctx != null:
 		for m: Sim.Mover in _move_ctx.movers:
 			if state["units"].has(m.id) and not m.rout and not m.joined and not Defs.is_routing(m.u):
 				state["budgets"][m.id] = m.budget
+				if m.paid.has("brace"): state.brace_paid[m.id] = true
 
 
 func _resume_game() -> void:
@@ -863,6 +867,7 @@ func _resume_game() -> void:
 	_continuation = ""
 	state["editing"] = {}
 	state["budgets"] = {}
+	state.erase("brace_paid")
 	state["movement_paused"] = false
 	match next:
 		"move":
@@ -930,7 +935,11 @@ func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
 				return
 		clean["attach"] = o.attach
 		clean.steps = []
+	var brace_queued := false
 	for step in clean.steps:
+		if step.has("brace_order"):
+			if brace_queued or state.get("brace_paid",{}).has(uid) or not Soldiers.can_brace(state.units[uid],state.get("budgets",{}).get(uid,1.0)): return
+			brace_queued = true
 		if step.has("buildings"):
 			if state.units[uid].role=="commander" or not is_same(step,clean.steps[-1]):
 				step.erase("buildings")
@@ -1230,6 +1239,7 @@ func resolve_turn(from_id: int) -> void:
 	if state["phase"] != "plot":
 		return
 	_remaining_budget.clear()
+	_paid_brace.clear()
 	_marched.clear()
 	rank_before = rank_positions.duplicate()
 	rank_run = null
@@ -1237,6 +1247,9 @@ func resolve_turn(from_id: int) -> void:
 	_before_resolve = {"state": state.duplicate(true), "log_meta": _log_meta.duplicate(true),
 		"map_bytes": map_bytes, "map_ext": map_ext}
 	_resolve_detachments()
+	# Lock the pre-order layout before movement, splitting or casualties.
+	for u: Dictionary in state.units.values():
+		u.expected_fighters = Soldiers.Strength.baseline(u)
 	# Only units already broken at the start flee during this turn.
 	var fled := {}
 	for uid: int in state["units"]:
@@ -1584,6 +1597,7 @@ func movement_finished() -> void:
 		for m: Sim.Mover in _move_ctx.movers:
 			if units.has(m.id):
 				_remaining_budget[m.id] = m.budget
+				if m.paid.has("brace"): _paid_brace[m.id] = true
 				if not state.orders.has(m.id): continue
 				if pursuit and m.charge<0 and m.si>0:
 					var plan: Dictionary = state.orders[m.id]
@@ -1909,6 +1923,8 @@ func _begin_melee(contacts := {}) -> void:
 		return not fought.has(key) and (contacts.is_empty() or contacts.has(key)))
 	# Number pending fights by initiative. The GM chooses the resolution order.
 	Sim.sort_engagements(engs, units)
+	if rank_run!=null and state.round==1:
+		rank_run.participation.freeze(engs,units,rank_run.groups)
 	for e: Dictionary in engs:
 		e["ruling_id"] = _next_ruling_id()
 	state["selected_melee"] = -1
@@ -1959,6 +1975,7 @@ func _begin_pursuit() -> bool:
 	for mover: Sim.Mover in ctx.movers:
 		if not mover.rout and _remaining_budget.has(mover.id):
 			mover.budget = minf(mover.budget, _remaining_budget[mover.id])
+			if _paid_brace.has(mover.id): mover.paid.brace = true
 	if rank_run:
 		Charge.update_frontage(ctx)
 		if not ctx.movers.any(func(m): return not m.done): return false
@@ -2062,6 +2079,28 @@ func select_melee(from_id: int, id: int) -> void:
 	commit()
 
 
+# The popup previews this same calculation. Hand-entered GM values are final.
+func melee_damage(e: Dictionary, key: String, u: Dictionary, foe: Dictionary, lv: String, routers: Dictionary) -> Dictionary:
+	var adj := float(e[key + "_adv"]) - float(e[key + "_pen"]) + float(e.get(key+"_exposure",0))
+	# Terrain damage modifiers apply to organization only, not morale.
+	var scale := _strength(u)
+	# A routing fighter takes its forced-combat marker before striking.
+	if routers.has(u.id) and u.casualties+1>=u.magnitude:
+		scale = maxf(0,scale-0.25)
+	var adjusted := Commanders.damage(u,foe,maxf(0.0,float(u["dmg_%s_org" % lv])+adj)*scale,maxf(0.0,float(u["dmg_%s_mor" % lv]))*scale)
+	var factor: float = e.get(key+"_strength",{}).get("scale",1.0)
+	var integrity: float = e.get("contact",{}).get(u.id,{}).get("integrity_scale",1.0)
+	factor *= integrity
+	return {"before_org":adjusted.org,"before_mor":adjusted.mor,"magnitude":scale,"integrity":integrity,
+		"org":adjusted.org*factor,"mor":adjusted.mor*factor}
+
+
+# Resolve half-thousandths once, before SpinBox or network serialization.
+# The tiny tolerance absorbs binary rounding at exact decimal ties.
+func melee_amount(value: float) -> float:
+	return roundf(value*1000.0+1e-9)/1000.0
+
+
 func apply_melee(from_id: int, d: Dictionary) -> void:
 	if not _is_gm(from_id) or state["phase"] != "melee":
 		return
@@ -2079,6 +2118,14 @@ func apply_melee(from_id: int, d: Dictionary) -> void:
 				return
 			if e["mutual"] and (not Defs.num_valid(d.get("b_org")) or not Defs.num_valid(d.get("b_mor"))):
 				return
+		if not skip and units.has(e.a) and units.has(e.b):
+			for key in ["a","b"] if e.mutual else ["a"]:
+				var level: Variant = d.get(key+"_table","")
+				if not level in Defs.DMG_LEVELS: continue
+				var foe: Dictionary = units[e.b if key=="a" else e.a]
+				var hit := melee_damage(e,key,units[e[key]],foe,level,state.routers)
+				d[key+"_org"] = melee_amount(hit.org)
+				d[key+"_mor"] = melee_amount(hit.mor)
 		var a_org := maxf(0.0, float(d.get("a_org", 0.0)))
 		var a_mor := maxf(0.0, float(d.get("a_mor", 0.0)))
 		var b_org := maxf(0.0, float(d.get("b_org", 0.0)))
@@ -2345,7 +2392,7 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 	if (u.role=="commander" and key in ["soldiers","rank_depth","formation"]) or (key=="role" and value=="commander" and u.has("commander")):
 		_echo(from_id)
 		return
-	if not u.has(key) or key in ["id","square_pitch","prior_depth","marker_base","magnitude_lost","ordinary_profile","commander","garrison"]:
+	if not u.has(key) or key in ["id","square_pitch","prior_depth","marker_base","magnitude_lost","ordinary_profile","commander","garrison","expected_fighters"]:
 		_echo(from_id)
 		return
 	# Existing saves and demo units can store these as integers.

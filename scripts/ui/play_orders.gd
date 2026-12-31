@@ -23,6 +23,7 @@ var roster := ScrollContainer.new()
 var grid := GridContainer.new()
 var cards := {}
 var selection: Array = []
+var brace := Button.new()
 var fold := Button.new()
 var collapsed := false
 var log_panel: PanelContainer
@@ -92,6 +93,13 @@ func build(source: Board, log_view: PanelContainer, existing: Dictionary, comman
 	add_child(more)
 	more.build(Vector2(197,14),true,commands)
 	more.trigger.tooltip_text = "Turn orders and unit inspection"
+	add_child(brace)
+	brace.position = Vector2(277,30)
+	brace.size = Vector2(178,34)
+	brace.tooltip_text = "Spend half the full movement allowance here. Gain extra frontal file support while stationary this turn."
+	brace.pressed.connect(func():
+		var edits := board.brace_orders()
+		if not edits.is_empty(): Game.edit_orders(edits))
 	add_child(fold)
 	fold.position = Vector2(592,1)
 	fold.size = Vector2(84,26)
@@ -284,6 +292,16 @@ func refresh():
 		elif editable:
 			can_density = can_density and (steps.size()<40 or steps[-1].has("density_order"))
 			can_shape = can_shape and u.move>=Server.Soldiers.CHANGE_MU and (steps.size()<40 or steps[-1].has("shape_order"))
+	brace.disabled = not editable or board.brace_orders().is_empty()
+	brace.text = "Brace · 50% MU"
+	if ids.size()==1:
+		var uid: int = ids[0]
+		if Game.state.get("brace_paid",{}).has(uid):
+			brace.text = "Brace paid"
+		elif Game.get_orders(uid).steps.any(func(s): return s.has("brace_order")):
+			brace.text = "Brace queued"
+		else:
+			brace.text = "Brace · %s MU" % snappedf(units[uid].move*Defs.stamina_factor(units[uid])*Server.Soldiers.BRACE_COST,0.01)
 	formation.shape = form if form!="" else "mixed"
 	formation.enabled = can_shape
 	if not can_shape: formation.menu.hide()

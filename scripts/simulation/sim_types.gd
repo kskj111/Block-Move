@@ -39,8 +39,8 @@ class Mover:
 	var budget := 1.0
 	var pace := 1.0
 	var stam := 0.0
-	# Breakthroughs already paid for, MU lost to them, and how far this block
-	# has travelled in one continuous run.
+	# Per-turn payments include Brace and individual breakthrough keys.
+	# Only breakthroughs count toward broke.
 	var paid := {}
 	var broke := 0.0
 	var moved := 0.0
@@ -54,7 +54,12 @@ class Mover:
 	var runner := false # Individual planning footprint, independent of unit facing.
 	var rout := false
 	var rout_dir := Vector2.ZERO
-	var stopped_by: Mover = null
+	# The movement context owns the movers. Two blocked allies can
+	# point at each other, so the collision link must be non-owning.
+	var _blocker: WeakRef
+	var stopped_by: Mover:
+		get: return _blocker.get_ref() if _blocker!=null else null
+		set(value): _blocker = weakref(value) if value!=null else null
 	var skip_turn := false
 	var ti: Dictionary = {}
 	var halted := false

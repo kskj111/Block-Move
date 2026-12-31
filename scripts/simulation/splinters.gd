@@ -246,6 +246,7 @@ static func divide(state: Dictionary,ctx) -> Array:
 			var b: int = remap.get(pair.y,pair.y)
 			ages[Vector2i(mini(a,b),maxi(a,b))] = ranks.age[pair]
 		ranks.age = ages
+		ranks.participation.remap(remap)
 		transfer_contacts(ranks,uid,g.start,cursor)
 	ranks.split_events.clear()
 	ranks.refresh_alliances(ctx,state)

@@ -78,7 +78,7 @@ func _init():
 	check(Impact.integrity(moved,slots,g,PI/2)==50,"deformation costs integrity")
 	var rest := Impact.opening(0,0,false)
 	for test in [[100,0,0,0],[90,4.99,0,0],[75,5,0,1],[74,10,-1,2],[50,20,-1,3],[49,0,-2,0],[25,0,-2,0],[24,0,-3,0]]:
-		var contact := Impact.report(Impact.opening(test[1],0,true),rest,test[0],[13,0,7,5])
+		var contact := Impact.report(Impact.opening(test[1],0,true),rest,test[0],[13,0,7,5],100,true)
 		check(contact.pressure==42 and contact.formation==test[2] and contact.charge==test[3],str(test))
 	var cavalry := {"stamina":5,"stamina_max":5,"magnitude":2,"quality":5}
 	var shock := {"stamina":3,"stamina_max":3,"magnitude":3,"quality":3}

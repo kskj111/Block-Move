@@ -4,7 +4,7 @@ const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
 const Soldiers = preload("res://scripts/simulation/soldiers.gd")
 
-func clash(rows: int, mass: float = 5.0, moving := false, brace := 1.0):
+func clash(rows: int, mass: float = 5.0, moving := false, brace := 1.0, touching := false, ordered := true) -> Dictionary:
 	var state := Defs.new_state()
 	state.map.merge({"w":1600,"h":1000,"width_mu":80},true)
 	var a := Defs.new_unit(1,"red",Vector2(320,500))
@@ -12,16 +12,18 @@ func clash(rows: int, mass: float = 5.0, moving := false, brace := 1.0):
 	a.merge({"rot":0.0,"speed":5.0,"move":25.0,"w":6.0,"d":2.0,"soldiers":12,"rank_depth":2,"mass":5,"density":10,"acceleration":1.0},true)
 	b.merge({"rot":PI,"speed":5.0,"move":25.0,"w":6.0,"d":float(rows),"soldiers":6*rows,"rank_depth":rows,"mass":mass,"density":10,"acceleration":1.0},true)
 	b.brace = brace
+	if touching: b.pos.x = 340+rows*10
 	state.units = {1:a,2:b}
 	state.orders[1] = {"steps":[{"p":Vector2(820,500),"face":null,"back":false}]}
 	if moving: state.orders[2] = {"steps":[{"p":Vector2(200,500),"face":null,"back":false}]}
+	elif ordered and brace>0: state.orders[2] = {"steps":[{"p":b.pos,"face":null,"back":false,"brace_order":true}]}
 	var ctx := Sim.start_move(state)
 	ctx.ranks = Soldiers.new()
 	ctx.ranks.setup(ctx)
 	var result := Sim.step_move(ctx)
 	var fight: Dictionary = ctx.ranks.fights["1:2"]
 	print("ranks ",rows," mass ",mass," moving ",moving," push ",snappedf(fight.push/20,0.01)," through ",fight.through," advance ",snappedf((result.final[1].pos.x-320)/20,0.01)," displaced ",snappedf((result.final[2].pos.x-b.pos.x)/20,0.01))
-	return {"through":fight.through,"push":fight.push/20,"advance":(result.final[1].pos.x-320)/20,"power":ctx.ranks.groups[2].power}
+	return {"contact":ctx.ranks.reports(state)[0].contact,"through":fight.through,"push":fight.push/20,"advance":(result.final[1].pos.x-320)/20,"power":ctx.ranks.groups[2].power}
 
 var failures := 0
 
@@ -56,6 +58,14 @@ func allied_file():
 
 func _init():
 	allied_file()
+	var held := clash(2,5,false,1.0,true)
+	var unbraced := clash(2,5,false,0.0,true)
+	var passive := clash(2,5,false,1.0,true,false)
+	check(not passive.contact[2].braced and is_equal_approx(passive.push,unbraced.push),"no passive brace")
+	check(held.push<1 and unbraced.push>3,"brace holds in ongoing melee")
+	check(held.contact[2].braced and held.contact[2].file_support==1.5,"stationary defender used brace")
+	check(not held.contact[1].braced and not unbraced.contact[2].braced,"moving and zero-brace files excluded")
+	check(not clash(1,5,false,1.0,true).contact[2].braced,"single rank cannot brace without support")
 	var shallow := []
 	var moving := []
 	for rows in [2,3,4,5]:

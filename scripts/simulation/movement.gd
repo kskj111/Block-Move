@@ -446,7 +446,7 @@ static func _plan_leg(wd: World, m: Mover, target: Vector2, back: bool) -> void:
 	var path := Planner.route(wd, probe, target, m.route_blocks, false, back)
 	if path.is_empty():
 		# Route around an obstructed intermediate point to the next one.
-		if not m.rushing() and m.si + 1 < m.steps.size():
+		if not m.rushing() and m.si + 1 < m.steps.size() and not m.steps[m.si+1].has("brace_order"):
 			m.si += 1
 			m.detoured = true
 			return
@@ -491,9 +491,21 @@ static func advance(m: Mover, dt: float, wd: World, others: Array) -> void:
 				if e.has("z") and e.z.id in st.buildings and Geometry2D.is_point_in_polygon(st.p,e.poly):
 					m.access.append(e.z.id)
 		# Give the soldier solver a tick boundary to change its slot targets.
-		var changing := Formation.is_change(st)
+		var changing := Formation.is_action(st)
 		if m.acting and m.si != initial_step and (st.has("reform") or changing):
 			m.progressed = true
+			break
+		if st.has("brace_order"):
+			# Paid once on reaching this order. The mover ledger also survives
+			# rewind, delayed orders and splits. Never travel to the marker.
+			if not m.paid.has("brace"):
+				if m.rout or not Formation.can_brace(m.u,m.budget):
+					m.done = true
+					break
+				m.budget = maxf(0,m.budget-Formation.BRACE_COST)
+				m.paid.brace = true
+			m.progressed = true
+			_next_step(m)
 			break
 		if changing:
 			# This checkpoint acts where the previous leg ended. It never

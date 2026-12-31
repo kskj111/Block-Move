@@ -108,11 +108,17 @@ func _go() -> void:
 	check("click selects the block", board.sel_unit == pike, str(board.sel_unit))
 	check("drag plots one checkpoint", _steps(pike).size() == 1, str(_steps(pike)))
 	if _steps(pike).size() == 1:
-		check("long drag is clipped to the 7 MU allowance", absf(_steps(pike)[0]["p"].x - (start.x + 140.0)) < 1.0, str(_steps(pike)[0]["p"]))
+		var preview: Dictionary = board._walk(pike,_steps(pike))
+		check("long drag preview is clipped to the 7 MU allowance", absf(preview.end_pos.x - (start.x + 140.0)) < 1.0, str(preview.end_pos))
+		check("standing order retains the full destination", _steps(pike)[0].p.distance_to(start+Vector2(150/z,0))<2 and not preview.complete)
 
 	await _tap(KEY_BACKSPACE)
 	check("Backspace removes the checkpoint", _steps(pike).is_empty(), str(_steps(pike)))
 
+	# The closest setup places two 2 MU deep blocks exactly 40 px apart.
+	# Loose spacing would start the detour test inside the other unit.
+	var densities := [units[pike].density,units[red[1]].density]
+	for id in [pike,red[1]]: Game.gm_set_unit_field(id,"density",10)
 	Game.gm_set_unit_field(pike, "avoid_friendly", true)
 	await _frames()
 	var occupied: Vector2 = units[red[1]]["pos"]
@@ -142,6 +148,8 @@ func _go() -> void:
 	check("drag onto a friend keeps the requested point", _steps(pike).size() == 1 and _steps(pike)[0]["p"].distance_to(occupied) < 2.0, str(_steps(pike)))
 	await _tap(KEY_BACKSPACE)
 	Game.gm_set_unit_field(pike, "avoid_friendly", false)
+	Game.gm_set_unit_field(pike,"density",densities[0])
+	Game.gm_set_unit_field(red[1],"density",densities[1])
 	await _frames()
 
 	var enemy := w2s(units[blue[0]]["pos"])
@@ -261,7 +269,12 @@ func _go() -> void:
 		if dl.distance_to(deltas[0]) > 0.01:
 			same = false
 	check("the group moves by one shared offset (formation kept)", same, str(deltas))
-	check("the shared move stops where the slowest block runs out (about 140 px)", same and deltas[0].x > 133.0 and deltas[0].x < 141.0 and absf(deltas[0].y) < 0.01, str(deltas))
+	var shortest := INF
+	for gid: int in board.sel_ids:
+		var end: Vector2 = board._walk(gid,_steps(gid)).end_pos
+		shortest = minf(shortest,end.x-units[gid].pos.x)
+	check("the slowest preview stops at its allowance (about 140 px)", same and shortest > 133.0 and shortest < 141.0 and absf(deltas[0].y) < 0.01, str(shortest))
+	check("group keeps the full standing order",same and absf(deltas[0].x-400/board.cam.zoom.x)<2,str(deltas))
 
 	await _tap(KEY_BACKSPACE)
 	var undone := true

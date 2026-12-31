@@ -162,7 +162,11 @@ func _init():
 	red = place(st,"red",Vector2(500,500),0)
 	var enemy := place(st,"blue",Vector2(560,500),PI)
 	enemy.fighting_ranks = 1
+	st.orders[red.id] = {"steps":[{"p":red.pos,"face":null,"back":false,"brace_order":true}]}
 	run = solve(st).ranks
+	st.orders.clear()
+	var idle: Dictionary = run.reports(st)[0].contact
+	verify(idle[red.id].brace_ready and not idle[red.id].braced,"stationary file ready without a push")
 	verify(run.history.back()[red.id].counts==[6,0,0,0],"Default two ranks")
 	verify(run.history.back()[enemy.id].counts==[3,0,0,0],"Independent allowance")
 	verify(run.reports(st)[0].ranks[red.id]==[6,0,0,0],"GM includes support")

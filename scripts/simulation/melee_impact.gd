@@ -32,13 +32,24 @@ static func opening(momentum: float, bonus: float, advancing: bool) -> Dictionar
 		"impact":momentum+bonus if advancing else 0.0, "advancing":advancing}
 
 
-static func report(start: Dictionary, opposing: Dictionary, percent: int, contacts: Array) -> Dictionary:
+# A one-point lead adds half a percent to outgoing damage. Freeze the
+# factor on the host so the GM preview uses the same cap as resolution.
+static func integrity_factor(own: int, enemy: int) -> float:
+	var cap := clampf(ProjectSettings.get_setting("combat/integrity_modifier_cap",0.5),0.0,1.0)
+	return 1.0+clampf((own-enemy)/200.0,-cap,cap)
+
+
+static func report(start: Dictionary, opposing: Dictionary, percent: int, contacts: Array,
+		enemy_percent: int, legacy := false) -> Dictionary:
 	var lead: float = start.impact - opposing.impact
 	var band := condition(percent)
 	var result := start.duplicate()
 	result.integrity = percent
 	result.condition = STATES[band]
-	result.formation = mini(0,1-band)
+	if legacy:
+		result.formation = mini(0,1-band)
+	else:
+		result.integrity_scale = integrity_factor(percent,enemy_percent)
 	result.charge = 3 if lead >= 20 else (2 if lead >= 10 else (1 if lead >= 5 else 0))
 	# Contacts are counted on the receiving unit. Informational only.
 	result.pressure = contacts[0]+2*(contacts[1]+contacts[2])+3*contacts[3]

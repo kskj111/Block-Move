@@ -1,7 +1,17 @@
 extends RefCounted
 # Shape calculations shared by the order preview and the soldier solver.
+const UnitData = preload("../core/unit_data.gd")
 const Geometry = preload("geometry.gd")
 const CHANGE_MU := 1.0
+const BRACE_COST := 0.5 # Fraction of the full movement allowance.
+
+static func can_brace(u: Dictionary, budget: float) -> bool:
+	return budget+0.000001>=BRACE_COST and u.move>0 and u.get("brace",1.0)>0 \
+		and u.role!="commander" and not u.has("garrison") and not UnitData.is_routing(u)
+
+static func is_action(order: Dictionary) -> bool:
+	return is_change(order) or order.has("brace_order")
+
 
 static func org_cap(u: Dictionary) -> int:
 	return Geometry.org_cap(u)
@@ -52,14 +62,14 @@ static func change_formation(u: Dictionary, formation: String):
 static func direct_orders(steps: Array) -> Array:
 	for i in range(steps.size()-1,-1,-1):
 		if steps[i].get("rush",false):
-			return steps.slice(0,i).filter(is_change)+steps.slice(i)
+			return steps.slice(0,i).filter(is_action)+steps.slice(i)
 	return steps
 
 static func square_orders(u: Dictionary, steps: Array) -> Array:
 	var allowed := []
 	var holds := true
 	for step in steps:
-		if is_change(step):
+		if is_action(step):
 			if step.has("shape_order"): holds = step.shape_order=="square"
 			allowed.append(step)
 		elif not holds or step.has("regroup"): allowed.append(step)

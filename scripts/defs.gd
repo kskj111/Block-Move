@@ -182,6 +182,7 @@ static func melee_suggestion(u: Dictionary, foe: Dictionary, contact := {}) -> D
 	# Only complete pairs of quality points count, in either direction.
 	var quality := int((u.quality - foe.quality) / 2.0)
 	# Damage levels run from strongest to weakest. Clamp only after cancellation.
+	# Only legacy reports carry an absolute formation category shift.
 	var formation := int(contact.get("formation",0))
 	var charge := int(contact.get("charge",0))
 	var total := stamina + magnitude + quality + formation + charge

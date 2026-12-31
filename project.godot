@@ -20,6 +20,14 @@ run/flush_stdout_on_print=true
 Game="*res://scripts/game.gd"
 Server="*res://scripts/server.gd"
 
+[combat]
+
+effective_strength=true
+excess_return=0.5
+strength_cap=1.75
+integrity_modifier_cap=0.5
+strength_debug=false
+
 [display]
 
 window/size/viewport_width=1600

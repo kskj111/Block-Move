@@ -40,6 +40,8 @@ static func clean_orders(o: Dictionary) -> Dictionary:
 					steps[-1].entry = s.entry
 					steps[-1].face = null
 					steps[-1].back = false
+			elif s.get("brace_order")==true:
+				steps[-1] = {"p":s.p,"face":null,"back":false,"brace_order":true}
 			elif s.get("shape_order") is String and s.shape_order in ALLOWED_FORMATIONS:
 				steps[-1]["shape_order"] = s.shape_order
 			elif s.get("density_order") is int:
@@ -184,6 +186,10 @@ static func _check_state(st: Dictionary) -> String:
 static func upgrade(st: Dictionary) -> Dictionary:
 	# Rigid clusters retired. Release members before validating their orders.
 	st["welds"] = []
+	# A saved scenario reopens in plotting. Keep queued steps, never the
+	# old playback cursor's movement allowance or payment status.
+	st.erase("brace_paid")
+	st.erase("budgets")
 	var base := Defs.new_state()
 	for k: String in base:
 		if not st.has(k):

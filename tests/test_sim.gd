@@ -555,7 +555,21 @@ func check_manual_avoidance() -> void:
 	check("welded members move as one body", Sim.walk(Sim.make_world(st), a, reverse)["complete"])
 
 
+func check_mutual_blockers() -> void:
+	var a := Sim.Mover.new()
+	var b := Sim.Mover.new()
+	var ref_a: WeakRef = weakref(a)
+	var ref_b: WeakRef = weakref(b)
+	a.stopped_by = b
+	b.stopped_by = a
+	check("mutual blockers stay visible during movement",a.stopped_by==b and b.stopped_by==a)
+	a = null
+	b = null
+	check("mutual blockers release after movement",ref_a.get_ref()==null and ref_b.get_ref()==null)
+
+
 func _init() -> void:
+	check_mutual_blockers()
 	check_manual_avoidance()
 	check_pending_routes()
 	check_close_detour()

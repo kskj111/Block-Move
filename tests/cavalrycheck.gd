@@ -4,7 +4,7 @@ const Sim = preload("res://scripts/sim.gd")
 const Soldiers = preload("res://scripts/simulation/soldiers.gd")
 const Generic = preload("res://scripts/core/generic_units.gd")
 
-func clash(mass: float, acceleration: float, moving: bool, offset := 0.0, standard := false):
+func clash(mass: float, acceleration: float, moving: bool, offset := 0.0, standard := false, braced := false):
 	var st := Defs.new_state()
 	st.map.merge({"w":2000,"h":1400,"width_mu":100},true)
 	var b := Defs.new_unit(1,"red",Vector2(800,600))
@@ -20,6 +20,11 @@ func clash(mass: float, acceleration: float, moving: bool, offset := 0.0, standa
 	st.units = {1:b,2:a}
 	st.orders[2] = {"steps":[{"p":Vector2(730,600+offset),"face":null,"back":false}]}
 	if moving: st.orders[1] = {"steps":[{"p":Vector2(842,600),"face":null,"back":false}]}
+	# Exercise the same reinforced line both at rest and after a 2.1 MU approach.
+	if braced:
+		var brace := {"p":Vector2(842,600) if moving else b.pos,"face":null,"back":false,"brace_order":true}
+		if moving: st.orders[1].steps.append(brace)
+		else: st.orders[1] = {"steps":[brace]}
 	var ctx := Sim.start_move(st)
 	ctx.ranks = Soldiers.new()
 	ctx.ranks.setup(ctx)
@@ -54,6 +59,9 @@ func expect_crossing(expected: bool, mass: float, acceleration: float, moving: b
 
 func _init():
 	for moving in [true,false]:
+		if clash(6,1,moving,0,false,true) or not clash(12,1,moving,0,false,true):
+			push_error("Braced spear crossing mismatch")
+			failures += 1
 		expect_crossing(false,6,1,moving)
 		expect_crossing(true,12,1,moving)
 		expect_crossing(true,100,100,moving)

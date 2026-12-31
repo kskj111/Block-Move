@@ -665,7 +665,15 @@ func _melee_check(impact: bool, diagonal: bool):
 				check("impact details "+u.team,main.melee._contact[key].text.contains("Integrity") and row.level.tooltip_text.contains("Impact"))
 				var foe: Dictionary = Game.state.units[fight["b" if key=="a" else "a"]]
 				result = Defs.DMG_LEVELS[Defs.melee_suggestion(u,foe,data).index]
-			check("suggested "+result,row.level.selected==Defs.DMG_LEVELS.find(result) and is_equal_approx(row.org.value,u["dmg_"+result+"_org"]))
+			var expected: float = u["dmg_"+result+"_org"]
+			if fight.has(key+"_strength"):
+				var enemy_id: int = fight.b if key=="a" else fight.a
+				var delta: int = fight.contact[u.id].integrity-fight.contact[enemy_id].integrity
+				var cap: float = ProjectSettings.get_setting("combat/integrity_modifier_cap",0.5)
+				var factor := 1.0+clampf(delta/200.0,-cap,cap)
+				check("relative integrity "+u.team,is_equal_approx(fight.contact[u.id].integrity_scale,factor))
+				expected = roundf(expected*fight[key+"_strength"].scale*factor*1000.0+1e-9)/1000.0
+			check("suggested "+result,row.level.selected==Defs.DMG_LEVELS.find(result) and is_equal_approx(row.org.value,expected))
 		main.melee._rows.a.org.value = 0.7
 		main.melee.refresh()
 		check("GM override retained",main.melee._rows.a.level.text=="Custom" and is_equal_approx(main.melee._rows.a.org.value,0.7))

@@ -21,6 +21,8 @@ func _init():
 		st.units[id] = u
 		if id!=4: st.orders[id] = {"steps":[],"charge":4}
 	st.units[4].pos = Vector2(620,450)
+	# Hold the centre while the wings work around it.
+	st.orders[4] = {"steps":[{"p":st.units[4].pos,"face":null,"back":false,"brace_order":true}]}
 	var ctx := Sim.start_move(st)
 	var goals := []
 	for id in [1,2,3]:

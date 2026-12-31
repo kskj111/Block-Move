@@ -62,6 +62,7 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 		s["orders"] = visible
 	elif r != "gm":
 		s["orders"] = {}
+		s.erase("brace_paid")
 	# A player only sees their own side's formations and fog-filtered view.
 	if r in Defs.TEAMS:
 		var mine: Array = []
@@ -72,7 +73,8 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 		var vis := visible_units(state, r)
 		s["units"] = vis
 		if state["phase"] == "paused":
-			for field in ["budgets", "editing"]:
+			for field in ["budgets", "editing", "brace_paid"]:
+				if not state.has(field): continue
 				s[field] = {}
 				for uid: int in state[field]:
 					if vis.has(uid) and vis[uid]["team"] == r:
@@ -125,4 +127,12 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 				if not mu.is_empty() and mu.all(func(uid: int) -> bool: return vis.has(uid)):
 					flog.append(lg[i])
 			s["log"] = flog
+	# Even a visible melee can involve another concealed opponent.
+	if r!="gm" and not s.engagements.is_empty():
+		s.engagements = s.engagements.duplicate()
+		for i in s.engagements.size():
+			var e: Dictionary = s.engagements[i].duplicate()
+			e.erase("a_strength")
+			e.erase("b_strength")
+			s.engagements[i] = e
 	return s

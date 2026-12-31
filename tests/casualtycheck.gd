@@ -1,4 +1,5 @@
 extends RefCounted
+const Defs = preload("res://scripts/defs.gd")
 const Sim = preload("res://scripts/sim.gd")
 var main: Node
 var failed := false
@@ -111,11 +112,27 @@ func start():
 		var key := "a" if Game.selected_melee().a==3 else "b"
 		main.melee._rows[key].level.select(0)
 		main.melee._fill(key)
-		check(main.melee._rows[key].org.value==2.25 and main.melee._rows[key].mor.value==0.75,"melee penalty")
+		var engagement := Game.selected_melee()
+		var enabled: bool = Server.rank_run.participation.enabled
+		var expected_org := 2.25
+		if enabled:
+			var report: Dictionary = engagement[key+"_strength"]
+			check(report.expected==27 and report.total==20,"20 of 27 expected fighters after magnitude loss")
+			expected_org = 1.667
+			var base := Server.melee_damage(engagement,key,u,foe,Defs.DMG_LEVELS[0],st.routers)
+			check(base.before_org==2.25 and base.before_mor==0.75,"melee penalty before participation")
+			check(is_equal_approx(main.melee._rows[key].org.value,expected_org) and is_equal_approx(main.melee._rows[key].mor.value,0.556),"scaled melee preview")
+		else:
+			check(main.melee._rows[key].org.value==2.25 and main.melee._rows[key].mor.value==0.75,"melee penalty")
 		u["commander"] = {"shock_org":1.0,"shock_mor":0.5}
 		foe["commander"] = {"hold":0.25}
 		main.melee._fill(key)
-		check(main.melee._rows[key].org.value==3 and main.melee._rows[key].mor.value==1,"melee Shock and Hold")
+		if enabled:
+			var modified := Server.melee_damage(engagement,key,u,foe,Defs.DMG_LEVELS[0],st.routers)
+			check(modified.before_org==3 and modified.before_mor==1,"melee Shock and Hold before participation")
+			check(is_equal_approx(main.melee._rows[key].org.value,2.222) and is_equal_approx(main.melee._rows[key].mor.value,0.741),"scaled Shock and Hold")
+		else:
+			check(main.melee._rows[key].org.value==3 and main.melee._rows[key].mor.value==1,"melee Shock and Hold")
 		u.erase("commander")
 		foe.erase("commander")
 		main.melee._fill(key)
@@ -126,6 +143,6 @@ func start():
 		var prior: float = foe.org
 		main.melee._on_apply()
 		print("before ",prior," after ",foe.org," ",st.log.slice(-7))
-		check(is_equal_approx(prior-foe.org,2.25),"melee applied once")
+		check(is_equal_approx(prior-foe.org,expected_org),"melee applied once")
 	print("CASUALTY ", "FAIL" if failed else "PASS")
 	tree.quit(1 if failed else 0)

@@ -53,6 +53,17 @@ func trial(mode: int, degrees: float) -> int:
 	print("mode ",mode," angle ",degrees," sustained wrap ",best)
 	return best
 
+func replay_wrap() -> bool:
+	var ctx = crossing(3,30.0,1)
+	var saved := Sim.checkpoint(ctx)
+	var result := Sim.step_move(ctx)
+	var history: Array = ctx.ranks.history.duplicate(true)
+	var participation: Array = ctx.ranks.participation.frames.duplicate(true)
+	# Rewind while the wings are in contact, then replay the remaining march.
+	Sim.rewind_to(ctx,saved,3.0)
+	var replay := Sim.step_move(ctx)
+	return replay.final==result.final and history==ctx.ranks.history and participation==ctx.ranks.participation.frames
+
 func _init():
 	var failures := 0
 	# At 30 degrees each option must maintain a genuine wrap for a second.
@@ -61,12 +72,22 @@ func _init():
 			push_error("Lost a wing on crossing paths, mode %d" % mode)
 			failures += 1
 	# Include the mirror approach, a steeper crossing and a centred control.
-	for angle in [0,15,-30,45]:
+	for angle in [0,15,-30,45,-45]:
 		if trial(3,angle)<20:
 			push_error("Combined steering lost contact at %d degrees" % angle)
 			failures += 1
+	# Both tactics must also work independently when the opposite flank
+	# points partly along the attacker's advance.
+	for mode in [1,2]:
+		for angle in [-45,-30,45]:
+			if trial(mode,angle)<20:
+				push_error("Lost oblique wrap at %d degrees, mode %d" % [angle,mode])
+				failures += 1
 	if trial(0,30)>=30:
 		push_error("Disabled tactics unexpectedly wrapped the moving column")
+		failures += 1
+	if not replay_wrap():
+		push_error("Replaying an angled wrap changed positions or fighter allocation")
 		failures += 1
 	print("ANGLE failures ",failures)
 	quit(int(failures>0))

@@ -84,6 +84,7 @@ func start():
 		Game.add_unit("purple",Vector2(500,650))
 		Game.add_unit("purple",Vector2(460,650))
 		if not await until(func():return Game.state.units.has(6),"commander created"): return
+		Game.edit_orders({5:{"steps":[{"p":Game.state.units[5].pos,"face":null,"back":false,"brace_order":true}]}})
 		Game.gm_set_unit_field(6,"role","commander")
 		Game.gm_set_unit_field(6,"hold",0.5)
 		Game.gm_set_unit_field(6,"stamina",0.0)
@@ -143,6 +144,7 @@ func start():
 		Game.pause_action("pause")
 		if not await until(func():return Game.state.phase=="paused","pause"): return
 		check(main.board.rank_frame()[1].p==Game.state.rank_frame[1].p,"paused pose")
+		check(Game.state.get("brace_paid",{}).has(5) and is_equal_approx(Game.state.budgets.get(5,-1),0.5),"brace retained through pause")
 		await tree.create_timer(0.25).timeout
 		Game.pause_action("resume")
 	if not await until(func():return timelines==2 and Game.state.phase=="move","resume"): return
@@ -164,6 +166,8 @@ func start():
 	if role=="gm":
 		check(not Game.state.units.has(6) and Game.state.units[5].get("commander",{}).get("hold")==0.5,"commander attached after rewind")
 		check(Game.state.engagements.size()>=1 and Game.state.engagements[0].has("rank_note"),"GM report")
+		if OS.get_cmdline_user_args().has("--expect-strength"):
+			check(Game.state.engagements.any(func(e): return e.has("a_strength") and e.a_strength.total>0),"GM participation report")
 		check(Game.state.units[3].formation=="wedge" and Game.state.units[3].density==6,"applied formation")
 		await tree.create_timer(0.45).timeout
 		while Game.state.phase=="melee":
@@ -173,6 +177,8 @@ func start():
 			var target: int = Game.selected_melee().b
 			Game.apply_melee({"a_org":Game.state.units[target].org,"a_mor":0.0,"b_org":0.0,"b_mor":0.0})
 			if not await until(func():return Game.state.phase!="melee" or Game.state.selected_melee!=id,"ruling"): return
+	else:
+		check(Game.state.engagements.all(func(e): return not e.has("a_strength") and not e.has("b_strength")),"private participation")
 	if not await until(func():return Game.state.turn==2,"turn 2"): return
 	check(is_equal_approx(carried_momentum,last_momentum),"final playback momentum carries over (%s vs %s)" % [carried_momentum,last_momentum])
 	if role=="gm": check(Game.state.units.values().any(func(u):return u.casualties==1 and u.soldiers<40),"casualty markers")
@@ -180,6 +186,7 @@ func start():
 	if role!="gm": check(not Game.state.rank_positions.has(5),"private offsets")
 	if role=="gm":
 		var path := OS.get_environment("BLOCKMOVE_TEST_DIR").path_join("net-ranks-%d.bmsave"%port)
+		var baseline: int = Game.state.units[3].expected_fighters
 		var saved: Dictionary = Game.state.rank_positions.duplicate(true)
 		Game.gm_set_unit_field(3,"momentum",3.25)
 		if not await until(func():return Game.state.units[3].momentum==3.25,"save nonzero momentum"): return
@@ -190,6 +197,7 @@ func start():
 		check(Game.load_scenario(path)=="","upload")
 		if not await until(func():return Game.state.units.has(5) and Game.transfer_status()=="","reload"): return
 		check(Game.state.units[5].get("commander",{}).get("id")==6 and Game.state.units[5].morale_max==4,"restored commander")
+		check(Game.state.units[3].expected_fighters==baseline,"baseline survives reform, casualties and reload")
 		check(Game.state.units[3].yield_allies,"yield survives turn and reload")
 		check(Game.state.units[3].snap and Game.state.units[3].max_frontage,"melee options survive turn and reload")
 		check(momentum>0 and Game.state.units[3].momentum==momentum and is_equal_approx(Game.state.units[3].acceleration,0.7),"restored momentum")

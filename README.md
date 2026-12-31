@@ -135,7 +135,7 @@ Right-click an eligible enemy or building to open the painted order menu. Click 
 
 ## How the rules are applied
 
-**Standing orders.** Drag beyond this turn’s allowance to plot a longer march. Drag again from the block, ghost or final marker to add another waypoint. The ghost previews one turn of the plotted route and dashes show the rest. The preview assumes immediate receipt and excludes contact. Up to 40 steps can include reverse movement, facing, density and formation changes. Ctrl+Alt+right-drag appends a new front rank beyond this turn’s reach. Ordinary Ctrl+right-drag can replace an over-budget endpoint. Completed steps drop off automatically. Fire and chase orders persist. A single charge still expires after its turn.
+**Standing orders.** Drag beyond this turn’s allowance to plot a longer march. Drag again from the block, ghost or final marker to add another waypoint. The ghost previews one turn of the plotted route and dashes show the rest. The preview assumes immediate receipt and excludes contact. Up to 40 steps can include reverse movement, facing, bracing, density and formation changes. Ctrl+Alt+right-drag appends a new front rank beyond this turn’s reach. Ordinary Ctrl+right-drag can replace an over-budget endpoint. Completed steps drop off automatically. Fire and chase orders persist. A single charge still expires after its turn.
 
 **Command delay.** A new order, edit or cancellation travels from the nearest friendly or allied aura edge to the unit’s centre. Attached commanders use their host’s position. Inside an aura or without an eligible commander, orders arrive immediately. Outside, the gold label shows delivery time. Each message travels 2 MU per simulated second with its own allowance equal to the issuing officer’s Move each turn. For example, with 20 Move and a gap of 26 MU, a message travels 20 MU this turn and arrives 3 seconds into the next. Moving the officer later does not change that trip. An officer with zero Move cannot deliver outside the aura.
 
@@ -187,9 +187,13 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 
 **Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3.
 
-**Melee suggestions.** Each fighter starts at Neutral. Each point of current magnitude advantage raises its result one category and lowers its opponent’s result one category. Quality does the same for every complete two points of advantage. At equal stamina, quality 4 and magnitude 2 against quality 2 and magnitude 3 gives Neutral on both sides before formation and impact modifiers.
+**Melee suggestions.** Each fighter starts at Neutral. Each point of current magnitude advantage raises its result one category and lowers its opponent’s result one category. Quality does the same for every complete two points of advantage. At equal stamina, quality 4 and magnitude 2 against quality 2 and magnitude 3 gives Neutral on both sides before the impact modifier.
 
-**Brace** adds support from connected soldiers behind a stationary front during a frontal collision. Each supporting soldier contributes 50% of its power plus the Brace value of the front unit. The default of 1.0 gives 150% support at a standstill. Zero keeps ordinary 50% support. Brace leaves mass and melee categories unchanged.
+**Brace** is an order in the Play panel. It costs half the unit's full movement allowance for this turn, including stamina adjustments. With 7 MU you can move 3.5 MU and brace, or brace first and spend the remaining 3.5 MU on movement and turns. If you have spent more than half, shorten the route first. For a group, every member must be able to pay its own cost. Backspace undoes the last plotted step.
+
+Brace takes effect when the unit reaches the order. It lasts through the end of the turn. Marching or wheeling suspends the extra resistance. Stopping without an order gives ordinary 50% file support. With the default Brace stat of 1.0, each connected supporting soldier contributes 150% of its power against a frontal push while stationary. Brace leaves mass and melee damage categories unchanged.
+
+The melee panel shows **Braced** when at least one stationary file used its rear support against this opponent’s frontal push, including a fight already underway. The percentage applies to each supporting soldier’s pushing power. **Brace ready** means the formation had eligible rear support while both sides held still at peak contact. Neither label changes damage.
 
 Stamina is Fresh at full or above, Winded at 75%, Tired at 50%, Exhausted at 25% and Spent at zero. Round partial stamina to the nearest of the three middle states, breaking ties toward the fresher state. A lead of two states gives the fresher fighter one category of advantage. A lead of three or four gives two. The more fatigued fighter receives no stamina penalty. Movement still uses the exact stamina fraction.
 
@@ -201,13 +205,11 @@ Load **Charge Playtest.bmsave** and resolve the pre-plotted turn. From top to bo
 
 **Formation integrity** measures displacement from assigned positions at peak contact. A whole formation can rotate or move backwards without losing integrity. Each soldier loses a quarter of their contribution per soldier diameter of displacement, down to zero. The formation score is the rounded average. Garrison positions and single figures are exempt. Deliberate manoeuvres that pull individuals out of position can also reduce the score.
 
-| Integrity | Condition | Category shift |
-|---|---|---|
-| 90–100% | Ordered | 0 |
-| 75–89% | Strained | 0 |
-| 50–74% | Disordered | −1 |
-| 25–49% | Disrupted | −2 |
-| 0–24% | Shattered | −3 |
+The condition labels are descriptive. Ordered starts at 90%, Strained at 75%, Disordered at 50% and Disrupted at 25%. Below 25% the formation is Shattered.
+
+**Relative integrity** compares the two scores at the same peak contact for each opponent. Each percentage point of advantage adds 0.5% to outgoing organization and morale damage. Each point of disadvantage subtracts 0.5%. Equal scores give both sides full damage, even if both are Shattered. Integrity leaves the suggested damage category unchanged.
+
+The host multiplies damage after terrain, magnitude, commander and participation adjustments by `1 + (own integrity − enemy integrity) / 200`. At 62% against 75%, the multipliers are 93.5% and 106.5%. Set `integrity_modifier_cap` in the `[combat]` section of `project.godot` to limit the absolute adjustment. The default of 0.5 allows ±50%. Legacy melee retains the old condition penalties instead.
 
 **Impact** uses momentum just before first contact plus the unit's **Charge bonus at impact** on the Units tab. A forward approach toward the enemy counts even with a normal move order. Stationary, retreating and already engaged troops get no impact from stored momentum. Compare both impact scores. A lead of at least 5, 10 or 20 raises the leading side by 1, 2 or 3 categories respectively. The bonus changes the melee suggestion only. It does not increase physical push.
 

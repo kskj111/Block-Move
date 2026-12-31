@@ -1441,10 +1441,11 @@ func _refresh() -> void:
 			formation_pick.disabled = restricted or not room
 			density_pick.disabled = restricted or not board._walk(id,steps).complete
 			order_limits.text = "1 MU per switch  ·  %s MU left\nDensity and cohesion limit %d/10" % [_num(summary.move_left),cap]
-			if steps.any(Server.Soldiers.is_change):
+			if steps.any(Server.Soldiers.is_action):
 				var sequence := PackedStringArray()
 				for step in steps:
 					if step.has("shape_order"): sequence.append(str(step.shape_order).capitalize())
+					elif step.has("brace_order"): sequence.append("Brace")
 					elif step.has("density_order"): sequence.append("Density %d" % step.density_order)
 					elif step.has("reform"): sequence.append("Reform")
 					else: sequence.append("Move" if step.face==null else "Face")

@@ -389,7 +389,9 @@ static func refresh(ctx: Types.MoveCtx, m: Types.Mover) -> void:
 		if m.frontage.has("goal"): goal += m.frontage.goal.rotated(target.rot)
 		# Predict only to the next steering update. Contact shoves are
 		# short-lived and should not pull the pursuer off the moving line.
-		var lead := velocity * minf(0.2,m.pos.distance_to(goal)/maxf(0.01,m.speed()*ctx.wd.ppm))
+		# Even when centers coincide the target can move for the full
+		# six ticks before we steer again. A zero lead causes a U-turn.
+		var lead := velocity * 0.2
 		m.steps = Planner.route(ctx.wd,m,goal+lead,blocks)
 		if m.steps.is_empty() and not lead.is_zero_approx():
 			m.steps = Planner.route(ctx.wd,m,goal,blocks)

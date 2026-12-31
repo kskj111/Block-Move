@@ -111,8 +111,10 @@ func trial(kind: String, mode: int) -> Dictionary:
 		if kind=="moving":
 			st.orders[2] = {"steps":[{"p":Vector2(540,400),"face":PI,"back":false}]}
 		if kind=="wall":
+			# The expanded formation starts at y=232 with an 8.32 px radius.
+			# Leave clearance at deployment so this tests movement into a wall.
 			a.pos.y = 380
-			st.zones.append(Defs.new_zone(1,"impassable",PackedVector2Array([Vector2(650,140),Vector2(800,140),Vector2(800,239),Vector2(650,239)])))
+			st.zones.append(Defs.new_zone(1,"impassable",PackedVector2Array([Vector2(650,140),Vector2(800,140),Vector2(800,220),Vector2(650,220)])))
 		if kind=="reform":
 			st.orders[3] = Scenario.clean_orders({"steps":[{"p":a.pos,"regroup":true}]})
 			var shape := Ranks.layout(a,20)

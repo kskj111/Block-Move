@@ -1375,13 +1375,13 @@ func _build_reform(wp: Vector2) -> Dictionary:
 	var steps: Array = Game.get_orders(uid).steps.duplicate(true)
 	var rush := _breaks_ranks(uid)
 	if rush:
-		steps = steps.filter(Server.Soldiers.is_change)
+		steps = steps.filter(Server.Soldiers.is_action)
 	# Ctrl-drag replaces a limited endpoint as before. Alt explicitly queues it.
 	if not Input.is_key_pressed(KEY_ALT):
 		while not steps.is_empty():
 			var route := _walk(uid,steps)
 			if steps.size()<40 and route.complete and route.budget>0.0001: break
-			if Server.Soldiers.is_change(steps[-1]): return {}
+			if Server.Soldiers.is_action(steps[-1]): return {}
 			steps.pop_back()
 	if steps.size()>=40: return {}
 	var u := Server.Soldiers.planned(_units()[uid],steps,_ppm())
@@ -1417,7 +1417,7 @@ func _build_face(wp: Vector2, snap: bool) -> Dictionary:
 	var out := {}
 	for uid: int in grp:
 		var steps: Array = Game.get_orders(uid)["steps"].duplicate(true)
-		if steps.is_empty() or Server.Soldiers.is_change(steps[-1]):
+		if steps.is_empty() or Server.Soldiers.is_action(steps[-1]):
 			steps.append({"p": _end_pos(uid), "back": false, "face": ang})
 		else:
 			steps[steps.size() - 1]["face"] = ang
@@ -1531,9 +1531,24 @@ func _trim_steps(uid: int, steps: Array) -> Array:
 			prev_rot = gh[gh.size() - 2][1]
 		var moved: bool = gh.size() > 0 and gh[gh.size() - 1][0].distance_to(prev_pos) > 1.0
 		var turned: bool = gh.size() > 0 and absf(angle_difference(gh[gh.size() - 1][1], prev_rot)) > 0.01
-		if not last.has("buildings") and not moved and not turned and last["face"] == null and not Server.Soldiers.is_change(last) and not res["route_pending"] and not res["detoured"]:
+		if not last.has("buildings") and not moved and not turned and last["face"] == null and not Server.Soldiers.is_action(last) and not res["route_pending"] and not res["detoured"]:
 			steps.pop_back()
 	return steps
+
+
+func brace_orders() -> Dictionary:
+	var edits := {}
+	var ids := group()
+	if ids.size()!=sel_ids.size(): return {}
+	for uid: int in ids:
+		var order := Game.get_orders(uid)
+		var steps: Array = order.steps
+		if Game.state.get("brace_paid",{}).has(uid) or order.has("charge") or order.has("attach") or steps.size()>=40: return {}
+		if steps.any(func(s): return s.has("brace_order") or s.has("buildings") or s.has("regroup")): return {}
+		var route := _walk(uid,steps)
+		if not route.complete or not Server.Soldiers.can_brace(_units()[uid],route.budget): return {}
+		edits[uid] = {"steps":steps+[{"p":route.end_pos,"back":false,"face":null,"brace_order":true}]}
+	return edits
 
 
 func undo_step() -> void:
@@ -2198,6 +2213,15 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 		if gap<=0: gap = Server.Soldiers.Fragments.spacing(Server.Soldiers.layout(u,_ppm()))
 		_fragment_overlay(points,info,gap,r,zoom)
 		if data.has("anchor"): draw_circle(data.anchor,r*1.5,Color("76edd5"),false,2/zoom)
+	var roles: Dictionary = {}
+	var show_strength := false
+	if Game.is_gm() and Game.state.phase=="melee":
+		var fight := Game.selected_melee()
+		for key in ["a","b"]:
+			if fight.get(key)!=uid: continue
+			var report: Dictionary = fight.get(key+"_strength",{})
+			show_strength = report.has("roles")
+			roles = report.get("roles",{})
 	var normal_ring := Color("151d24")
 	var front_ring := Color("ffdb63")
 	var support_ring := Color("73eeff")
@@ -2208,7 +2232,10 @@ func _draw_soldiers(uid: int, u: Dictionary, pos: Vector2, rot: float, w: float,
 		if selected and not info.is_empty() and info.targets.has(info.labels[i]):
 			draw_circle(at,r+1.5/zoom,Color("ffc576bd"))
 		var ring := normal_ring
-		if fighting: ring = front_ring if data.depths[i]==1 else support_ring
+		if show_strength:
+			fighting = roles.has(i)
+			if fighting: ring = front_ring if roles[i]==1 else support_ring
+		elif fighting: ring = front_ring if data.depths[i]==1 else support_ring
 		draw_circle(at,r,ring,true,-1,true)
 		draw_circle(at,r*(0.67 if fighting else 0.82),tint,true,-1,true)
 		var facing := rot+(angles[i] if i<angles.size() else 0.0)

@@ -112,7 +112,7 @@ func _add_side(parent: HBoxContainer, key: String) -> void:
 	contact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	contact.add_theme_font_size_override("font_size",14)
 	contact.mouse_filter = Control.MOUSE_FILTER_PASS
-	contact.tooltip_text = "Integrity at peak contact excludes whole-unit displacement.\nPressure received counts front ×1, flank ×2 and rear ×3. It does not shift results.\nOnly a forward approach adds momentum and charge bonus to impact."
+	contact.tooltip_text = "Integrity compares both formations at peak contact. Whole-unit displacement is excluded.\nPressure received counts front ×1, flank ×2 and rear ×3. It does not shift results.\nOnly a forward approach adds momentum and charge bonus to impact.\nThe Brace order costs half the turn’s MU and increases frontal resistance through connected rear files while stationary. It does not change damage."
 	v.add_child(contact)
 	_contact[key] = contact
 	var kill := CheckBox.new()
@@ -194,20 +194,20 @@ func _fill(key: String) -> void:
 		return
 	var u: Dictionary = Game.state["units"][e[key]]
 	var lv: String = Defs.DMG_LEVELS[idx]
-	var adj := float(e[key + "_adv"]) - float(e[key + "_pen"]) + float(e.get(key+"_exposure",0))
-	_loading = true
-	# Terrain damage modifiers apply to organization only, not morale.
-	var scale := Server._strength(u)
-	# A routing fighter takes its forced-combat marker before striking.
-	if Game.state.routers.has(u.id) and u.casualties+1>=u.magnitude:
-		scale = maxf(0,scale-0.25)
-	for control in [row.org,row.mor]: control.step = 0.001 if scale<1.0 else 0.1
 	var foe: Dictionary = Game.state.units[e["b" if key=="a" else "a"]]
-	var adjusted := Server.Commanders.damage(u,foe,maxf(0.0,float(u["dmg_%s_org" % lv])+adj)*scale,maxf(0.0,float(u["dmg_%s_mor" % lv]))*scale)
-	if u.has("commander") or foe.has("commander"):
-		for control in [row.org,row.mor]: control.step = 0.001
-	row.org.value = adjusted.org
-	row.mor.value = adjusted.mor
+	var adjusted := Server.melee_damage(e,key,u,foe,lv,Game.state.routers)
+	_loading = true
+	var data_scaled: bool = e.has(key+"_strength") or e.get("contact",{}).get(u.id,{}).has("integrity_scale")
+	var precise: bool = adjusted.magnitude<1.0 or u.has("commander") or foe.has("commander") or data_scaled
+	for control in [row.org,row.mor]: control.step = 0.001 if precise else 0.1
+	var report: Dictionary = e.get(key+"_strength",{})
+	row.level.tooltip_text = row.level.tooltip_text.get_slice("\nFighters ",0)
+	if report.has("roles") and Game.is_gm():
+		row.level.tooltip_text += "\nFighters %d / %d (%d direct, %d supporting)\nBy enemy ID %s\nParticipation %.3f, target factor %.3f, magnitude %.3f, integrity %.3f\nOrg / morale %.3f / %.3f -> %.3f / %.3f" % [
+			report.total,report.expected,report.direct,report.support,str(report.by_target),
+			report.multiplier,report.scale,adjusted.magnitude,adjusted.integrity,adjusted.before_org,adjusted.before_mor,adjusted.org,adjusted.mor]
+	row.org.value = Server.melee_amount(adjusted.org) if data_scaled else adjusted.org
+	row.mor.value = Server.melee_amount(adjusted.mor) if data_scaled else adjusted.mor
 	_loading = false
 
 
@@ -236,6 +236,9 @@ func refresh() -> void:
 			var c: Array = e.ranks[u.id]
 			_info[key].text += "\nFront %d      Rear %d\nLeft %d        Right %d" % [c[0],c[3],c[1],c[2]]
 		_info[key].text += "\n%d soldiers · Magnitude %d · %d%% damage" % [u.soldiers,u.magnitude,roundi(Server._strength(u)*100)]
+		if gm and e.has(key+"_strength"):
+			var report: Dictionary = e[key+"_strength"]
+			_info[key].text += "\n%d of %d fighters here · %.1f%% damage share" % [report.allocated,report.total,report.scale*100]
 		var moved: float = float(u.get("run_mu", 0.0))
 		if moved > 0.05:
 			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
@@ -243,10 +246,19 @@ func refresh() -> void:
 		var detail: Label = _contact[key]
 		detail.visible = not data.is_empty()
 		if detail.visible:
-			detail.modulate = Color("#ffbc88") if data.formation < 0 else Color("#a8e3d1")
-			detail.text = "Integrity %d%% · %s (%+d)\nPressure received %d\nMomentum %s at contact · %s now\nCharge +%s · Impact %s (%+d)" % [
-				data.integrity,data.condition,data.formation,data.pressure,
+			var modifier := "(%+d)" % data.get("formation",0)
+			var penalty: bool = data.get("formation",0)<0
+			if data.has("integrity_scale"):
+				modifier = "Relative integrity %+.1f%% damage" % ((data.integrity_scale-1.0)*100)
+				penalty = data.integrity_scale<1.0
+			detail.modulate = Color("#ffbc88") if penalty else Color("#a8e3d1")
+			detail.text = "Integrity %d%% · %s\n%s\nPressure received %d\nMomentum %s at contact · %s now\nCharge bonus +%s · Impact %s\nImpact category shift %+d" % [
+				data.integrity,data.condition,modifier,data.pressure,
 				_num(data.momentum),_num(u.get("momentum",0.0)),_num(data.bonus),_num(data.impact),data.charge]
+			if data.get("braced",false):
+				detail.text += "\nBraced · %s%% file support" % _num(data.file_support*100)
+			elif data.get("brace_ready",false):
+				detail.text += "\nBrace ready · no push at peak"
 
 	var lines: Array = []
 	if e.has("rank_note"): lines.append(e.rank_note)
@@ -332,8 +344,13 @@ func refresh() -> void:
 			var suggestion := Defs.melee_suggestion(u,b if key=="a" else a,e.get("contact",{}).get(u.id,{}))
 			var level: OptionButton = _rows[key].level
 			level.select(suggestion.index)
-			level.tooltip_text = "Suggested %s from Neutral\nStamina %+d · Magnitude %+d · Quality %+d\nFormation %+d · Impact %+d" % [
-				level.text, suggestion.stamina, suggestion.magnitude, suggestion.quality,suggestion.formation,suggestion.charge]
+			level.tooltip_text = "Suggested %s from Neutral\nStamina %+d · Magnitude %+d · Quality %+d\nImpact %+d" % [
+				level.text, suggestion.stamina, suggestion.magnitude, suggestion.quality,suggestion.charge]
+			var data: Dictionary = e.get("contact",{}).get(u.id,{})
+			if data.has("integrity_scale"):
+				level.tooltip_text += "\nRelative integrity %+.1f%% to damage" % ((data.integrity_scale-1.0)*100)
+			elif data.has("formation"):
+				level.tooltip_text += "\nFormation %+d" % suggestion.formation
 			_kill[key].button_pressed = false
 			_fill(key)
 
@@ -353,5 +370,8 @@ func _on_apply() -> void:
 		row["mor"].apply()
 		d[key + "_org"] = row["org"].value
 		d[key + "_mor"] = row["mor"].value
+		var data: Dictionary = e.get("contact",{}).get(e[key],{})
+		if (e.has(key+"_strength") or data.has("integrity_scale")) and row.level.selected<CUSTOM:
+			d[key+"_table"] = Defs.DMG_LEVELS[row.level.selected]
 		d[key + "_lvl"] = row["level"].get_item_text(row["level"].selected).to_lower()
 	Game.apply_melee(d)
