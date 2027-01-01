@@ -82,5 +82,46 @@ func run():
 	await process_frame
 	popup._on_apply()
 	check(is_equal_approx(b.org,2.3),"custom GM damage remains final")
+	# Reproduce the 12.31-impact wedge ruling with a half-density spear file.
+	a.merge(roster["Heavy Cavalry"],true)
+	b.merge(roster["Levy Spearmen"],true)
+	for u in [a,b]:
+		u.stamina = 3.0
+		u.stamina_max = 3.0
+		u.org = u.org_max
+		u.morale = u.morale_max
+	st.units = {1:a,2:b}
+	var cavalry := Impact.opening(7.31,5.0,true)
+	var line := Impact.opening(0,0,false)
+	Impact.receive(cavalry,1.0,6.0,0.5)
+	e = Melee._engagement(Sim.make_world(st),a,b,true,"front")
+	e.contact = {1:Impact.report(cavalry,line,95,[5,0,0,0],100),2:Impact.report(line,cavalry,100,[3,0,0,0],95)}
+	e.a_strength = {"allocated":5,"total":5,"scale":Strength.multiplier(5,3)}
+	e.b_strength = {"allocated":3,"total":3,"scale":Strength.multiplier(3,24)}
+	e.ruling_id = 3
+	st.merge({"phase":"melee","engagements":[e],"eng_index":0,"selected_melee":3},true)
+	popup.refresh()
+	check(popup._contact.a.text.contains("Anti-cavalry") and popup._contact.a.text.contains("Effective impact 6.81"),"reception breakdown")
+	check(popup._rows.a.level.text=="Winning" and popup._rows.b.level.text=="Neutral","reception affects attacker category only")
+	check(is_equal_approx(popup._rows.a.org.value,5.2) and is_equal_approx(popup._rows.a.mor.value,3.9),"reduced cavalry preview")
+	# Fixed participation denominators with the five-rider, two-spear contact.
+	a.formation = "wedge"
+	a.soldiers = 35
+	b.soldiers = 48
+	var tracker := Strength.new()
+	tracker.setup(7)
+	tracker.frames.append(PackedInt32Array([0,0,5,1,1,5,2,2,5,3,3,6,4,4,6,5,5,0,6,6,3]))
+	e.ranks = {1:[4,0,1,0],2:[2,0,0,0]}
+	e.ruling_id = 4
+	cavalry = Impact.opening(7.85,5.0,true)
+	Impact.receive(cavalry,1.0,6.0,0.5)
+	e.contact = {1:Impact.report(cavalry,line,97,[4,0,1,0],95),2:Impact.report(line,cavalry,95,[2,0,0,0],97)}
+	tracker.freeze([e],st.units,{1:{"start":0,"n":5},2:{"start":5,"n":2}})
+	st.selected_melee = 4
+	popup.refresh()
+	check(e.a_strength.expected==14 and e.b_strength.expected==16,"fixed branch baselines")
+	check(popup._info.a.text.contains("base 14") and popup._info.b.text.contains("base 16"),"GM sees both bases")
+	check(is_equal_approx(popup._rows.a.org.value,1.443) and is_equal_approx(popup._rows.a.mor.value,1.082),"five riders against braced line")
+	check(is_equal_approx(popup._rows.b.org.value,0.186),"two spearmen retaliate")
 	print("INTEGRITY failures ",failures)
 	quit(int(failures>0))

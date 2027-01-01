@@ -49,10 +49,16 @@ func allied_file():
 	var i: int = ranks.groups[1].start
 	var power: float = ranks.groups[2].power
 	var near := ranks.neighbors()
-	check(power>0 and is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power*2),"ally extends file, enemy excluded")
+	check(power>0 and is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power*2*Soldiers.DRIVE_SUPPORT),"ally extends file, enemy excluded")
+	ranks.groups[1].brace = 1.0
+	check(is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power*(1.5+1.35)),"allied file shares taper")
+	ranks.groups[1].march = 1.0
+	check(is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power),"moving file suspends taper and bonus")
+	ranks.groups[1].march = 0.0
+	ranks.groups[1].brace = 0.0
 	check(ranks._file_support(i,Vector2.UP,near)==0,"no flank support")
 	ranks.groups[3].forward = Vector2.LEFT
-	check(is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power),"opposing facing")
+	check(is_equal_approx(ranks._file_support(i,Vector2.RIGHT,near),power*Soldiers.DRIVE_SUPPORT),"opposing facing")
 	ranks.p[ranks.groups[2].start] += Vector2.DOWN*60
 	check(ranks._file_support(i,Vector2.RIGHT,ranks.neighbors())==0,"broken file")
 

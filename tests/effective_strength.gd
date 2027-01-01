@@ -37,6 +37,35 @@ func run():
 		check(Strength.baseline(Soldiers.reformed(u,1.0,files))==16,"reform")
 	u.soldiers = 8
 	check(Strength.baseline(bytes_to_var(var_to_bytes(u)))==16,"save after losses")
+	var cavalry := unit(1)
+	cavalry.branch = "cavalry"
+	cavalry.soldiers = 35
+	cavalry.base_engagement = Strength.default_engagement(cavalry.branch)
+	for shape_name in ["line","square","wedge"]:
+		cavalry.formation = shape_name
+		check(Strength.baseline(cavalry)==14,"same cavalry base in "+shape_name)
+	cavalry.expected_fighters = Strength.baseline(cavalry)
+	cavalry.soldiers = 5
+	check(Strength.baseline(Soldiers.reformed(cavalry,1.0,2))==14,"losses cannot lower configured base")
+	cavalry.erase("expected_fighters")
+	check(Strength.baseline(cavalry)==5,"small unit capped at full headcount")
+	var scenario := preload("res://scripts/server/scenario_manager.gd")
+	var saved := Defs.new_state()
+	saved.units = {1:unit(1),2:unit(2),3:unit(3)}
+	saved.units[1].branch = "cavalry"
+	saved.units[2].expected_fighters = 24
+	saved.units[3].base_engagement = 17
+	var restored := scenario.upgrade(saved)
+	check(Strength.baseline(restored.units[1])==14,"unlocked legacy cavalry adopts branch base")
+	check(Strength.baseline(restored.units[2])==24,"locked legacy battle retains original base")
+	check(Strength.baseline(restored.units[3])==17,"saved custom base")
+	var template := preload("res://scripts/core/unit_profile.gd")
+	var custom := unit(2)
+	custom.base_engagement = 19
+	var copy := unit(3)
+	check(template.apply(copy,template.capture(custom,"Custom")) and Strength.baseline(copy)==19,"custom engagement template")
+	custom.base_engagement = 0
+	check(template.apply(copy,template.capture(custom,"Layout")) and Strength.baseline(copy)==16,"opt into formation baseline")
 	for form in ["line","square","wedge"]:
 		var shape := unit(1)
 		shape.formation = form

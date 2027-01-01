@@ -112,7 +112,7 @@ func _add_side(parent: HBoxContainer, key: String) -> void:
 	contact.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	contact.add_theme_font_size_override("font_size",14)
 	contact.mouse_filter = Control.MOUSE_FILTER_PASS
-	contact.tooltip_text = "Integrity compares both formations at peak contact. Whole-unit displacement is excluded.\nPressure received counts front ×1, flank ×2 and rear ×3. It does not shift results.\nOnly a forward approach adds momentum and charge bonus to impact.\nThe Brace order costs half the turn’s MU and increases frontal resistance through connected rear files while stationary. It does not change damage."
+	contact.tooltip_text = "Integrity compares both formations at peak contact. Whole-unit displacement is excluded.\nPressure received counts front ×1, flank ×2 and rear ×3. It does not shift results.\nOnly a forward approach adds momentum and charge bonus to impact.\nThe Brace order costs half the turn’s MU and increases frontal resistance through connected rear files while stationary. The percentage is for the closest supporter. Only the extra bonus tapers with depth. Supported frontal Brace reduces incoming impact at first contact. Anti-cavalry adds protection against mounted charges."
 	v.add_child(contact)
 	_contact[key] = contact
 	var kill := CheckBox.new()
@@ -238,7 +238,9 @@ func refresh() -> void:
 		_info[key].text += "\n%d soldiers · Magnitude %d · %d%% damage" % [u.soldiers,u.magnitude,roundi(Server._strength(u)*100)]
 		if gm and e.has(key+"_strength"):
 			var report: Dictionary = e[key+"_strength"]
-			_info[key].text += "\n%d of %d fighters here · %.1f%% damage share" % [report.allocated,report.total,report.scale*100]
+			_info[key].text += "\n%d here · %d engaged" % [report.allocated,report.total]
+			if report.has("expected"): _info[key].text += " · base %d" % report.expected
+			_info[key].text += "\n%.1f%% damage share" % (report.scale*100)
 		var moved: float = float(u.get("run_mu", 0.0))
 		if moved > 0.05:
 			_info[key].text += "\nMoved %s MU without stopping" % _num(moved)
@@ -255,8 +257,13 @@ func refresh() -> void:
 			detail.text = "Integrity %d%% · %s\n%s\nPressure received %d\nMomentum %s at contact · %s now\nCharge bonus +%s · Impact %s\nImpact category shift %+d" % [
 				data.integrity,data.condition,modifier,data.pressure,
 				_num(data.momentum),_num(u.get("momentum",0.0)),_num(data.bonus),_num(data.impact),data.charge]
+			if data.has("effective_impact"):
+				detail.text += "\nEnemy Brace −%s" % _num(data.brace_block)
+				if data.has("reception_files"): detail.text += " (%d files)" % data.reception_files
+				if data.anti_block>0: detail.text += " · Anti-cavalry −%s" % _num(data.anti_block)
+				detail.text += "\nEffective impact %s" % _num(data.effective_impact)
 			if data.get("braced",false):
-				detail.text += "\nBraced · %s%% file support" % _num(data.file_support*100)
+				detail.text += "\nBraced · %s%% file support (nearest)" % _num(data.file_support*100)
 			elif data.get("brace_ready",false):
 				detail.text += "\nBrace ready · no push at peak"
 
@@ -270,6 +277,8 @@ func refresh() -> void:
 			lines.append("Breakthrough: %s rode through the routed %s and strikes it as it passes." % [a["name"], b["name"]])
 	if e.get("breakthrough_reply",false):
 		lines.append("Both sides fight. %s fought through %s’s ranks." % [a.name,b.name])
+	elif e.get("reception_reply",false):
+		lines.append("Both sides fight. %s charged the front of %s." % [a.name,b.name])
 	elif e.get("front_reply",false):
 		var peak: Array = e.ranks[b.id]
 		lines.append("Both sides fight. %s brought its front to bear (%d of %d at peak contact)." % [

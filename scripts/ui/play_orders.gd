@@ -6,8 +6,16 @@ const OrderMenu = preload("order_menu.gd")
 const OrderSlider = preload("order_slider.gd")
 const Board = preload("res://scripts/board.gd")
 const PANEL := Vector2(678,408)
-const OPTIONS := ["yield_allies","maintain","snap","max_frontage","avoid_enemy","avoid_friendly","avoid_impassable","avoid_difficult"]
-const TITLES := ["Yield to Allies","Maintain Formation","Seek Flanks","Seek Max Frontage","Avoid Enemies","Avoid Allies","Avoid Impassable Terrain","Avoid Difficult Terrain"]
+const OPTIONS := ["yield_allies","maintain","snap","max_frontage","engage_all","avoid_enemy","avoid_friendly","avoid_impassable","avoid_difficult","skirmish"]
+const TITLES := ["Yield to Allies","Maintain Formation","Seek Flanks","Seek Max Frontage","Engage All","Avoid Enemies","Avoid Allies","Avoid Impassable Terrain","Avoid Difficult Terrain","Skirmish"]
+const SK_OPTIONS := {
+	"sk_range":["Automatic","Short","Medium","Long"],
+	"sk_radius":["Hold vicinity","Local","Wide","Unrestricted"],
+	"sk_risk":["Cautious","Balanced","Aggressive","Reckless"]}
+const RAID := {"h_pattern":["Automatic","Light strike — Ride By","Medium strike — Flank or rear","Heavy strike — Breakthrough"],
+	"h_direction":["Any","Flank and rear only","Rear only"],"h_risk":SK_OPTIONS.sk_risk,"h_once":["Enabled","Disabled"]}
+var raid := MenuButton.new()
+var settings := MenuButton.new()
 var board: Board
 var formation := OrderMenu.new()
 var more := OrderMenu.new()
@@ -55,9 +63,37 @@ func build(source: Board, log_view: PanelContainer, existing: Dictionary, comman
 		b.text_direction = Control.TEXT_DIRECTION_LTR
 		b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		b.add_theme_font_size_override("font_size",15)
-		b.position = Vector2(13,70+i*25+10*int(i>=2)+10*int(i>=4))
-		b.size = Vector2(212,25)
+		b.position = Vector2(13,58+i*24)
+		b.size = Vector2(212,24)
 		toggles[key] = b
+	toggles.skirmish.size.x = 114
+	toggles.skirmish.mouse_entered.connect(board.show_skirmish_hint.bind(true))
+	toggles.skirmish.mouse_exited.connect(board.show_skirmish_hint.bind(false))
+	toggles.skirmish.tooltip_text = "Evade visible threats after manual moves. Shift-click in Target mode to toggle several targets."
+	add_child(raid)
+	raid.position = Vector2(470,31)
+	raid.size = Vector2(192,32)
+	raid.text = "Harassment"
+	raid.tooltip_text = "Right-click an enemy to Harass, or enable Harass at Will. Gold shows approach, orange contact and green withdrawal."
+	raid.add_theme_font_size_override("font_size",15)
+	raid.get_popup().id_pressed.connect(func(id):
+		var edits := {}
+		for uid in board.group():
+			if Game.state.units[uid].role!="melee": continue
+			if id==20: edits[uid] = {"harass_any":not Game.get_orders(uid).get("harass_any",false)}
+			else: edits[uid] = {RAID.keys()[id/4]:id%4}
+		if not edits.is_empty(): Game.edit_orders(edits))
+	add_child(settings)
+	settings.position = Vector2(132,274)
+	settings.size = Vector2(92,24)
+	settings.text = "Settings"
+	settings.add_theme_font_size_override("font_size",14)
+	settings.get_popup().id_pressed.connect(func(id):
+		var edits := {}
+		for uid in board.group():
+			if Game.state.units[uid].role=="missile": edits[uid] = {SK_OPTIONS.keys()[id/4]:id%4}
+		if not edits.is_empty(): Game.edit_orders(edits))
+	toggles.engage_all.tooltip_text = "After movement, idle soldiers reinforce all enemies in contact using remaining MU. Repeats until unchecked. Replaces targeted Engage."
 	toggles.maintain.tooltip_text = "Keep ranks for new moves. Turn off to break ranks, run and reform."
 	for i in 6:
 		var l := Label.new()
@@ -130,7 +166,7 @@ func _layout():
 
 func _draw():
 	if not collapsed:
-		for y in [125,185]:
+		for y in [106,178]:
 			draw_line(Vector2(18,y),Vector2(221,y),Palette.RULE)
 		for i in labels.size():
 			if labels[i].visible:
@@ -186,7 +222,13 @@ func _toggle(on: bool, key: String):
 		board.break_ranks = not on
 		return
 	var edits := {}
-	for uid in board.group(): edits[uid] = {key:on}
+	for uid in board.group():
+		if key=="skirmish" and Game.state.units[uid].role!="missile": continue
+		if key=="engage_all":
+			if Game.state.units[uid].role!="melee": continue
+			edits[uid] = {key:on}
+			if on and not board._engage_targets(uid).is_empty(): edits[uid].steps = []
+		else: edits[uid] = {key:on}
 	Game.edit_orders(edits)
 
 func _setting(value: int, key: String):
@@ -264,12 +306,49 @@ func refresh():
 	for key in OPTIONS:
 		var box: CheckBox = toggles[key]
 		box.disabled = not editable or (key.begins_with("avoid_") and Game.state.phase!="plot")
-		var count := ids.filter(func(id): return not board._breaks_ranks(id) if key=="maintain" else Game.get_orders(id).get(key,units[id].get(key,false))).size()
-		box.set_pressed_no_signal(key=="maintain" if ids.is_empty() else count==ids.size())
-		if count>0 and count<ids.size():
+		var eligible := ids
+		if key=="engage_all": eligible = ids.filter(func(id): return units[id].role=="melee")
+		if key=="skirmish": eligible = ids.filter(func(id): return units[id].role=="missile")
+		if eligible.is_empty(): box.disabled = true
+		var count := eligible.filter(func(id): return not board._breaks_ranks(id) if key=="maintain" else Game.get_orders(id).get(key,units[id].get(key,false))).size()
+		box.set_pressed_no_signal(key=="maintain" if eligible.is_empty() else count==eligible.size())
+		if count>0 and count<eligible.size():
 			box.add_theme_icon_override("unchecked",mixed_icon)
 		elif box.has_theme_icon_override("unchecked"):
 			box.remove_theme_icon_override("unchecked")
+		if key=="skirmish":
+			settings.disabled = box.disabled
+			var enabled := eligible.filter(func(id): return Game.get_orders(id).get("skirmish",false))
+			settings.tooltip_text = "Skirmish settings"
+			if not enabled.is_empty(): settings.tooltip_text = Game.get_orders(enabled[0]).get("sk_status","Ready")
+			var popup := settings.get_popup()
+			if not popup.visible:
+				popup.clear()
+				for i in 3:
+					var option: String = SK_OPTIONS.keys()[i]
+					popup.add_separator(["Preferred firing range","Operating radius","Aggression"][i])
+					for j in 4:
+						popup.add_radio_check_item(SK_OPTIONS[option][j],i*4+j)
+						popup.set_item_checked(popup.item_count-1,not eligible.is_empty() and eligible.all(func(id): return Game.get_orders(id).get(option,mini(i,1))==j))
+	var riders := ids.filter(func(id): return units[id].role=="melee")
+	raid.disabled = not editable or riders.is_empty()
+	raid.text = "Harass · Strike settings"
+	if not riders.is_empty():
+		var first: int = Game.get_orders(riders[0]).get("h_pattern",0)
+		var same := riders.all(func(id): return Game.get_orders(id).get("h_pattern",0)==first)
+		var active := riders.any(func(id): return Game.get_orders(id).get("harass_any",false) or not Game.get_orders(id).get("harass",[]).is_empty())
+		raid.text = "%sHarass · %s ▾" % ["✓ " if active else "",Board.STRIKES[first] if same else "Mixed"]
+	var menu := raid.get_popup()
+	if not raid.disabled and not menu.visible:
+		menu.clear()
+		menu.add_check_item("Harass at Will",20)
+		menu.set_item_checked(0,riders.all(func(id): return Game.get_orders(id).get("harass_any",false)))
+		for i in 4:
+			var field: String = RAID.keys()[i]
+			menu.add_separator(["Attack preference","Attack direction","Aggression","Repeat attacks"][i])
+			for j in RAID[field].size():
+				menu.add_radio_check_item(RAID[field][j],4*i+j)
+				menu.set_item_checked(menu.item_count-1,riders.all(func(id): return Game.get_orders(id).get(field,1 if i==2 else 0)==j))
 	var cap := 10
 	var can_shape := editable
 	var can_density := editable
@@ -286,7 +365,7 @@ func refresh():
 		d = dens if form=="" or d==dens else -1
 		c = coh if form=="" or c==coh else -1
 		form = u.formation if form=="" or form==u.formation else "mixed"
-		if order.has("charge") or u.role=="commander":
+		if order.has("charge") or u.role=="commander" or (not steps.is_empty() and steps[0].has("engage")):
 			can_shape = false
 			can_density = false
 		elif editable:

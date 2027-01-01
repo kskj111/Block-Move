@@ -541,6 +541,8 @@ func c_gm_file_chunk(bytes: PackedByteArray) -> void:
 # Sends a state update to every client, each filtered to what they may see.
 func commit() -> void:
 	for unit: Dictionary in state.units.values():
+		if not unit.has("base_engagement"):
+			unit.base_engagement = Soldiers.Strength.default_engagement(unit.branch)
 		unit.merge(Soldiers.DEFAULTS)
 		if unit.has("commander"):
 			unit.commander.pos = unit.pos
@@ -823,6 +825,9 @@ func pause_action(sender: int, action: String, id := 0, value := 0) -> void:
 				account["used"] += 1
 			state["editing"][id] = sender
 			var hold := {"steps":[],"fire":{"mode":"none"}}
+			var active: Dictionary = _move_ctx.orders.get(id,{})
+			for key in ["harass","harass_any","h_pattern","h_direction","h_risk","h_once","h_status","skirmish","sk_range","sk_radius","sk_risk","anchor","sk_status"]:
+				if active.has(key): hold[key] = active[key]
 			Commanders.dispatch(state,state.units[id],_move_ctx.wd.ppm,hold,_move_ctx.orders.get(id,hold))
 			state.orders[id] = hold
 			_update_peer_list()
@@ -915,6 +920,36 @@ func _can_edit_order(from_id: int, uid: int) -> bool:
 
 func _store_order(from_id: int, uid: int, o: Dictionary) -> void:
 	var clean := _clean_orders(o)
+	var prior := get_orders(uid)
+	for key in ["anchor","sk_status"]:
+		clean.erase(key)
+		if clean.has("skirmish") and prior.has(key) and clean.steps.is_empty(): clean[key] = prior[key]
+	if state.units[uid].role!="missile": clean.erase("skirmish")
+	clean.erase("h_status")
+	if clean.has("harass") or clean.has("harass_any"):
+		if state.units[uid].role!="melee" or o.has("charge") or o.has("attach") or clean.has("engage_all") or not Soldiers.Engage.ordered(clean).is_empty():
+			clean.erase("harass")
+			clean.erase("harass_any")
+		else:
+			var sight: Dictionary = state.units if _is_gm(from_id) else _visible_units(peers[from_id].role)
+			for foe in clean.get("harass",[]):
+				if foe in prior.get("harass",[]): continue
+				if not sight.has(foe) or not Charge.eligible(state,uid,foe): return
+	if clean.fire.mode=="target":
+		var old_fire: Dictionary = prior.get("fire",{})
+		var known_ids: Array = old_fire.get("targets",[old_fire.get("target")])
+		var seen: Dictionary = state.units if _is_gm(from_id) else _visible_units(peers[from_id].role)
+		for id in clean.fire.get("targets",[clean.fire.target]):
+			if id not in known_ids and (not seen.has(id) or Defs.allied(state.allies,state.units[uid].team,seen[id].team)): return
+	if not clean.steps.is_empty() and clean.steps[0].has("engage"):
+		if not soldier_mode or o.has("charge") or o.has("attach"): return
+		var visible: Dictionary = state.units if _is_gm(from_id) else _visible_units(peers[from_id].role)
+		var frame: Dictionary = rank_run.history[-1] if rank_run!=null and not rank_run.history.is_empty() else {}
+		var existing := Soldiers.Engage.ordered(get_orders(uid))
+		for foe in Soldiers.Engage.targets(clean.steps[0]):
+			if foe in existing and Charge.eligible(state,uid,foe): continue
+			if not visible.has(foe) or not Soldiers.Engage.eligible(state,uid,foe,rank_positions,frame): return
+		clean.steps[0].p = state.units[uid].pos
 	if not clean.steps.is_empty() and clean.steps[0].has("regroup"):
 		var unit: Dictionary = state.units[uid]
 		if unit.has("garrison") or unit.role=="commander" or Defs.is_routing(unit): return
@@ -1016,6 +1051,20 @@ func edit_orders(from_id: int, edits: Dictionary, serial: int) -> void:
 				options += 1
 		if options==change.size(): continue
 		var merged := get_orders(uid).duplicate(false)
+		if change.get("skirmish") is bool: merged.skirmish = change.skirmish
+		if change.has("harass") or change.has("harass_any"):
+			merged.harass = change.get("harass",[])
+			merged.harass_any = change.get("harass_any",false)
+			if merged.harass_any==true or (merged.harass is Array and not merged.harass.is_empty()):
+				for key in ["charge","chase","attach","engage_all"]: merged.erase(key)
+				if not Soldiers.Engage.ordered(merged).is_empty(): merged.steps = []
+		for setting in ["h_pattern","h_direction","h_risk","h_once","sk_range","sk_radius","sk_risk"]:
+			if change.get(setting) is int: merged[setting] = change[setting]
+		if change.get("engage_all") is bool and state.units[uid].role=="melee":
+			if change.engage_all:
+				merged.engage_all = true
+				if not Soldiers.Engage.ordered(merged).is_empty(): merged.steps = []
+			else: merged.erase("engage_all")
 		if change.has("detach"): merged["detach"] = change.detach
 		if change.has("steps") and change["steps"] is Array:
 			merged["steps"] = change["steps"]
@@ -2274,12 +2323,11 @@ func _next_turn() -> void:
 			o.erase("received")
 			o.erase("delay")
 			o.erase("courier_mu")
+		Soldiers.Engage.prune(state,uid,o)
 		if not Charge.eligible(state,uid,o.get("charge",-1)):
 			o.erase("charge")
 			o.erase("chase")
-		var fire: Dictionary = o.get("fire", {"mode": "none"})
-		if fire.get("mode") == "target" and not units.has(fire.get("target")):
-			o["fire"] = {"mode": "none"}
+		ScenarioManager.prune_fire(state,uid,o)
 	# Supplies are drawn as the turn begins: blocks within a supplier's radius
 	# refill their ammo, a supply block beside a wagon refills its surplus, and
 	# the supplier spends 1 surplus for each block it refills.
@@ -2435,7 +2483,10 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		v = maxf(float(v), 0.0)
 	if key in ["soldiers","rank_depth","fighting_ranks","shooting_ranks"]:
 		v = clampi(v,0 if key=="rank_depth" else 1,120)
-	elif key in ["acceleration","momentum","charge_bonus","brace"]:
+	elif key=="base_engagement":
+		v = clampi(v,0,120)
+		if v!=u.base_engagement: u.erase("expected_fighters")
+	elif key in ["acceleration","momentum","charge_bonus","brace","anti_cavalry"]:
 		v = maxf(v,0.0)
 	elif key=="mass":
 		v = maxf(v,1.0)
@@ -2463,6 +2514,8 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 			rank_positions.erase(uid)
 		commit()
 		return
+	if key=="branch" and not u.has("expected_fighters") and u.base_engagement==Soldiers.Strength.default_engagement(u.branch):
+		u.base_engagement = Soldiers.Strength.default_engagement(v)
 	if key in ["soldiers","magnitude"]:
 		u.erase("marker_base")
 	if key=="magnitude" and v!=u.magnitude:
@@ -2483,16 +2536,10 @@ func set_unit_field(from_id: int, uid: int, key: String, value: Variant) -> void
 		_prune_charges()
 	if key == "team" and String(v) != old_team:
 		_drop_from_groups([uid])
-		var allies: Array = state.get("allies", [])
-		for oid: int in state["orders"]:
-			var fo: Dictionary = state["orders"][oid].get("fire", {})
-			if fo.get("mode") == "target" and fo.get("target") == uid and state["units"].has(oid):
-				if Defs.allied(allies, state["units"][oid]["team"], String(v)):
-					state["orders"][oid]["fire"] = {"mode": "none"}
-		var my_fo: Dictionary = state["orders"].get(uid, {}).get("fire", {})
-		if my_fo.get("mode") == "target" and state["units"].has(my_fo.get("target")):
-			if Defs.allied(allies, String(v), state["units"][my_fo["target"]]["team"]):
-				state["orders"][uid]["fire"] = {"mode": "none"}
+		for oid in state.orders:
+			var plan: Dictionary = state.orders[oid]
+			ScenarioManager.prune_fire(state,oid,plan)
+			if plan.has("received"): ScenarioManager.prune_fire(state,oid,plan.received)
 	elif key == "role" and old_role == "missile" and String(v) != "missile":
 		if state["orders"].has(uid):
 			state["orders"][uid]["fire"] = {"mode": "none"}
@@ -2590,6 +2637,7 @@ func _prune_charges() -> void:
 	for uid: int in state["orders"]:
 		var order := get_orders(uid)
 		for active: Dictionary in [order,order.get("received",{})]:
+			Soldiers.Engage.prune(state,uid,active)
 			if active.has("charge") and not Charge.eligible(state,uid,active.charge):
 				active.erase("charge")
 				active.erase("chase")
@@ -2731,12 +2779,11 @@ func _remove_unit(uid: int) -> void:
 			state.orders[other].erase("attach")
 		var plan: Dictionary = state.orders[other]
 		for active: Dictionary in [plan,plan.get("received",{})]:
+			Soldiers.Engage.prune(state,other,active)
 			if active.get("charge")==uid:
 				active.erase("charge")
 				active.erase("chase")
-			var fire: Dictionary = active.get("fire",{})
-			if fire.get("mode")=="target" and fire.get("target")==uid:
-				active.fire = {"mode":"none"}
+			ScenarioManager.prune_fire(state,other,active)
 	for key: String in ["touched", "routers", "forced", "fighters", "fled", "stopped"]:
 		state[key].erase(uid)
 	_volley_touched.erase(uid)

@@ -38,7 +38,7 @@ func start(main: Node,args: Dictionary):
 	await tree.process_frame
 	var at: Vector2 = board.get_canvas_transform()*Game.state.units[b].pos
 	var menu = board._alter_menu
-	check(board._order_menu(at) and menu.item_count==2 and menu.get_item_text(1)=="Chase unit","charge and persistent chase")
+	check(board._order_menu(at) and menu.item_count==8 and menu.get_item_text(0)=="Charge enemy unit" and menu.get_item_text(1)=="Chase unit" and menu.get_item_text(2)=="Harass" and menu.get_item_text(7)=="Add to Harassment Targets","charge and persistent chase")
 	await tree.process_frame
 	if args.has("photos"): await capture(main,menu,"charge")
 	var first: Vector2 = menu.area.position+Vector2(80,menu.row_height*0.5)

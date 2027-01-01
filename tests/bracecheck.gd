@@ -25,6 +25,20 @@ func _init():
 	var u := Defs.new_unit(1,"red",Vector2(400,500))
 	u.merge({"rot":0.0,"speed":4.0,"move":8.0,"w":3.0,"d":3.0,"soldiers":9,"rank_depth":3},true)
 	state.units = {1:u}
+	var roster := preload("res://scripts/core/generic_units.gd").roster()
+	var expected := {"Levy Spearmen":0.75,"Mudpeasants":0.2,"Levy Footmen":0.5,"Levy Shock Infantry":0.35,"Levy Bowmen":0.25,"Heavy Cavalry":0.5}
+	for label in expected:
+		check(roster[label].brace==expected[label],"rating "+label)
+	for rating in [-1.0,0.0,1.0,1.25]:
+		var legacy := state.duplicate(true)
+		legacy.units[1].name = "Levy Spearmen"
+		legacy.units[1].erase("brace")
+		if rating>=0: legacy.units[1].brace = rating
+		check(Scenario.upgrade(legacy).units[1].brace==(0.75 if rating<0 else rating),"saved rating "+str(rating))
+	var weights := [1.0,0.85,0.70,0.55,0.40,0.30,0.30,0.30]
+	for depth in weights.size():
+		check(is_equal_approx(Soldiers.support_share(0.75,depth),0.5+0.75*weights[depth]) and Soldiers.support_share(0,depth)==0.5,"support depth "+str(depth+1))
+	check(Soldiers.push_scale(2)==0 and Soldiers.push_scale(10)==0.5 and Soldiers.push_scale(18)==1,"gradual pressure")
 	var wd := Sim.make_world(state)
 	var saved := state.duplicate(true)
 	saved.phase = "paused"
@@ -56,7 +70,7 @@ func _init():
 	Sim.TurnResolution.step_move(ctx,false,0.5)
 	check(ctx.ranks.groups[1].brace==0 and ctx.by_id[1].moved>0,"no early benefit")
 	Sim.step_move(ctx)
-	check(ctx.ranks.groups[1].brace==1 and Sim.TurnResolution.carry_order(ctx,ctx.by_id[1]).steps.is_empty(),"consumed on arrival")
+	check(ctx.ranks.groups[1].brace==0.5 and Sim.TurnResolution.carry_order(ctx,ctx.by_id[1]).steps.is_empty(),"consumed on arrival")
 	ctx = trial(state,[])
 	Sim.step_move(ctx)
 	check(ctx.ranks.groups[1].brace==0,"expires next turn")

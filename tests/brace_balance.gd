@@ -2,7 +2,7 @@ extends SceneTree
 
 # Run headless with -s res://tests/brace_balance.gd -- all (or one batch).
 # CSV rows use the real solver. No changes to settings, saves or unit templates.
-# In brace_balance.tsv, live uses this checkout. The two isolated experiments
+# In brace_balance.tsv, live records the pre-balance solver. The two isolated experiments
 # multiplied ordinary shove load immediately before assigning next[loser]:
 #   relative: clampf((absf(diff)-2.0)/(0.5*maxf(x,y)),0.0,1.0)
 #   ramp: smoothstep(2.0,18.0,absf(diff))
@@ -47,7 +47,7 @@ func trial(batch: String, attacker: Dictionary, defender: Dictionary, gap: float
 	# between forward disc edges, so depth does not change the run-up.
 	b.pos = a.pos+Vector2((20+b.d*10 if batch=="control" else front)+gap*ppm,offset*ppm)
 	var start: Vector2 = b.pos
-	b.brace = bonus if bonus>0 else 1.0
+	if bonus>0: b.brace = bonus
 	st.units = {1:a,2:b}
 	st.orders[1] = {"steps":[{"p":a.pos+Vector2.RIGHT*a.move*ppm,"face":null,"back":false}]}
 	if bonus>0: st.orders[2] = {"steps":[{"p":b.pos,"face":null,"back":false,"brace_order":true}]}
@@ -65,15 +65,15 @@ func trial(batch: String, attacker: Dictionary, defender: Dictionary, gap: float
 	if ctx.by_id[2].paid.has("brace")!=(bonus>0) or (used and bonus==0):
 		failures += 1
 		push_error("Payment mismatch")
-	print("DATA,%s,%s,%s,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%d,%.5f,%.5f,%d" % [
+	print("DATA,%s,%s,%s,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%.5f,%.5f,%d,%.5f,%.5f,%d,%.2f" % [
 		batch,a.name,b.name,b.soldiers,rows,b.density,a.move,gap,offset,bonus,int(not fight.is_empty()),
-		int(used),peak,final_shift,int(fight.get("through",false)),(result.final[1].pos.x-320)/ppm,fight.get("push",0.0)/ppm,fight.get("pushed",0)])
+		int(used),peak,final_shift,int(fight.get("through",false)),(result.final[1].pos.x-320)/ppm,fight.get("push",0.0)/ppm,fight.get("pushed",0),defender.brace])
 	runs += 1
 
 func _init():
 	var args := OS.get_cmdline_user_args()
 	var mode := "all" if args.is_empty() else args[0]
-	print("DATA,batch,attacker,defender,men,ranks,density,allowance,gap,offset,brace,contact,used,peak_push,final_shift,through,advance,reported_push,pushed_id")
+	print("DATA,batch,attacker,defender,men,ranks,density,allowance,gap,offset,brace,contact,used,peak_push,final_shift,through,advance,reported_push,pushed_id,assigned")
 	if mode in ["all","control"]:
 		var a := unit(1,"Control")
 		var b := unit(2,"Control")
@@ -104,8 +104,11 @@ func _init():
 		for attack in ["Levy Footmen","Levy Shock Infantry","Heavy Cavalry"]:
 			for defense in ["Levy Footmen","Levy Spearmen","Mudpeasants","Levy Bowmen","Heavy Cavalry"]:
 				for gap in [0.0,3.0]:
-					for bonus in [0.0,0.5,1.0]:
-						trial("roster",unit(1,attack),unit(2,defense),gap,bonus)
+					var b := unit(2,defense)
+					var levels := [0.0,0.5,1.0]
+					if b.brace not in levels: levels.append(b.brace)
+					for bonus in levels:
+						trial("roster",unit(1,attack),b,gap,bonus)
 	for attack in ["foot","shock","mounted"]:
 		if mode not in ["all",attack]: continue
 		var a := unit(1,{"foot":"Levy Footmen","shock":"Levy Shock Infantry","mounted":"Heavy Cavalry"}[attack])
@@ -123,7 +126,7 @@ func _init():
 			var b := Soldiers.reformed(spears,100,48/depth)
 			for density in [3,4,5,7,10]:
 				b.density = density
-				for bonus in [0.0,0.5,1.0]:
+				for bonus in [0.0,0.5,1.0,b.brace]:
 					trial(attack,a,b,3.0,bonus)
 	print("Trials ",runs," errors ",failures)
 	quit(int(failures>0 or runs==0))

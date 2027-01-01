@@ -39,6 +39,8 @@ static func apply(unit: Dictionary, sheet: Dictionary) -> bool:
 	if not sheet.get("role") is String or not sheet.get("formation") is String:
 		return false
 	var allowed := fields(sheet.role, sheet.formation)
+	unit.brace = preload("brace.gd").rating(sheet.name)
+	unit.anti_cavalry = preload("brace.gd").anti_cavalry(sheet.name)
 	unit.charge_bonus = Soldiers.Impact.BONUS.get(sheet.name,0.0)
 	if sheet.role == "commander":
 		Defs.apply_unit_field(unit,"role","commander")
@@ -64,6 +66,7 @@ static func apply(unit: Dictionary, sheet: Dictionary) -> bool:
 				else:
 					value = float(value)
 		unit[key] = value
+	if not sheet.has("base_engagement"): unit.base_engagement = Soldiers.Strength.default_engagement(unit.branch)
 	if unit.role == "commander" and (unit.soldiers != 1 or unit.rank_depth != 1 or unit.formation != "line"):
 		return false
 	for key in ["org","morale","stamina","ammo","surplus"]:

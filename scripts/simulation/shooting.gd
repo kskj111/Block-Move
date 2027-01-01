@@ -148,6 +148,7 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 		targets = revealed
 
 static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool, targets: Dictionary, revealed: Dictionary) -> void:
+	var views := {}
 	for m: Mover in movers:
 		if m.fired or m.u["role"] != "missile" or m.rout or Defs.is_routing(m.u):
 			continue
@@ -164,9 +165,10 @@ static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Di
 			continue
 		var cands: Array = []
 		if mode == "target":
-			var tm: Mover = by_id.get(int(fire.get("target", -1)))
-			if tm != null and not Types.friends(wd, tm, m):
-				cands.append(tm)
+			for id in fire.get("targets",[fire.get("target",-1)]):
+				var tm: Mover = by_id.get(id)
+				if tm != null and not Types.friends(wd, tm, m):
+					cands.append(tm)
 		elif mode == "area":
 			var r: Rect2 = fire.get("rect", Rect2())
 			for c: Mover in movers:
@@ -177,8 +179,10 @@ static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Di
 			for c: Mover in movers:
 				if not Types.friends(wd, c, m):
 					cands.append(c)
+		if wd.spot_mu>0 and not views.has(m.team):
+			views[m.team] = Visibility.visible_movers(wd,movers,m.team,orders)
 		for c: Mover in cands:
-			if c.joined: continue
+			if c.joined or (wd.spot_mu>0 and not views[m.team].has(c.id)): continue
 			var roof := {}
 			var band := -1
 			if not targets.is_empty() and (not targets.has(c.id) or hits.get(m.id,{}).has(c.id)): continue
@@ -259,7 +263,7 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 		var sm: Mover = ctx.by_id[sid]
 		var h: Dictionary = ctx.hits[sid]
 		var fire: Dictionary = ctx.orders.get(sid, {}).get("fire", {"mode": "none"})
-		var split := h.size() if fire.get("mode", "none") in ["area", "at_will"] else 1
+		var split := h.size() if fire.get("mode", "none") in ["area", "at_will"] or fire.has("targets") else 1
 		var tids: Array = h.keys()
 		tids.sort()
 		for tid: int in tids:

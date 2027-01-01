@@ -3,10 +3,11 @@ extends RefCounted
 const UnitData = preload("../core/unit_data.gd")
 const Geometry = preload("geometry.gd")
 const CHANGE_MU := 1.0
+const DEFAULT_BRACE := preload("../core/brace.gd").DEFAULT
 const BRACE_COST := 0.5 # Fraction of the full movement allowance.
 
 static func can_brace(u: Dictionary, budget: float) -> bool:
-	return budget+0.000001>=BRACE_COST and u.move>0 and u.get("brace",1.0)>0 \
+	return budget+0.000001>=BRACE_COST and u.move>0 and u.get("brace",DEFAULT_BRACE)>0 \
 		and u.role!="commander" and not u.has("garrison") and not UnitData.is_routing(u)
 
 static func is_action(order: Dictionary) -> bool:

@@ -1,6 +1,8 @@
 extends RefCounted
 
 const BONUS := {"Heavy Cavalry":5.0, "Light Cavalry":2.0, "Levy Shock Infantry":3.0, "Levy Footmen":1.0}
+const BRACE_POINTS := 5.0
+const DEPTH_SCALE := [0.0,0.5,0.8,1.0]
 const STATES := ["Ordered", "Strained", "Disordered", "Disrupted", "Shattered"]
 
 
@@ -32,6 +34,18 @@ static func opening(momentum: float, bonus: float, advancing: bool) -> Dictionar
 		"impact":momentum+bonus if advancing else 0.0, "advancing":advancing}
 
 
+# Only the opening category comparison consumes this reduction. Keep the
+# original momentum, bonus and impact for physical resolution and the GM.
+static func receive(start: Dictionary, brace: float, anti: float, readiness: float):
+	if start.impact<=0 or brace<=0 or readiness<=0: return
+	var scale := minf(1.0,readiness)
+	var general := minf(start.impact,BRACE_POINTS*brace*scale)
+	var mounted := minf(start.impact-general,maxf(0.0,anti)*scale)
+	start.brace_block = general
+	start.anti_block = mounted
+	start.effective_impact = maxf(0.0,start.impact-general-mounted)
+
+
 # A one-point lead adds half a percent to outgoing damage. Freeze the
 # factor on the host so the GM preview uses the same cap as resolution.
 static func integrity_factor(own: int, enemy: int) -> float:
@@ -41,7 +55,7 @@ static func integrity_factor(own: int, enemy: int) -> float:
 
 static func report(start: Dictionary, opposing: Dictionary, percent: int, contacts: Array,
 		enemy_percent: int, legacy := false) -> Dictionary:
-	var lead: float = start.impact - opposing.impact
+	var lead: float = start.get("effective_impact",start.impact) - opposing.get("effective_impact",opposing.impact)
 	var band := condition(percent)
 	var result := start.duplicate()
 	result.integrity = percent

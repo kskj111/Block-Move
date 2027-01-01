@@ -48,6 +48,11 @@ static func _clear(wd: Types.World, m: Types.Mover, a: Vector2, b: Vector2, faci
 			sweep.resize(sweep.size() - 1)
 		if not Geometry2D.intersect_polygons(sweep, obstacle["poly"]).is_empty():
 			return false
+	return pivot_clear(wd,m,a,facing,angle)
+
+
+static func pivot_clear(wd: Types.World,m: Types.Mover,a: Vector2,facing: float,angle: float) -> bool:
+	var wedge := Geometry.is_wedge(m.u)
 	# Runners have zero turn and therefore zero pivot samples.
 	if m.runner: return true
 	var turn := angle_difference(facing, angle)

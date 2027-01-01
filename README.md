@@ -4,6 +4,14 @@ This copy uses soldier collisions in solo and multiplayer. See [the soldier guid
 
 Start the dedicated server with **run-server.bat** and open **run.bat** on each client. Use matching copies of this project.
 
+## Skirmish
+
+Select missile blocks, choose a fire order and tick **Skirmish** in Orders. Hover over the checkbox to preview the first move. Use **Settings** beside it to adjust range, radius and aggression. See [Skirmish](SKIRMISH.md) for targeting, behaviour, tests and limitations.
+
+## Late medieval pike and shot
+
+Open **Pike_and_Shot.bmsave** for Swiss Cantons versus Burgundy, or choose Town Militias, Swiss Cantons or Burgundy in the GM unit picker. See [the playtest guide](PIKE_AND_SHOT.md) for openings, unit roles, measured matchups and scenario generation.
+
 ## Salt League vs Thorn March
 
 As GM, choose a faction and unit, then use Add for either side. For a first match, give each side eight blocks (240 soldiers).
@@ -20,7 +28,7 @@ Give the League a clear lane for its crossbows. Hold the centre with the spears 
 
 Try a central crossing with room to pass on either flank. Give the win to the sole holder at the end of turn eight and call a contested crossing a draw. Swap sides and repeat to test whether the League can consistently deny both flanks. The GM adjudicates the objective.
 
-Use **Manage → Restore Salt League and Thorn March** to recover missing presets while keeping edited sheets.
+Use **Manage → Restore playtest armies** to recover missing presets while keeping edited sheets.
 
 ## Starting it
 
@@ -120,6 +128,7 @@ A half-filled checkbox means the selected units have different settings. **Maint
 | Charge an enemy | Select melee blocks, right-click a visible enemy and choose **Charge enemy unit**. Backspace or Delete cancels the charge. |
 | Undo last step / clear move | Backspace / Delete (applies to the whole selection) |
 | Target a unit / fire at will / overwatch an area / hold fire | T / V / O / H (every selected missile block) |
+| Add or remove individual targets | T, then Shift-click enemies. Esc finishes the selection. |
 | Pick several terrain areas / combine them | In the Terrain tab: Ctrl-click each area, or drag a box over them; Ctrl+M combines them into one (they must all touch) |
 | Zoom, pan | Mouse wheel; middle-drag, WASD or arrow keys |
 | Fit the map / deselect | F / Esc |
@@ -169,7 +178,7 @@ The unit follows its received orders until the latest replacement arrives. Editi
 
 Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral, 0.5/0 losing and 0/0 negligible. Missile damage starts at 2/1 short, 2/0 medium and 1/0 long range, and the armour modifiers at −1/−0.5, −1/0 and −0.5/0. These only apply to newly created blocks.
 
-**Missiles.** Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. Movement pauses at the first legal shot. Each shooter fires once per turn, using its range band and all eligible targets at that instant. Resolve all shooters at that pause before continuing movement. Destroyed blocks disappear and newly routed blocks stop their planned moves. Each band has base damage and two signed modifiers. Add both modifiers for armoured cavalry. Apply the zero floor to each damage channel after adding the applicable modifiers and ground advantage. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
+**Missiles.** All shots require visibility to the firing side, including spotting by allies. When targeting several units, the shooter divides its volley between eligible targets. Range is measured centre to centre. Short covers 0 up to the short range, medium from there to the medium range, long from there to the long range; a band that is switched off cannot be fired into. Movement pauses at the first legal shot. Each shooter fires once per turn, using its range band and all eligible targets at that instant. Resolve all shooters at that pause before continuing movement. Destroyed blocks disappear and newly routed blocks stop their planned moves. Each band has base damage and two signed modifiers. Add both modifiers for armoured cavalry. Apply the zero floor to each damage channel after adding the applicable modifiers and ground advantage. A front-arc block fires within 45 degrees either side of its facing. Every block blocks line of sight, unless the shooter or the target stands higher than it. Any area can also block line of sight, whatever kind of terrain it is, in either of two ways — or both at once, in which case the stricter one applies: *from both sides*, a solid wall to sight; or *from outside*, where nothing outside can see in or through the area and a block inside it shoots out freely, but a block inside is seen once it is given a fire order. All of this gives way if the shooter or the target stands higher than the area. A missile block reaches 2 MU further for every level of height it stands on. **Shooting up** at a target on higher ground works the other way: the shooter loses 2 MU of reach for every level the target stands above it, so a hill is harder to shoot at than it looks. A block that cannot shoot while moving finishes its move first and then fires at whatever is in range and in sight from where it ended. Overwatch divides the damage evenly between the targets it hit. Fire at will does the same for every target in range and in sight. Fire orders carry over from turn to turn until changed.
 
 **Ammunition and supply.** Every missile block carries **ammo**: it spends 1 point on any turn in which it fires, however many targets it shot at, and at 0 it cannot shoot at all — its fire order stands, so it starts again by itself the moment it is resupplied. The missile review shows each shooter's ammo. A **supply wagon** (its own Role on the Units tab) and any block ticked as *carrying supplies* have a **supply radius** and a **surplus**. At the start of every turn, a block within a supply radius of one of them refills its ammo to full, and a supply block beside a wagon refills its own surplus; every block refilled costs that supplier 1 surplus, whatever it received, and a supplier whose surplus is gone gives nothing more. A selected supply block shows its radius as a green ring on the map, and every refill is written into the log.
 
@@ -187,13 +196,15 @@ Melee damage (Org / Morale) starts at 3/1 overwhelming, 2/0 winning, 1/0 neutral
 
 **Quality** is a rating of how good a block's troops are, kept alongside magnitude on the Units tab and shown in the side panel and on the resolution sheet. The default is 3.
 
+**Base engagement** on the Units tab sets how many fighters deliver full melee damage. Standard cavalry use 14 and infantry 16, irrespective of formation. Five riders therefore deliver 35.7% and two spearmen 12.5% before other modifiers. Use 0 to calculate from the original formation. Older battles with locked counts keep them until the GM changes this setting during plotting.
+
 **Melee suggestions.** Each fighter starts at Neutral. Each point of current magnitude advantage raises its result one category and lowers its opponent’s result one category. Quality does the same for every complete two points of advantage. At equal stamina, quality 4 and magnitude 2 against quality 2 and magnitude 3 gives Neutral on both sides before the impact modifier.
 
 **Brace** is an order in the Play panel. It costs half the unit's full movement allowance for this turn, including stamina adjustments. With 7 MU you can move 3.5 MU and brace, or brace first and spend the remaining 3.5 MU on movement and turns. If you have spent more than half, shorten the route first. For a group, every member must be able to pay its own cost. Backspace undoes the last plotted step.
 
-Brace takes effect when the unit reaches the order. It lasts through the end of the turn. Marching or wheeling suspends the extra resistance. Stopping without an order gives ordinary 50% file support. With the default Brace stat of 1.0, each connected supporting soldier contributes 150% of its power against a frontal push while stationary. Brace leaves mass and melee damage categories unchanged.
+Brace takes effect when the unit reaches the order. It lasts through the end of the turn. Marching or wheeling suspends the extra resistance. Stopping without an order gives ordinary 50% file support. The default Brace rating is 0.50. A stationary braced unit gets 100% of the nearest supporter's power, then 92.5% from the next. The extra support tapers with depth. Levy Spearmen start at 0.75, Levy Footmen at 0.50 and Levy Bowmen at 0.25. Explicit saved ratings are preserved. At first contact a supported, braced front also reduces the attacker's impact before the GM sees the suggested damage category. The Units tab includes an Anti-cavalry rating for extra protection against mounted charges.
 
-The melee panel shows **Braced** when at least one stationary file used its rear support against this opponent’s frontal push, including a fight already underway. The percentage applies to each supporting soldier’s pushing power. **Brace ready** means the formation had eligible rear support while both sides held still at peak contact. Neither label changes damage.
+The melee panel shows **Braced** when at least one stationary file used its rear support against this opponent’s frontal push, including a fight already underway. The percentage describes the closest connected supporter. **Brace ready** means the formation had eligible rear support while both sides held still at peak contact. The attacker's column lists the number of local files checked and any impact points cancelled by enemy Brace and Anti-cavalry. The nearest connected file on each side can help receive a frontal charge without adding fighters to the damage calculation. A later Brace can resist pushing without changing the earlier charge.
 
 Stamina is Fresh at full or above, Winded at 75%, Tired at 50%, Exhausted at 25% and Spent at zero. Round partial stamina to the nearest of the three middle states, breaking ties toward the fresher state. A lead of two states gives the fresher fighter one category of advantage. A lead of three or four gives two. The more fatigued fighter receives no stamina penalty. Movement still uses the exact stamina fraction.
 
@@ -211,7 +222,7 @@ The condition labels are descriptive. Ordered starts at 90%, Strained at 75%, Di
 
 The host multiplies damage after terrain, magnitude, commander and participation adjustments by `1 + (own integrity − enemy integrity) / 200`. At 62% against 75%, the multipliers are 93.5% and 106.5%. Set `integrity_modifier_cap` in the `[combat]` section of `project.godot` to limit the absolute adjustment. The default of 0.5 allows ±50%. Legacy melee retains the old condition penalties instead.
 
-**Impact** uses momentum just before first contact plus the unit's **Charge bonus at impact** on the Units tab. A forward approach toward the enemy counts even with a normal move order. Stationary, retreating and already engaged troops get no impact from stored momentum. Compare both impact scores. A lead of at least 5, 10 or 20 raises the leading side by 1, 2 or 3 categories respectively. The bonus changes the melee suggestion only. It does not increase physical push.
+**Impact** uses momentum just before first contact plus the unit's **Charge bonus at impact** on the Units tab. A forward approach toward the enemy counts even with a normal move order. Stationary, retreating and already engaged troops get no impact from stored momentum. Compare both effective impact scores after charge reception. A lead of at least 5, 10 or 20 raises the leading side by 1, 2 or 3 categories respectively. The bonus changes the melee suggestion only. It does not increase physical push.
 
 Generic heavy cavalry start with 5, levy shock infantry 3, light cavalry 2 and levy footmen 1. Other Generic units start with zero. Older sheets and scenarios without a bonus use those exact unit names as defaults. Explicit values, including zero, take precedence.
 

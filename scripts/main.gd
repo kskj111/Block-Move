@@ -30,7 +30,7 @@ const HELP_ORDERS := """Orders
  - Choose Line, Wedge or Square to plot a switch for 1 MU. Density changes cost no MU.
  - A standing group instead pivots: the block you turn stays where it is and turns, and the rest swing round it, so the formation keeps its shape. It stops short together if a block cannot make the swing.
  - Backspace undoes the last step. Delete clears the move.
- - T, O, V and H give a target, an overwatch area, fire at will or hold fire to every selected missile block. A missile block spends 1 ammo on any turn it fires, and a supply wagon tops friends back up.
+ - T, O, V and H give a target, an overwatch area, fire at will or hold fire to every selected missile block. Shift-click in Target mode to toggle additional enemies. All shots require side visibility. A missile block spends 1 ammo on any turn it fires, and a supply wagon tops friends back up.
  - The Game Master can ally any pair of sides on the Map tab: allies march and see together, and will not shoot or fight one another.
 
 View
@@ -178,7 +178,7 @@ func _handle_args(args: Dictionary) -> void:
 	elif args.has("join"):
 		lobby.set_status(Game.connect_to(args["join"], p, pname, args.get("side", "spectator"), args.get("gm-password", "")))
 	if not OS.has_feature("editor"): return
-	for aid: String in ["deliverycheck","chasecheck","popupcheck","hudcheck","splinternet","splinterui","fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
+	for aid: String in ["harasssolo","harassnet","skirmishsolo","skirmishnet","engagecheck","deliverycheck","chasecheck","popupcheck","hudcheck","splinternet","splinterui","fragmentui", "building_import", "buildingcheck", "showcase", "netcheck", "inputcheck", "rulecheck", "flowcheck", "rankcheck", "reformcheck", "volleycheck", "casualtycheck", "ordercheck", "momentumcheck", "soldiernet","commandercheck","staminacheck","reviewcheck","librarycheck"]:
 		if args.has(aid):
 			# Scripted solo checks inspect the replay immediately after resolve_turn().
 			Server.background_moves = false
@@ -1139,7 +1139,7 @@ func _unit_text(uid: int) -> String:
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += "  ·  1 soldier\n" if u.soldiers==1 else "  ·  %d soldiers\n" % u.soldiers
 	t += "Mass %.2f  |  Momentum %.2f  |  Gain %.2f / MU\n" % [u.mass,u.momentum,u.acceleration]
-	t += "Brace %.2f  |  Charge bonus %.2f\n" % [u.brace,u.charge_bonus]
+	t += "Brace %.2f  |  Anti-cavalry %.2f  |  Charge bonus %.2f\n" % [u.brace,u.get("anti_cavalry",0.0),u.charge_bonus]
 	t += "Magnitude %d  ·  %d lost  ·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
 	t += "%s  ·  Density %s  ·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
 	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)
@@ -1159,11 +1159,16 @@ func _unit_text(uid: int) -> String:
 	t += "Back %s MU · %s MU/s · Turn %s MU per 90°\n" % [_num(u.back*pace),_num(u.back_speed*pace),_num(u.turn_cost)]
 	if pace<1.0:
 		t += "[color=#ffb36b]Stamina penalty: −%s%% movement and speed[/color]\n" % _num((1.0-pace)*100.0)
+	var raid_order := Game.get_orders(uid)
+	if raid_order.has("harass") or raid_order.has("harass_any") or raid_order.has("h_status"):
+		var mode := " at Will" if raid_order.has("harass_any") else (" (%d targets)" % raid_order.harass.size() if raid_order.has("harass") else " complete")
+		t += "Harass%s: %s\n" % [mode,raid_order.get("h_status","Seeking opportunity")]
 	if Defs.is_routing(u):
 		t += "[color=#ff9944][b]ROUTING[/b]: out of morale. It ignores orders and runs from the enemy next turn.[/color]\n"
 	elif str(u.get("formation", "line")) == "square":
 		t += "[color=#7ff0ff]Square holds position. Ctrl + right-drag to resize in place. Two ranks face out on each side.[/color]\n"
 	elif str(u.get("formation", "line")) == "wedge":
+		t += "Right-click an enemy in contact to engage with idle soldiers.\n"
 		t += "[color=#7ff0ff]Wedge concentrates the push at its tip. Momentum, density and supporting ranks affect penetration.[/color]\n"
 	elif Game.can_control(uid) or (Game.is_gm() and st["phase"] == "plot"):
 		var s := board.order_summary(uid)
@@ -1171,20 +1176,24 @@ func _unit_text(uid: int) -> String:
 		if charge >= 0:
 			t += ("Chase: %s\n" if Game.get_orders(uid).get("chase",false) else "Charge: %s\n") % (st["units"][charge]["name"] if st["units"].has(charge) else "target out of sight")
 		elif u["role"] == "melee":
-			t += "Right-click an enemy to charge or chase.\n"
+			t += "Right-click to charge, chase or engage an enemy already in contact.\n"
 		if int(s.get("checkpoints", 0)) > 0:
 			t += "Plotted: %d checkpoint(s), %s MU left" % [int(s["checkpoints"]), _num(s["move_left"])]
 			if float(s["stam"]) > 0.05:
 				t += ", costs %s stamina" % _num(s["stam"])
 			t += "\n"
-		elif charge < 0:
+		elif charge < 0 and not raid_order.has("harass") and not raid_order.has("harass_any"):
 			t += "No move plotted.\n"
 		if u["role"] == "missile":
 			var fire: Dictionary = Game.get_orders(uid).get("fire", {})
+			var plan := Game.get_orders(uid)
+			if plan.get("skirmish",false): t += "Skirmish: %s\n" % plan.get("sk_status","Ready")
 			match fire.get("mode", "none"):
 				"target":
-					var tid: int = fire["target"]
-					t += "Fire: targeting %s\n" % (st["units"][tid]["name"] if st["units"].has(tid) else "nobody")
+					var names := PackedStringArray()
+					for tid in fire.get("targets",[fire.target]):
+						names.append(st.units[tid].name if st.units.has(tid) else "out of sight")
+					t += "Fire: targeting %s\n" % ", ".join(names)
 				"area":
 					t += "Fire: overwatching an area\n"
 				"at_will":
@@ -1437,7 +1446,8 @@ func _refresh() -> void:
 			density_pick.select(roundi(Server.Soldiers.density(planned)))
 			var steps: Array = Game.get_orders(id).steps
 			var room: bool = summary.move_left>=0.99999 or (not steps.is_empty() and steps[-1].has("shape_order"))
-			var restricted: bool = Game.get_orders(id).has("charge")
+			var engaging: bool = not steps.is_empty() and steps[0].has("engage")
+			var restricted: bool = engaging or Game.get_orders(id).has("charge")
 			formation_pick.disabled = restricted or not room
 			density_pick.disabled = restricted or not board._walk(id,steps).complete
 			order_limits.text = "1 MU per switch  ·  %s MU left\nDensity and cohesion limit %d/10" % [_num(summary.move_left),cap]
@@ -1450,7 +1460,10 @@ func _refresh() -> void:
 					elif step.has("reform"): sequence.append("Reform")
 					else: sequence.append("Move" if step.face==null else "Face")
 				order_limits.text += "\n"+" → ".join(sequence)
-			if restricted: order_limits.text += "\nClear charge or chase to change settings."
+			if engaging:
+				order_limits.text = Server.Soldiers.Engage.label(steps[0],st.units)
+				order_limits.text += "\nRepeats each turn. Backspace cancels."
+			elif restricted: order_limits.text += "\nClear charge or chase to change settings."
 			elif not room: order_limits.text += "\nShorten the route to change formation."
 			if st.units[id].role=="commander":
 				form_row.visible = false

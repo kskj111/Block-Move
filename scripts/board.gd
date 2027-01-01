@@ -20,6 +20,7 @@ var cam: Camera2D
 var show_terrain := true
 var mode := "orders"
 var fragment_debug := false
+var skirmish_hint := {}
 var sel_unit := -1
 var sel_ids: Array = []
 var sel_zone := -1
@@ -79,6 +80,19 @@ const INSPECT := 4
 const REFORM := 5
 const CHASE := 6
 const CANCEL_CHASE := 7
+const ENGAGE := 8
+const CANCEL_ENGAGE := 9
+const HARASS := 101
+const ADD_HARASS := 102
+const REMOVE_HARASS := 103
+const CANCEL_HARASS := 104
+const HARASS_AUTO := 105
+const HARASS_HEAVY := 108
+const CHANGE_STRIKE := 109
+const STRIKE_MENU := ["Harass — Automatic","Light strike — Ride By","Medium strike — Flank or rear","Heavy strike — Breakthrough"]
+const STRIKES := ["Automatic","Light","Medium","Heavy"]
+var _raid_hints := {}
+var _raid_ready := false
 var _charge_paths := {}
 var _charge_lanes := {}
 const Buildings = preload("simulation/buildings.gd")
@@ -144,6 +158,8 @@ func _get_world() -> Sim.World:
 		_world = Sim.make_world(Game.state)
 		_world_rev = Game.rev
 		_charge_paths.clear()
+		_raid_hints.clear()
+		_raid_ready = false
 		_charge_lanes.clear()
 		_walks.clear()
 		_rout_walks.clear()
@@ -483,7 +499,7 @@ func zone_at(wp: Vector2) -> int:
 # Short prompt for the banner while a fire order is being picked.
 func hint() -> String:
 	if fire_pick == "target":
-		return "Click an enemy block to target it  (Esc to cancel)"
+		return "Click to target • Shift-click to add or remove • Esc to finish"
 	if fire_pick == "area":
 		return "Drag a box over the area to overwatch  (Esc to cancel)"
 	return ""
@@ -493,6 +509,8 @@ func order_summary(uid: int) -> Dictionary:
 	if not _units().has(uid):
 		return {}
 	var steps := _steps_of(uid)
+	if not steps.is_empty() and steps[0].has("engage"):
+		return {"checkpoints":0,"move_left":0.0,"stam":0.0}
 	var res := _walk(uid, steps)
 	return {"checkpoints": steps.size(), "move_left": res.move_left, "stam": float(res["stam"])}
 
@@ -742,6 +760,7 @@ func _left_press(sp: Vector2) -> void:
 				var t := unit_at(wp)
 				if t >= 0:
 					_set_fire({"mode": "target", "target": t})
+					if Input.is_key_pressed(KEY_SHIFT): return
 				fire_pick = ""
 				selection_changed.emit()
 				return
@@ -845,6 +864,17 @@ func _chargers(target: int) -> Array:
 		return Charge.eligible(Game.state, uid, target) and _budget(uid) > 0.0)
 
 
+func _engage_targets(uid: int) -> Array:
+	return Server.Soldiers.Engage.ordered(Game.get_orders(uid))
+
+
+func _engagers(target: int) -> Array:
+	var frame := rank_frame()
+	var saved := _rank_positions()
+	return _chargers(target).filter(func(uid: int) -> bool:
+		return target in _engage_targets(uid) or Server.Soldiers.Engage.eligible(Game.state,uid,target,saved,frame))
+
+
 func reform_selection(uid: int) -> Array:
 	var units: Dictionary = Game.state.units
 	if not units.has(uid) or not Game.can_control(uid) or units[uid].role=="commander" or units[uid].has("garrison"): return []
@@ -901,12 +931,32 @@ func _order_menu(sp: Vector2) -> bool:
 		_alter_menu.set_item_disabled(_alter_menu.item_count-1, not available)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count-1, "Clear all future orders for this unit." if available else "No adjustments left or this unit cannot change orders.")
 	if not _chargers(target).is_empty():
+		var eligible := _engagers(target)
+		if not eligible.is_empty():
+			var label := "Engage"
+			if eligible.all(func(uid): return target in _engage_targets(uid)): label = "Remove from Engage"
+			elif eligible.any(func(uid): return not _engage_targets(uid).is_empty()): label = "Add to Engage"
+			_alter_menu.add_item(label, ENGAGE)
+			_alter_menu.set_item_tooltip(_alter_menu.item_count-1,"Idle soldiers share remaining movement across selected fights. Right-click another enemy in contact to add it.")
 		_alter_menu.add_item("Charge enemy unit", CHARGE)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count - 1, "Charge this enemy. Units share available frontage and approach open flanks.")
 		_alter_menu.add_item("Chase unit", CHASE)
 		_alter_menu.set_item_tooltip(_alter_menu.item_count-1, "Charge each turn until cancelled. Wait if the target is out of sight. Backspace cancels.")
+		var attackers := _chargers(target)
+		_alter_menu.add_item("Harass",HARASS)
+		_alter_menu.set_item_tooltip(_alter_menu.item_count-1,"Replace plotted movement with Harass using the current strike preference.")
+		for i in STRIKE_MENU.size(): _alter_menu.add_item(STRIKE_MENU[i],HARASS_AUTO+i)
+		if attackers.any(func(id): return target not in Game.get_orders(id).get("harass",[])):
+			_alter_menu.add_item("Add to Harassment Targets",ADD_HARASS)
+		if attackers.any(func(id): return target in Game.get_orders(id).get("harass",[])):
+			_alter_menu.add_item("Remove from Harassment Targets",REMOVE_HARASS)
 	elif _own_unit(target):
 		_alter_menu.add_item("Inspect",INSPECT)
+		if Game.can_control(target) and (actors if target in actors else [target]).any(func(id): return Game.get_orders(id).has("harass") or Game.get_orders(id).has("harass_any")):
+			for i in STRIKE_MENU.size(): _alter_menu.add_item(STRIKE_MENU[i],CHANGE_STRIKE+i)
+			_alter_menu.add_item("Cancel Harassment",CANCEL_HARASS)
+		if Game.can_control(target) and not _engage_targets(target).is_empty():
+			_alter_menu.add_item("Cancel Engage",CANCEL_ENGAGE)
 		if Game.can_control(target) and Game.get_orders(target).get("chase",false):
 			_alter_menu.add_item("Cancel chase",CANCEL_CHASE)
 		if _can_context_reform(target):
@@ -939,8 +989,49 @@ func _order_action(action: int) -> void:
 	elif action == ALTER and paused:
 		select(_alter_uid)
 		Game.pause_action("alter", _alter_uid)
+	elif action==CANCEL_ENGAGE and Game.can_control(_alter_uid) and not _engage_targets(_alter_uid).is_empty():
+		Game.edit_orders({_alter_uid:{"steps":[]}})
+		selection_changed.emit()
 	elif action==CANCEL_CHASE and Game.can_control(_alter_uid) and Game.get_orders(_alter_uid).get("chase",false):
 		Game.edit_orders({_alter_uid:{"steps":[]}})
+		selection_changed.emit()
+	elif action>=CHANGE_STRIKE and action<CHANGE_STRIKE+STRIKE_MENU.size():
+		var edits := {}
+		for uid in (group() if is_selected(_alter_uid) else [_alter_uid]):
+			var order := Game.get_orders(uid)
+			if Game.can_control(uid) and (order.get("harass_any",false) or not order.get("harass",[]).is_empty()):
+				edits[uid] = {"h_pattern":action-CHANGE_STRIKE}
+		Game.edit_orders(edits)
+		selection_changed.emit()
+	elif action in [HARASS,ADD_HARASS,REMOVE_HARASS,CANCEL_HARASS] or (action>=HARASS_AUTO and action<=HARASS_HEAVY):
+		var strike := action-HARASS_AUTO
+		if strike>=0: action = HARASS
+		var edits := {}
+		var ids := _chargers(_alter_uid)
+		if action==CANCEL_HARASS: ids = group() if is_selected(_alter_uid) else [_alter_uid]
+		for uid in ids:
+			var foes: Array = Game.get_orders(uid).get("harass",[]).duplicate()
+			if action==REMOVE_HARASS and _alter_uid not in foes: continue
+			foes.erase(_alter_uid)
+			if action in [HARASS,CANCEL_HARASS]: foes.clear()
+			if action in [HARASS,ADD_HARASS]: foes.append(_alter_uid)
+			edits[uid] = {"harass":foes,"harass_any":false}
+			if action==HARASS:
+				edits[uid].steps = []
+				if strike>=0: edits[uid].h_pattern = strike
+		Game.edit_orders(edits)
+		selection_changed.emit()
+	elif action==ENGAGE:
+		var edits := {}
+		var eligible := _engagers(_alter_uid)
+		var remove := eligible.all(func(uid): return _alter_uid in _engage_targets(uid))
+		for uid in eligible:
+			var foes := _engage_targets(uid)
+			if remove: foes.erase(_alter_uid)
+			elif _alter_uid not in foes: foes.append(_alter_uid)
+			else: continue
+			edits[uid] = {"engage_all":false,"steps":[] if foes.is_empty() else [Server.Soldiers.Engage.order(_units()[uid].pos,foes)]}
+		if not edits.is_empty(): Game.edit_orders(edits)
 		selection_changed.emit()
 	elif action in [CHARGE,CHASE]:
 		var edits := {}
@@ -1544,7 +1635,7 @@ func brace_orders() -> Dictionary:
 		var order := Game.get_orders(uid)
 		var steps: Array = order.steps
 		if Game.state.get("brace_paid",{}).has(uid) or order.has("charge") or order.has("attach") or steps.size()>=40: return {}
-		if steps.any(func(s): return s.has("brace_order") or s.has("buildings") or s.has("regroup")): return {}
+		if steps.any(func(s): return s.has("brace_order") or s.has("buildings") or s.has("regroup") or s.has("engage")): return {}
 		var route := _walk(uid,steps)
 		if not route.complete or not Server.Soldiers.can_brace(_units()[uid],route.budget): return {}
 		edits[uid] = {"steps":steps+[{"p":route.end_pos,"back":false,"face":null,"brace_order":true}]}
@@ -1625,7 +1716,14 @@ func _set_fire(fire: Dictionary) -> void:
 		if fire["mode"] == "target" and Defs.allied(Game.state.get("allies", []), _units()[fire["target"]]["team"], _units()[uid]["team"]):
 			continue
 		if Game.can_control(uid):
-			edits[uid] = {"fire": fire}
+			var next := fire
+			var old: Dictionary = Game.get_orders(uid).fire
+			if fire.mode=="target" and Input.is_key_pressed(KEY_SHIFT) and old.mode=="target":
+				var ids: Array = old.get("targets",[old.target]).duplicate()
+				if fire.target in ids: ids.erase(fire.target)
+				else: ids.append(fire.target)
+				next = {"mode":"none"} if ids.is_empty() else {"mode":"target","target":ids[0],"targets":ids}
+			edits[uid] = {"fire": next}
 	Game.edit_orders(edits)
 	selection_changed.emit()
 
@@ -1911,10 +2009,14 @@ func _draw_ghost_tops() -> void:
 	for uid: int in _drawn_order_ids():
 		if not _units().has(uid) or Defs.is_routing(_units()[uid]):
 			continue
+		var u: Dictionary = _units()[uid]
+		if uid in sel_ids and Game.can_control(uid) and not _previews.has(uid):
+			var order := Game.get_orders(uid)
+			if order.get("harass_any",false) or not order.get("harass",[]).is_empty():
+				_draw_raid(uid,u.pos,Sim.span(u).y*ppm,z)
 		var steps := _steps_of(uid)
 		if steps.is_empty():
 			continue
-		var u: Dictionary = _units()[uid]
 		var route := _walk(uid,steps)
 		if steps[-1].has("buildings"):
 			_draw_building_preview(u,steps,route)
@@ -1993,6 +2095,76 @@ func _route_band(from: Vector2, to: Vector2, w: float, col: Color, back: bool, z
 		draw_dashed_line(from, to, edge, 1.5 / z, 8.0 / z)
 
 
+# Compute a shared local plan once per board revision. Use only visible
+# unit data and controlled orders. Never turn these hints into waypoints.
+func raid_hint(uid: int) -> Dictionary:
+	var wd := _get_world()
+	if _raid_ready: return _raid_hints.get(uid,{})
+	_raid_ready = true
+	var ctx := Sim.MoveCtx.new()
+	ctx.wd = wd
+	var ids := wd.units.keys()
+	ids.sort()
+	for id in ids:
+		if not Game.can_control(id): continue
+		var o := Game.get_orders(id)
+		if o.get("harass",[]).is_empty() and not o.get("harass_any",false): continue
+		var label: String = STRIKES[o.get("h_pattern",0)]
+		var status := "Seeking opportunity"
+		if o.has("received"): status = "Awaiting orders"
+		elif not o.steps.is_empty(): status = "After manual movement"
+		elif _budget(id)<=0: status = "No movement left"
+		else: ctx.orders[id] = o.duplicate(true)
+		_raid_hints[id] = {"strike":label,"status":status}
+	if ctx.orders.is_empty(): return _raid_hints.get(uid,{})
+	for id in ids:
+		var m := Sim.make_mover(wd,wd.units[id].duplicate(true),[])
+		m.budget = _budget(id)
+		m.rout = Defs.is_routing(m.u)
+		ctx.movers.append(m)
+		ctx.by_id[id] = m
+	ctx.ranks = Server.Soldiers.new()
+	ctx.ranks.setup(ctx,_rank_positions().duplicate(true))
+	Sim.TurnResolution.Harass.update(ctx,false)
+	for id in ctx.orders:
+		var plan: Dictionary = ctx.by_id[id].auto_state
+		var hint: Dictionary = _raid_hints[id]
+		hint.status = ctx.orders[id].get("h_status",hint.status)
+		if not plan.has("goal"): continue
+		hint.goal = plan.goal
+		if plan.has("contact"):
+			hint.contact = plan.contact
+			hint.status = Sim.TurnResolution.Harass.LABEL[plan.pattern]
+	return _raid_hints.get(uid,{})
+
+func _draw_raid(uid: int, origin: Vector2, depth: float, z: float):
+	var hint := raid_hint(uid)
+	if hint.is_empty(): return
+	var gold := Color("ffcc68")
+	var green := Color("80f2cd")
+	var label := "Harass · %s · %s" % [hint.strike,hint.status]
+	if not hint.has("goal"):
+		_text(origin-Vector2(0,depth*0.5+46/z),label,14,gold)
+		return
+	var goal: Vector2 = hint.goal
+	var contact: Vector2 = hint.get("contact",goal)
+	var color := gold
+	draw_dashed_line(origin,contact,gold,2.5/z,7/z)
+	if hint.has("contact"):
+		color = green
+		draw_dashed_line(contact,goal,green,2.5/z,7/z)
+		draw_circle(contact,5/z,Color("ff9966"))
+	var back := goal.direction_to(origin)*12/z
+	for angle in [-0.5,0.5]: draw_line(goal,goal+back.rotated(angle),color,3/z)
+	_text(goal+Vector2(0,18/z),label,14,color)
+
+func show_skirmish_hint(show: bool):
+	skirmish_hint = {}
+	if show and sel_unit in sel_ids and _units().has(sel_unit) and Game.can_control(sel_unit):
+		skirmish_hint = Sim.TurnResolution.Skirmish.preview(_get_world(),sel_unit,Game.get_orders(sel_unit),_budget(sel_unit))
+	queue_redraw()
+
+
 func _draw_orders(uid: int) -> void:
 	var z := _zoom()
 	var u: Dictionary = _units()[uid]
@@ -2004,6 +2176,10 @@ func _draw_orders(uid: int) -> void:
 	var col := base.lightened(0.55)
 	var steps := _steps_of(uid)
 	var upos: Vector2 = u["pos"]
+	if skirmish_hint.get("id")==uid and uid==sel_unit and steps.is_empty():
+		var hint: Vector2 = skirmish_hint.p
+		if hint!=upos: draw_dashed_line(upos,hint,Color("80f2cd"),2.0/z,6.0/z)
+		_text(hint+Vector2(0,18/z),skirmish_hint.label,13,Color("80f2cd"))
 	var delay := float(Game.get_orders(uid).get("delay",0))
 	if delay>0 and Game.state.phase=="plot":
 		var travel := float(Game.get_orders(uid).courier_mu)*Server.Commanders.SECONDS_PER_MU
@@ -2016,6 +2192,10 @@ func _draw_orders(uid: int) -> void:
 	if Game.get_orders(uid).get("detach",false):
 		_text(upos+Vector2(0,-d*0.5-26/z),"Detach commander",13,Color("ffd574"))
 
+	if not steps.is_empty() and steps[0].has("engage"):
+		var label := Server.Soldiers.Engage.label(steps[0],_units())
+		_text(upos+Vector2(0,-d*0.5-10/z),label,14,col)
+		return
 	if not steps.is_empty():
 		var res := _walk(uid, steps)
 		var gh: Array = res["ghosts"]
@@ -2082,12 +2262,14 @@ func _draw_orders(uid: int) -> void:
 
 	var fire: Dictionary = Game.get_orders(uid).get("fire", {})
 	var fcol := Color(1.0, 0.75, 0.2, 0.9)
-	if fire.get("mode") == "target" and _units().has(fire.get("target")):
-		var tp: Vector2 = _units()[fire["target"]]["pos"]
-		draw_dashed_line(upos, tp, fcol, 2.0 / z, 7.0 / z)
-		draw_arc(tp, 14.0 / z, 0.0, TAU, 24, fcol, 2.0 / z, true)
-		draw_line(tp - Vector2(20.0 / z, 0), tp + Vector2(20.0 / z, 0), fcol, 1.5 / z)
-		draw_line(tp - Vector2(0, 20.0 / z), tp + Vector2(0, 20.0 / z), fcol, 1.5 / z)
+	if fire.get("mode") == "target":
+		for id in fire.get("targets",[fire.target]):
+			if not _units().has(id): continue
+			var tp: Vector2 = _units()[id].pos
+			draw_dashed_line(upos,tp,fcol,2.0/z,7.0/z)
+			draw_arc(tp, 14.0 / z, 0.0, TAU, 24, fcol, 2.0 / z, true)
+			draw_line(tp - Vector2(20.0 / z, 0), tp + Vector2(20.0 / z, 0), fcol, 1.5 / z)
+			draw_line(tp - Vector2(0, 20.0 / z), tp + Vector2(0, 20.0 / z), fcol, 1.5 / z)
 	elif fire.get("mode") == "area":
 		var r: Rect2 = fire["rect"]
 		draw_rect(r, Color(1.0, 0.75, 0.2, 0.08))

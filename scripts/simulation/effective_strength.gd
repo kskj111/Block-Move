@@ -8,6 +8,9 @@ var enabled := not OS.get_cmdline_user_args().has("--legacy-melee") and bool(Pro
 var frames: Array[PackedInt32Array] = []
 var identity := PackedInt32Array()
 
+static func default_engagement(branch: String) -> int:
+	return 14 if branch=="cavalry" else (16 if branch=="infantry" else 0)
+
 static func baseline(u: Dictionary) -> int:
 	var saved: Variant = u.get("expected_fighters")
 	if saved is int and saved in range(1,121): return saved
@@ -22,6 +25,10 @@ static func baseline(u: Dictionary) -> int:
 		for loss in clampi(u.get("magnitude_lost",0),0,4):
 			n = mini(120,roundi(n/0.75))
 		shape.soldiers = n
+	# Zero opts into the original layout rule. Cap once at full strength,
+	# before the server locks this value for losses, splits and reforms.
+	var base := clampi(u.get("base_engagement",0),0,120)
+	if base>0: return mini(base,maxi(1,shape.get("soldiers",30)))
 	var widths: Array = Formation.layout(shape,1.0).widths
 	var expected := 0
 	for row in mini(widths.size(),maxi(1,u.get("fighting_ranks",2))):
@@ -52,6 +59,11 @@ func capture(nearest: Dictionary, near: Array, ids: PackedInt32Array, groups: Di
 	if nearest.is_empty():
 		frames.append(edges)
 		return
+	support_depths(nearest,near,ids,groups,p,radius,identity,edges)
+	frames.append(edges)
+
+static func support_depths(nearest: Dictionary, near: Array, ids: PackedInt32Array, groups: Dictionary,
+		p: PackedVector2Array, radius: PackedFloat32Array, slots := PackedInt32Array(), edges := PackedInt32Array()) -> PackedInt32Array:
 	var direct := nearest.keys()
 	direct.sort()
 	var depth := PackedInt32Array()
@@ -65,9 +77,10 @@ func capture(nearest: Dictionary, near: Array, ids: PackedInt32Array, groups: Di
 		depth[i] = 1
 		roots[i] = i
 		queue.append(i)
-		edges.append(identity[i])
-		edges.append(identity[i])
-		edges.append(identity[nearest[i]])
+		if not slots.is_empty():
+			edges.append(slots[i])
+			edges.append(slots[i])
+			edges.append(slots[nearest[i]])
 	var head := 0
 	while head<queue.size():
 		var i := queue[head]
@@ -90,10 +103,11 @@ func capture(nearest: Dictionary, near: Array, ids: PackedInt32Array, groups: Di
 			depth[j] = depth[i]+1
 			roots[j] = root
 			queue.append(j)
-			edges.append(identity[j])
-			edges.append(identity[i])
-			edges.append(identity[foe])
-	frames.append(edges)
+			if not slots.is_empty():
+				edges.append(slots[j])
+				edges.append(slots[i])
+				edges.append(slots[foe])
+	return depth
 
 # Select one simultaneous peak per attacker after removing ineligible fights
 # and retired slots. Prefer more opponents on ties, then the earlier frame.

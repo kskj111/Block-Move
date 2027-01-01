@@ -59,19 +59,25 @@ func clash(level: int, single: bool, attack_density := 10) -> float:
 		check(result.final[1].pos.x<850,label+" failed to hold")
 	return result.final[1].pos.x
 
+func one_supporter(body: Dictionary) -> float:
+	var bonus: float = body.get("brace",0.0) if body.march==0 else 0.0
+	return Soldiers._file_force(body,30*Soldiers.support_share(bonus,0),1,true)
+
 func _init():
 	for level in 11:
 		var body := {"fill":level/10.0,"power":100.0,"march":0.0}
-		check(is_equal_approx(Soldiers._file_force(body,30,1,true),8.0*level),"unpaid stationary resistance")
+		check(is_equal_approx(one_supporter(body),8.0*level),"unpaid stationary resistance")
 		body.brace = Soldiers.DEFAULT_BRACE
-		check(is_equal_approx(Soldiers._file_force(body,30,1,true),11.0*level),"braced resistance "+str(level))
+		check(is_equal_approx(one_supporter(body),9.5*level),"default resistance")
+		body.brace = 1.0
+		check(is_equal_approx(one_supporter(body),11.0*level),"braced resistance "+str(level))
 		body.brace = 0.0
-		check(is_equal_approx(Soldiers._file_force(body,30,1,true),8.0*level),"zero brace retains ordinary support")
+		check(is_equal_approx(one_supporter(body),8.0*level),"zero brace retains ordinary support")
 		body.brace = 1.5
-		check(is_equal_approx(Soldiers._file_force(body,30,1,true),12.5*level),"custom brace scales support")
+		check(is_equal_approx(one_supporter(body),12.5*level),"custom brace scales support")
 		check(is_equal_approx(Soldiers._file_force(body,0,1,true),6.5*level),"no brace without support")
 		body.march = 1.0
-		check(is_equal_approx(Soldiers._file_force(body,30,1,true),11.5*level),"moving resistance "+str(level))
+		check(is_equal_approx(one_supporter(body),11.5*level),"moving resistance "+str(level))
 	var advance := []
 	for level in 11:
 		clash(level,true)

@@ -24,7 +24,13 @@ static func clean_orders(o: Dictionary) -> Dictionary:
 				"back": s.get("back") == true,
 				"face": float(face) if Defs.num_valid(face) else null,
 			})
-			if s.get("regroup")==true:
+			if s.has("engage"):
+				var opponents := Soldiers.Engage.targets(s)
+				if opponents.is_empty():
+					steps.pop_back()
+					continue
+				steps[-1] = Soldiers.Engage.order(s.p,opponents)
+			elif s.get("regroup")==true:
 				steps[-1] = {"p":s.p,"face":null,"back":false,"regroup":true}
 			elif s.get("assault") is int and s.get("buildings") is Array and s.buildings.size()==1 and s.buildings[0] is int:
 				steps[-1].buildings = [s.buildings[0]]
@@ -50,17 +56,49 @@ static func clean_orders(o: Dictionary) -> Dictionary:
 				steps[-1]["reform"] = clampi(s.reform, 1, 120)
 				if s.get("rush")==true: steps[-1]["rush"] = true
 	# A replacement route supersedes a stationary Reform.
-	if steps.size()>1: steps = steps.filter(func(step): return not step.has("regroup"))
+	if steps.size()>1: steps = steps.filter(func(step): return not step.has("regroup") and not step.has("engage"))
 	var fire := {"mode": "none"}
 	var rf = o.get("fire")
 	if rf is Dictionary:
 		if rf.get("mode") == "target" and rf.get("target") is int:
 			fire = {"mode": "target", "target": rf["target"]}
+			var ids := [rf.target]
+			if rf.get("targets") is Array:
+				for id in rf.targets:
+					if id is int and id not in ids: ids.append(id)
+			if ids.size()>1: fire.targets = ids
 		elif rf.get("mode") == "area" and rf.get("rect") is Rect2 and rf["rect"].is_finite():
 			fire = {"mode": "area", "rect": rf["rect"]}
 		elif rf.get("mode") == "at_will":
 			fire = {"mode": "at_will"}
-	return {"steps": steps, "fire": fire}
+	var result := {"steps": steps, "fire": fire}
+	if o.get("harass_any")==true: result.harass_any = true
+	if o.get("harass") is Array:
+		var ids := []
+		for id in o.harass:
+			if id is int and id not in ids: ids.append(id)
+		if not ids.is_empty(): result.harass = ids
+	if o.get("h_status") is String: result.h_status = o.h_status.left(48)
+	for key in ["h_pattern","h_direction","h_risk","h_once"]:
+		if o.get(key) is int: result[key] = clampi(o[key],0,{"h_direction":2,"h_once":1}.get(key,3))
+	if o.get("skirmish")==true:
+		result.skirmish = true
+		if o.get("anchor") is Vector2 and o.anchor.is_finite(): result.anchor = o.anchor
+		if o.get("sk_status") is String: result.sk_status = o.sk_status.left(48)
+	for key in ["sk_range","sk_radius","sk_risk"]:
+		if o.get(key) is int: result[key] = clampi(o[key],0,3)
+	if o.get("engage_all")==true and Soldiers.Engage.ordered(result).is_empty(): result.engage_all = true
+	return result
+
+
+static func prune_fire(st: Dictionary,uid: int,plan: Dictionary):
+	var fire: Dictionary = plan.get("fire",{})
+	if fire.get("mode")!="target" or not st.units.has(uid): return
+	var ids := []
+	for id in fire.get("targets",[fire.get("target")]):
+		if st.units.has(id) and not Defs.allied(st.allies,st.units[uid].team,st.units[id].team): ids.append(id)
+	plan.fire = {"mode":"none"} if ids.is_empty() else {"mode":"target","target":ids[0]}
+	if ids.size()>1: plan.fire.targets = ids
 
 
 static func decode(bytes: PackedByteArray) -> Dictionary:
@@ -211,6 +249,11 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			u.acceleration = maxf(u.get("momentum",10)/10.0,0.0)
 			u.momentum = 0.0
 		var tmpl := Defs.new_unit(uid, uteam, Vector2.ZERO)
+		if not u.has("base_engagement"):
+			# Keep locked engagements from an ongoing battle consistent on reload.
+			u.base_engagement = 0 if u.has("expected_fighters") else Soldiers.Strength.default_engagement(u.get("branch","infantry"))
+		if not u.has("brace"): u.brace = preload("../core/brace.gd").rating(u.get("name",""))
+		if not u.has("anti_cavalry"): u.anti_cavalry = preload("../core/brace.gd").anti_cavalry(u.get("name",""))
 		if not u.has("charge_bonus"): u.charge_bonus = Soldiers.Impact.BONUS.get(u.get("name",""),0.0)
 		if u.get("role")=="commander":
 			u.soldiers = 1
@@ -249,8 +292,11 @@ static func upgrade(st: Dictionary) -> Dictionary:
 		if not st["units"].has(uid):
 			st["orders"].erase(uid)
 			continue
-		st.orders[uid].merge(clean_orders(st.orders[uid]),true)
+		var sanitized := clean_orders(st.orders[uid])
+		for field in ["harass","harass_any","h_pattern","h_direction","h_risk","h_once","h_status","skirmish","sk_range","sk_radius","sk_risk","sk_status","anchor"]: st.orders[uid].erase(field)
+		st.orders[uid].merge(sanitized,true)
 		var plan: Dictionary = st.orders[uid]
+		Soldiers.Engage.prune(st,uid,plan)
 		if plan.has("received"):
 			var received := clean_orders(plan.received)
 			var old_target: Variant = plan.received.get("charge")
@@ -258,11 +304,13 @@ static func upgrade(st: Dictionary) -> Dictionary:
 				received.charge = old_target
 				if plan.received.get("chase")==true: received.chase = true
 			if plan.received.get("reform_target_id") is int: received.reform_target_id = plan.received.reform_target_id
+			Soldiers.Engage.prune(st,uid,received)
 			plan.received = received
 		else:
 			plan.erase("delay")
 			plan.erase("courier_mu")
-		var fo: Dictionary = st["orders"][uid].get("fire", {})
+		prune_fire(st,uid,plan)
+		if plan.has("received"): prune_fire(st,uid,plan.received)
 		var target: Variant = st["orders"][uid].get("charge")
 		var attachment: Variant = st.orders[uid].get("attach")
 		if st.orders[uid].get("detach")!=true or not st.units[uid].has("commander"):
@@ -273,8 +321,6 @@ static func upgrade(st: Dictionary) -> Dictionary:
 			st["orders"][uid].erase("charge")
 		if not st.orders[uid].has("charge") or st.orders[uid].get("chase")!=true:
 			st.orders[uid].erase("chase")
-		if fo.get("mode") == "target" and not st["units"].has(fo.get("target")):
-			st["orders"][uid]["fire"] = {"mode": "none"}
 	st["next_id"] = maxi(int(st.get("next_id", 1)), max_id + 1)
 	if st["phase"] != "plot":
 		st["phase"] = "plot"

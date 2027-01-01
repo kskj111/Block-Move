@@ -11,6 +11,14 @@ func check(ok: bool, label: String):
 	print("FRONTAGE ", "ok " if ok else "FAIL ",label)
 
 func _init():
+	# At ordinary loose spacing the centre gives way. Also exercise a
+	# packed centre so the original two-flank contract stays covered.
+	trial(false)
+	trial(true)
+	print("FRONTAGE failures ",fails)
+	quit(int(fails>0))
+
+func trial(packed: bool):
 	var st := Defs.new_state()
 	st.map.merge({"w":1200.0,"h":900.0,"width_mu":60.0},true)
 	for id in [3,2,1,4]:
@@ -21,7 +29,7 @@ func _init():
 		st.units[id] = u
 		if id!=4: st.orders[id] = {"steps":[],"charge":4}
 	st.units[4].pos = Vector2(620,450)
-	# Hold the centre while the wings work around it.
+	if packed: st.units[4].density = 10
 	st.orders[4] = {"steps":[{"p":st.units[4].pos,"face":null,"back":false,"brace_order":true}]}
 	var ctx := Sim.start_move(st)
 	var goals := []
@@ -37,7 +45,10 @@ func _init():
 	var result := Sim.step_move(ctx)
 	var fights: Array = ctx.ranks.reports(st)
 	check(fights.size()==3,"three sustained contacts")
-	check(fights.filter(func(e):return e.kind=="flank").size()==2,"two actual flank fights")
+	if packed:
+		check(fights.filter(func(e):return e.kind=="flank").size()==2,"two actual flank fights")
+	else:
+		check(fights.filter(func(e):return e.kind=="flank").size()==1 and fights.filter(func(e):return e.kind=="front").size()==2,"loose centre exposes one flank and two mutual fights")
 	check(result.final[1].pos.y<result.final[4].pos.y and result.final[3].pos.y>result.final[4].pos.y,"actual envelopment")
 	Sim.rewind_to(ctx,saved,0.5)
 	check(Sim.step_move(ctx).final==result.final,"rewind deterministic")
@@ -49,7 +60,10 @@ func _init():
 	stacked.ranks.setup(stacked)
 	Sim.step_move(stacked)
 	var column_fights: Array = stacked.ranks.reports(column)
-	check(column_fights.size()==3 and column_fights.filter(func(e): return e.kind=="flank").size()==2,"column opens onto both flanks")
+	if packed:
+		check(column_fights.size()==3 and column_fights.filter(func(e): return e.kind=="flank").size()==2,"column opens onto both flanks")
+		return
+	check(column_fights.size()==3 and column_fights.filter(func(e): return e.kind=="rear").size()==1 and column_fights.filter(func(e):return e.kind=="front").size()==2,"column reaches the rear of a loose centre")
 	st.units[4].w = 12.0
 	ctx = Sim.start_move(st)
 	check(ctx.by_id[1].charge_goal.y<ctx.by_id[2].charge_goal.y and ctx.by_id[2].charge_goal.y<ctx.by_id[3].charge_goal.y and ctx.by_id[1].charge_goal.x==ctx.by_id[3].charge_goal.x,"wide target shares frontage")
@@ -90,5 +104,3 @@ func _init():
 	lost.done = true
 	Sim.step_move(live,false,0.2)
 	check(not reserve.frontage.has("waiting") and not reserve.done,"waiting charger takes freed reservation")
-	print("FRONTAGE failures ",fails)
-	quit(int(fails>0))

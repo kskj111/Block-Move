@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Harass = preload("harass.gd")
+const Skirmish = preload("skirmish.gd")
 const Commanders = preload("../core/commanders.gd")
 const Soldiers = preload("soldiers.gd")
 
@@ -21,7 +23,7 @@ const MAX_TIME := Movement.MAX_TIME
 
 # Playback runs behind the simulation. Save the mutable fields at the start
 # of each segment so a manual pause can replay just that segment to its clock.
-const MOTION_FIELDS := ["pos", "rot", "si", "stage", "budget", "stam", "broke",
+const MOTION_FIELDS := ["auto_state", "pos", "rot", "si", "stage", "budget", "stam", "broke",
 	"moved", "moved_fwd", "height", "stopped_by", "skip_turn", "ti", "halted",
 	"done", "blocked", "dirty", "last_t", "last_pos", "last_rot", "fired",
 	"steps", "charge", "frontage", "joined", "charge_goal", "detoured", "partial_route", "waiting_route", "sight_pos", "sight_time", "sight_rot", "observe_since", "chasing"]
@@ -53,6 +55,13 @@ static func common_steps(old: Array, new_steps: Array, reached: int) -> int:
 
 static func deliver(ctx: MoveCtx, m: Mover, plan: Dictionary) -> void:
 	var old: Dictionary = ctx.orders.get(m.id,{})
+	if not m.auto_state.is_empty():
+		# A delayed fire edit can still contain the now-completed manual
+		# route. Trim only checkpoints shared with that delivered route.
+		var completed: Array = old.get("steps",[])
+		plan.steps = plan.steps.slice(common_steps(completed,plan.steps,completed.size()))
+		Skirmish.clear(m)
+		if plan.get("skirmish",false) and plan.steps.is_empty() and old.has("anchor"): plan.anchor = old.anchor
 	ctx.orders[m.id] = plan
 	if m.rout or Defs.is_routing(m.u): return
 	# A replacement ends an unfinished deployment only when the order arrives.
@@ -92,13 +101,20 @@ static func deliver(ctx: MoveCtx, m: Mover, plan: Dictionary) -> void:
 static func carry_order(ctx: MoveCtx, m: Mover) -> Dictionary:
 	var current: Dictionary = ctx.orders[m.id].duplicate(true)
 	var reached := 0 if m.charge>=0 else m.si
-	current.steps = [] if m.rout or Defs.is_routing(m.u) or current.has("charge") or current.has("attach") else m.steps.slice(reached)
+	var completed: Array = current.get("steps",[])
+	current.steps = [] if not m.auto_state.is_empty() or m.rout or Defs.is_routing(m.u) or current.has("charge") or current.has("attach") else m.steps.slice(reached)
+	if not current.steps.is_empty() and current.steps[0].has("engage"):
+		# The checkpoint is a stationary order, never a route back to the old center.
+		current.steps = [Soldiers.Engage.order(m.pos,Soldiers.Engage.targets(current.steps[0]))]
 	if current.steps.is_empty(): current.erase("reform_target_id")
 	if not current.get("chase",false): current.erase("charge")
 	if not ctx.pending.has(m.id) or m.rout or Defs.is_routing(m.u): return current
 	var message: Dictionary = ctx.pending[m.id]
 	var next: Dictionary = message.order.duplicate(true)
-	next.steps = next.steps.slice(common_steps(m.steps,next.steps,reached))
+	if m.auto_state.is_empty():
+		next.steps = next.steps.slice(common_steps(m.steps,next.steps,reached))
+	else:
+		next.steps = next.steps.slice(common_steps(completed,next.steps,completed.size()))
 	next.delay = message.left+maxf(0,message.at-ctx.t)
 	next.courier_mu = message.mu
 	next.received = current
@@ -233,7 +249,7 @@ static func checkpoint(ctx: MoveCtx, intermediate := false) -> Dictionary:
 		for field: String in MOTION_FIELDS:
 			data[field] = m.get(field)
 		saved[m.id] = data.duplicate(true)
-	return {"pending":ctx.pending.duplicate(true),"orders":ctx.orders.duplicate(true),"intermediate":intermediate, "frontage_state":ctx.frontage_state.duplicate(true), "ranks":ctx.ranks.snapshot() if ctx.ranks else {}, "movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(true),
+	return {"observations":ctx.observations.duplicate(true),"pending":ctx.pending.duplicate(true),"orders":ctx.orders.duplicate(true),"intermediate":intermediate, "frontage_state":ctx.frontage_state.duplicate(true), "ranks":ctx.ranks.snapshot() if ctx.ranks else {}, "movers": saved, "t": ctx.t, "tick": ctx.tick, "found": ctx.found.duplicate(true),
 		"rides": ctx.rides.duplicate(true), "hits": _copy_hits(ctx.hits), "shots": ctx.shots.duplicate(true)}
 
 
@@ -243,6 +259,7 @@ static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
 		if point.t>=saved.t: saved = point
 	ctx.rewind_points.clear()
 	if ctx.ranks: ctx.ranks.restore(saved.ranks)
+	ctx.observations = saved.observations.duplicate(true)
 	ctx.frontage_state = saved.frontage_state.duplicate(true)
 	ctx.pending = saved.pending.duplicate(true)
 	ctx.orders = saved.orders.duplicate(true)
@@ -280,6 +297,8 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 	ctx.wd.held_up = false
 	ctx.wd.attempts = {}
 	var n := ctx.movers.size()
+	var raiding := ctx.wd.asks and ctx.orders.values().any(Harass.enabled)
+	var autonomous := ctx.wd.asks and ctx.orders.values().any(func(o): return o.get("skirmish",false))
 	while ctx.t < MAX_TIME:
 		if ctx.cancel != null and ctx.cancel.try_wait():
 			return {}
@@ -305,6 +324,10 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 					ctx.pending.erase(uid)
 			else:
 				waiting = true
+		if delivered and ctx.wd.asks: autonomous = ctx.orders.values().any(func(o): return o.get("skirmish",false))
+		if autonomous: Skirmish.update(ctx,delivered)
+		if delivered and ctx.wd.asks: raiding = ctx.orders.values().any(Harass.enabled)
+		if raiding: Harass.update(ctx,delivered)
 		if ctx.ranks: Charge.limit_chases(ctx.movers)
 		if ctx.ranks and (resumed or ctx.tick%6==0):
 			Charge.update_frontage(ctx)
@@ -402,6 +425,7 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 
 	if is_finite(stop_at):
 		return {}
+	if raiding: Harass.finish(ctx)
 	var leftover := _leftover(ctx.movers)
 	# Blocks that cannot shoot on the move now take their shots from where they ended.
 	if ctx.ranks:
@@ -485,8 +509,9 @@ static func run_pursuit(state: Dictionary, leftover: Dictionary, fled: Dictionar
 static func _leftover(movers: Array) -> Dictionary:
 	var out := {}
 	for m: Mover in movers:
-		if m.rout or Defs.is_routing(m.u) or m.blocked or (m.waiting_route and not m.frontage.has("waiting")):
+		if not m.auto_state.is_empty() or m.rout or Defs.is_routing(m.u) or m.blocked or (m.waiting_route and not m.frontage.has("waiting")):
 			continue
+		if m.si<m.steps.size() and m.steps[m.si].has("engage"): continue
 		if (m.si >= m.steps.size() and not m.frontage.has("waiting")) or m.budget < 0.02:
 			continue
 		out[m.id] = {"steps": m.steps.slice(m.si), "budget": m.budget}

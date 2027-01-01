@@ -88,6 +88,89 @@ static func observe(ctx,m,g: Dictionary,elapsed := F.INTERVAL) -> Array:
 	result.sort_custom(func(a,b): return a.size()>b.size())
 	return result.slice(0,LIMIT-count)
 
+# A sustained enemy line between two substantial wings can cut the unit
+# sooner than a marching separation. This second graph never steers movement.
+const CUT_SECONDS := 1.0
+const CUT_ENEMIES := 3
+
+static func combat_cut(ctx, m, g: Dictionary, points: PackedVector2Array, near: Array) -> Array:
+	var previous: Dictionary = g.get("cut",{})
+	g.erase("cut")
+	if not g.get("in_contact",false) or g.n<2*MIN_SOLDIERS or m.rout or not eligible(m.u) or ctx.wd.weld_by_unit.has(m.id): return []
+	var minimum := maxi(MIN_SOLDIERS,ceili(g.n*F.SEPARATED))
+	if m.u.has("splinter_group_id"):
+		var count := 1
+		var survivors: int = g.n
+		for other in ctx.movers:
+			if other!=m and related(m.u,other.u):
+				count += 1
+				survivors += ctx.ranks.groups[other.id].n
+		if count>=LIMIT: return []
+		minimum = maxi(minimum,ceili(survivors*MIN_SHARE))
+	var ranks = ctx.ranks
+	var blockers := {}
+	var enemies := {}
+	for k in g.n:
+		var i: int = g.start+k
+		for j: int in near[i]:
+			if not g.enemy.has(ranks.ids[j]): continue
+			var pos: Vector2 = ranks.p[j]
+			if points[k].distance_to(pos)>1.65*(ranks.radius[i]+ranks.radius[j]): continue
+			if not blockers.has(k): blockers[k] = []
+			blockers[k].append(Vector3(pos.x,pos.y,ranks.radius[j]))
+			enemies[ranks.ids[j]] = true
+	if enemies.is_empty(): return []
+	var gap := F.spacing(g)
+	var wings := []
+	for part in F.components(points,gap,PackedInt32Array(),null,blockers):
+		if part.size()>=minimum: wings.append(part)
+	if wings.size()!=2 or wings[0].size()+wings[1].size()<g.n*0.85: return []
+	var centers := [Vector2.ZERO,Vector2.ZERO]
+	for side in 2:
+		for k in wings[side]: centers[side] += points[k]
+		centers[side] /= wings[side].size()
+	var axis: Vector2 = centers[1]-centers[0]
+	if axis.length()<MIN_GAP*gap: return []
+	var middle: Vector2 = (centers[0]+centers[1])*0.5
+	# Look inside the contacting formation too. Its central files can be
+	# beyond the neighbour radius once the defenders have been driven apart.
+	if not holds_gap(ranks,enemies,middle,axis,gap): return []
+	# Membership can change at the edges or the larger wing can switch.
+	var labels := PackedInt32Array()
+	labels.resize(g.n)
+	var same := 0
+	var swapped := 0
+	for side in 2:
+		for k in wings[side]:
+			labels[k] = side+1
+			if previous.is_empty() or previous.labels.size()!=g.n: continue
+			if previous.labels[k]==side+1: same += 1
+			elif previous.labels[k]!=0: swapped += 1
+	var age: float = previous.age+F.INTERVAL if maxi(same,swapped)>=g.n*0.75 else 0.0
+	g.cut = {"labels":labels,"age":age}
+	if age<CUT_SECONDS: return []
+	return [wings[1] if wings[0].size()>=wings[1].size() else wings[0]]
+
+static func holds_gap(ranks, enemies: Dictionary, middle: Vector2, axis: Vector2, gap: float) -> bool:
+	# A thin file can poke through an otherwise intact front. Require
+	# a band at least three soldiers across, measured from center to center.
+	var half_length := axis.length()*0.25
+	var direction := axis.normalized()
+	for uid in enemies:
+		var group: Dictionary = ranks.groups[uid]
+		var low := INF
+		var high := -INF
+		var count := 0
+		for j in range(group.start,group.start+group.n):
+			var delta: Vector2 = ranks.p[j]-middle
+			var along := delta.dot(direction)
+			if absf(along)>half_length or absf(delta.cross(direction))>gap*0.75: continue
+			low = minf(low,along)
+			high = maxf(high,along)
+			count += 1
+		if count>=CUT_ENEMIES and high-low>=group.r*2.0*(CUT_ENEMIES-1): return true
+	return false
+
 static func resize(u: Dictionary,n: int,ppm: float):
 	var old := Formation.layout(u,ppm)
 	var ratio := sqrt(float(n)/u.soldiers)
@@ -159,7 +242,7 @@ static func divide(state: Dictionary,ctx) -> Array:
 		var remap := {}
 		var losses: int = source.casualties
 		var base: Dictionary = source.get("original_shape",{"w":source.w,"d":source.d,"formation":source.formation,"rank_depth":source.get("rank_depth",0),"name":source.name,"soldiers":g.n})
-		var remaining := parent.steps.slice(parent.si)
+		var remaining := parent.steps.slice(parent.si) if parent.auto_state.is_empty() else []
 		var radii: PackedFloat32Array = ranks.radius.slice(cursor,cursor+g.n)
 		for c in chunks.size():
 			var members: Array = chunks[c]
@@ -200,6 +283,7 @@ static func divide(state: Dictionary,ctx) -> Array:
 			var m := Movement.make_mover(ctx.wd,u,remaining.duplicate(true))
 			for key in ["budget","stam","pace","moved","moved_fwd","fired","halted","done","broke","charge","blocked"]:
 				m.set(key,parent.get(key))
+			if not parent.auto_state.is_empty(): m.done = true
 			m.paid = parent.paid.duplicate()
 			m.charge_goal = parent.charge_goal
 			m.frontage = parent.frontage.duplicate(true)
@@ -225,10 +309,11 @@ static func divide(state: Dictionary,ctx) -> Array:
 				state.orders[u.id] = order.duplicate(true)
 			var body := g.duplicate(true)
 			body.contact_target = -1
+			if body.has("engage"): body.openings = {}
 			if not (1 in frame.depths):
 				body.slow_until = 0
 				body.flank_until = 0
-			for key in ["parts","physical","separation","return_path","return_speed","routes","run_world","yield_origin","applied","rally_result","angles"]:
+			for key in ["parts","physical","cut","separation","return_path","return_speed","routes","run_world","yield_origin","applied","rally_result","angles"]:
 				body.erase(key)
 			body.merge(Formation.layout(u,ctx.wd.ppm),true)
 			body.merge({"start":start,"n":members.size(),"assignment":range(start,cursor),"target_r":body.r,"r":g.r,"loose":true,"on_slots":false,"approach":u.pos,"lag":Vector2.ZERO,"rally":false,"dressing":false,"reforming":false,"in_contact":1 in frame.depths},true)
@@ -368,7 +453,13 @@ static func reunite(state: Dictionary,ctx,positions: Dictionary,reports: Array,s
 					state[field][keep] = state[field][id]
 					state[field].erase(id)
 			for order in state.orders.values():
-				if order.get("fire",{}).get("target")==id: order.fire.target = keep
+				for active: Dictionary in [order,order.get("received",{})]:
+					var fire: Dictionary = active.get("fire",{})
+					if fire.get("target")==id: fire.target = keep
+					if id in fire.get("targets",[]):
+						if keep not in fire.targets: fire.targets[fire.targets.find(id)] = keep
+						else: fire.targets.erase(id)
+						if fire.targets.size()<2: fire.erase("targets")
 		# The packed solver is finished. Retire its old range so a later
 		# casualty edit cannot truncate the reunited roster to its former size.
 		ranks.groups.erase(keep)

@@ -34,10 +34,10 @@ static func root(parent: PackedInt32Array, i: int) -> int:
 
 # Local indices in the solver's packed order. Debug drawing can request
 # the spanning forest without adding any edges to network playback.
-static func components(points: PackedVector2Array, gap: float, labels: PackedInt32Array, links: Variant = null) -> Array:
+static func components(points: PackedVector2Array, gap: float, labels: PackedInt32Array, links: Variant = null, blockers: Dictionary = {}) -> Array:
 	var grid := {}
 	var parent := PackedInt32Array()
-	var reach := gap*SEPARATION
+	var reach := gap*(SEPARATION if blockers.is_empty() else RECONNECT)
 	var join := gap*RECONNECT
 	for i in points.size():
 		parent.append(i)
@@ -52,6 +52,7 @@ static func components(points: PackedVector2Array, gap: float, labels: PackedInt
 					var a := root(parent,i)
 					var b := root(parent,j)
 					if a==b: continue
+					if not blockers.is_empty() and (blocked(points[i],points[j],blockers.get(i,[])) or blocked(points[i],points[j],blockers.get(j,[]))): continue
 					parent[a] = b
 					if links!=null: links.append(Vector2i(i,j))
 		if not grid.has(key): grid[key] = []
@@ -62,6 +63,14 @@ static func components(points: PackedVector2Array, gap: float, labels: PackedInt
 		if not groups.has(id): groups[id] = []
 		groups[id].append(i)
 	return groups.values()
+
+# An enemy occupying the link prevents the two files supporting one another.
+static func blocked(a: Vector2, b: Vector2, enemies: Array) -> bool:
+	for disc: Vector3 in enemies:
+		var center := Vector2(disc.x,disc.y)
+		var nearest := Geometry2D.get_closest_point_to_segment(center,a,b)
+		if center.distance_squared_to(nearest)<=disc.z*disc.z: return true
+	return false
 
 static func valid(data: Variant, n: int) -> bool:
 	if not data is Dictionary or not data.get("labels") is PackedInt32Array or not data.get("ages") is PackedFloat32Array: return false
@@ -155,6 +164,21 @@ static func sample(g: Dictionary, points: PackedVector2Array, elapsed: float) ->
 	g.physical = {"labels":labels,"ages":ages,"main":main,"clock":0.0}
 	if old.has("separation"): g.physical.separation = old.separation
 	rebuild(g,points)
+
+# Record the actual split on the last frame before division. Use a copy
+# so playback cannot introduce a regrouping target into the movement solver.
+static func cut_frame(g: Dictionary, points: PackedVector2Array, detached: Array) -> Dictionary:
+	var preview := g.duplicate(false)
+	var labels := PackedInt32Array()
+	var ages := PackedFloat32Array()
+	labels.resize(g.n)
+	ages.resize(g.n)
+	for i in detached:
+		labels[i] = 1
+		ages[i] = GRACE
+	preview.physical = {"labels":labels,"ages":ages,"main":0,"clock":0.0}
+	rebuild(preview,points)
+	return preview.physical
 
 static func rebuild(g: Dictionary, points: PackedVector2Array):
 	var data: Dictionary = g.physical

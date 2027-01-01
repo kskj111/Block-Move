@@ -18,6 +18,7 @@ class Mover:
 	var rad := 0.0
 	var steps: Array = []
 	var charge := -1
+	var auto_state := {}
 	var chasing := false
 	var frontage := {}
 	var joined := false
@@ -151,6 +152,7 @@ class MoveCtx:
 	var cancel: Semaphore
 	var cache_rewinds := false
 	var rewind_points := []
+	var observations := {}
 	var frontage_state := {}
 	var wd: World
 	var movers: Array = []

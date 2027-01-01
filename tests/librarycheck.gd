@@ -32,13 +32,15 @@ func start(main: Node, args: Dictionary):
 				main.unit_form._ctl.move.value = 9
 			main._add_unit("red")
 			if args.has("armies"):
-				for pair in [["Salt League","Quay Spears"],["Thorn March","Briar Blades"]]:
+				for pair in [["Salt League","Quay Spears"],["Thorn March","Briar Blades"],
+						["Town Militias (1300s)","Guild Pikemen"],["Swiss Cantons (1470s)","Gewalthut Pikes"],
+						["Burgundy (1470s)","Ducal Handgunners"]]:
 					main.unit_picker.refresh_factions(pair[0],pair[1])
 					main._add_unit("red")
 		else:
 			check(main.unit_picker == null,"player has no library")
 		for i in 100:
-			if Game.state.units.size() >= (3 if args.has("armies") else 1): break
+			if Game.state.units.size() >= (6 if args.has("armies") else 1): break
 			await tree.create_timer(0.1).timeout
 		if args.has("armies"):
 			var deployed := {}
@@ -47,6 +49,7 @@ func start(main: Node, args: Dictionary):
 				if u.name == NAMES[7]: check(u.move == 9,"replicated template edit")
 			check(deployed.has(NAMES[7]),"replicated Generic crossbowmen")
 			check(deployed.get("Quay Spears") == 9 and deployed.get("Briar Blades") == 2,"replicated armies")
+			check(deployed.get("Guild Pikemen")==9 and deployed.get("Gewalthut Pikes")==10 and deployed.get("Ducal Handgunners")==6,"replicated medieval units")
 		else:
 			check(Game.state.units.size() == 1 and Game.state.units.values()[0].name == NAMES[7] and Game.state.units.values()[0].ms_long_org == 2,"replicated crossbowmen")
 		tree.quit(int(failed))
@@ -208,27 +211,45 @@ func start(main: Node, args: Dictionary):
 	main.add_child(legacy)
 	check(legacy.library.East.has("Guard") and legacy.roster().size() == 9,"import previous custom library")
 	check(legacy.library.has("Salt League") and legacy.library.has("Thorn March"),"legacy armies")
+	var revision_one := Picker.new()
+	revision_one.path = picker.path + ".rev1"
+	file = FileAccess.open(revision_one.path,FileAccess.WRITE)
+	file.store_var({"Salt League":{"Guard":request}})
+	file.store_8(1)
+	file.close()
+	main.add_child(revision_one)
+	check(revision_one.library.size()==4 and not revision_one.library.has("Thorn March") and revision_one.library["Salt League"].keys()==["Guard"],"preserve prior edits and deletions")
+	check(revision_one.library.has("Town Militias (1300s)") and revision_one.library.has("Swiss Cantons (1470s)") and revision_one.library.has("Burgundy (1470s)"),"upgrade from revision one")
+	DirAccess.remove_absolute(revision_one.path)
 	var upgraded := Picker.new()
 	upgraded.path = picker.path
 	file = FileAccess.open(picker.path,FileAccess.WRITE)
 	file.store_var({"East":{"Guard":request}})
 	file.close()
 	main.add_child(upgraded)
-	check(upgraded.library.size() == 3 and upgraded.library.has("East") and not upgraded.library.has("Generic"),"upgrade V2 without restoring deleted Generic")
+	check(upgraded.library.size() == 6 and upgraded.library.has("East") and not upgraded.library.has("Generic"),"upgrade V2 without restoring deleted Generic")
 	main.unit_picker = upgraded
-	for group in ["Salt League","Thorn March"]:
+	var sizes := {"Salt League":5,"Thorn March":5,"Town Militias (1300s)":4,"Swiss Cantons (1470s)":4,"Burgundy (1470s)":5}
+	for group in sizes:
 		var team := "red" if group == "Salt League" else "blue"
 		var prior := Server._state_for(team).duplicate(true)
 		upgraded.refresh_factions(group)
-		check(upgraded.faction.text == group and upgraded.unit.item_count == 6,group)
-		for i in range(1,6):
+		check(upgraded.faction.text == group and upgraded.unit.item_count == sizes[group]+1,group)
+		for i in range(1,sizes[group]+1):
 			upgraded.unit.select(i)
+			if group not in ["Salt League","Thorn March"]:
+				upgraded.unit.item_selected.emit(i)
+				check(not upgraded.draft.is_empty(),"template "+upgraded.unit.text)
 			var sheet := upgraded.profile()
 			var army_count: int = Game.state.units.size()
 			main._add_unit(team)
 			await tree.process_frame
 			var added: Dictionary = Game.state.units[main.board.sel_unit]
 			check(Game.state.units.size() == army_count+1 and added.name == sheet.name and added.cohesion == sheet.cohesion and added.move == sheet.move,sheet.name)
+			if group not in ["Salt League","Thorn March"]:
+				var preset: Dictionary = upgraded.roster()[sheet.name]
+				for stat in preset:
+					check(added.get(stat)==preset[stat],sheet.name+" "+stat)
 		var changes := Server.Sync.changes(prior,Server._state_for(team))
 		var received := Server.Sync.patched(prior,Server.Sync.decode(Server.Sync.encode(var_to_bytes(changes))))
 		var replicated := {}
@@ -239,12 +260,16 @@ func start(main: Node, args: Dictionary):
 	upgraded.library["Salt League"]["Quay Spears"].cohesion = 7
 	upgraded.pending = {"action":Picker.Action.REMOVE_FACTION,"group":"Thorn March","label":""}
 	upgraded.store_pending()
+	upgraded.pending = {"action":Picker.Action.REMOVE_FACTION,"group":"Burgundy (1470s)","label":""}
+	upgraded.store_pending()
 	var reload_armies := Picker.new()
 	reload_armies.path = picker.path
 	main.add_child(reload_armies)
 	check(not reload_armies.library.has("Thorn March"),"army deletion persists")
+	check(not reload_armies.library.has("Burgundy (1470s)"),"medieval deletion persists")
 	reload_armies.request_action(Picker.Action.RESTORE_ARMIES)
 	reload_armies.confirm.get_ok_button().pressed.emit()
+	check(reload_armies.library.get("Burgundy (1470s)",{}).size()==5,"restore Burgundy")
 	check(reload_armies.library.has("Thorn March") and reload_armies.library["Salt League"]["Quay Spears"].cohesion == 7,"restore preserves edits")
 	main.unit_picker = picker
 	DirAccess.remove_absolute(legacy.legacy_path)

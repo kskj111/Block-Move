@@ -434,6 +434,9 @@ static func roster() -> Dictionary:
 	for label in PROFILES:
 		var sheet := COMMON.merged(PROFILES[label])
 		sheet.name = label
+		sheet.base_engagement = preload("../simulation/effective_strength.gd").default_engagement(sheet.branch)
+		sheet.brace = preload("brace.gd").rating(label)
+		sheet.anti_cavalry = preload("brace.gd").anti_cavalry(label)
 		sheet.charge_bonus = preload("../simulation/melee_impact.gd").BONUS.get(label,0.0)
 		units[label] = sheet
 	return units

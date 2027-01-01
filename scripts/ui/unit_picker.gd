@@ -5,7 +5,7 @@ const Armies = preload("res://scripts/core/playtest_armies.gd")
 const Profile = preload("res://scripts/core/unit_profile.gd")
 const DEFAULT_PATH := "user://dot_move_units_v2.dat"
 const LEGACY_PATH := "user://dot_move_units_v1.dat"
-const ARMY_REVISION := 1
+const ARMY_REVISION := 2
 signal template_selected
 signal unit_list_changed
 var draft := {}
@@ -55,7 +55,7 @@ func _ready() -> void:
 	menu.add_item("Delete faction...", Action.REMOVE_FACTION)
 	menu.add_separator()
 	menu.add_item("Restore missing playtest units...", Action.RESTORE)
-	menu.add_item("Restore Salt League and Thorn March...", Action.RESTORE_ARMIES)
+	menu.add_item("Restore playtest armies...", Action.RESTORE_ARMIES)
 	menu.about_to_popup.connect(update_menu)
 	menu.id_pressed.connect(request_action)
 	for button: Button in [create, save, manage]:
@@ -80,7 +80,7 @@ func _ready() -> void:
 	# V1 stored only additions. V2 stores complete rosters so deleted
 	# defaults stay deleted, even when the last faction is removed.
 	var load_path := path if FileAccess.file_exists(path) else legacy_path
-	var add_armies := true
+	var installed_revision := 0
 	if FileAccess.file_exists(load_path):
 		var file := FileAccess.open(load_path, FileAccess.READ)
 		var data: Variant = file.get_var(false) if file else null
@@ -93,13 +93,23 @@ func _ready() -> void:
 				library = data
 				# Older V2 files end after the dictionary. A trailing version
 				# records that the player has already received these armies.
-				add_armies = file.get_position() == file.get_length() or file.get_8() < ARMY_REVISION
+				if file.get_position() < file.get_length(): installed_revision = file.get_8()
 		else:
 			writable = false
 			show_error.call_deferred("Could not read the unit library. Saving is disabled to protect the file.")
+	# V2 stored full copies of the old stock sheets. Fill only missing
+	# ratings, preserving custom values, including zero, and deletions.
+	var defaults := Armies.rosters()
+	defaults.Generic = Generic.roster()
+	for group in defaults:
+		for label in library.get(group,{}):
+			if not defaults[group].has(label): continue
+			for stat in ["brace","anti_cavalry","base_engagement"]:
+				if not library[group][label].has(stat):
+					library[group][label][stat] = defaults[group][label][stat]
 	repair_crossbows()
-	if add_armies:
-		Armies.add_missing(library)
+	if installed_revision < ARMY_REVISION:
+		Armies.add_missing(library, false, installed_revision)
 	refresh_factions()
 
 
@@ -230,7 +240,7 @@ func request_action(action: int) -> void:
 		Action.RESTORE_ARMIES:
 			confirm.title = "Restore playtest armies"
 			confirm.get_ok_button().text = "Restore"
-			confirm.dialog_text = "Restore missing factions and units for Salt League and Thorn March? Existing units will be kept."
+			confirm.dialog_text = "Restore missing factions and units in all playtest armies? Existing units will be kept."
 		_:
 			return
 	confirm.popup_centered()

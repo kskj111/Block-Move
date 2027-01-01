@@ -176,6 +176,7 @@ static func _live_blocks(ctx: Types.MoveCtx, m: Types.Mover, finishing_rush := f
 		return blocks
 	var body: Array = ctx.wd.weld_by_unit.get(m.id, [])
 	for other: Types.Mover in ctx.movers:
+		if m.auto_state.has("pattern") and m.auto_state.target==other.id: continue
 		if m.si<m.steps.size() and m.steps[m.si].get("assault")==other.id: continue
 		if other == m or other.id == m.charge or other.id in body:
 			continue

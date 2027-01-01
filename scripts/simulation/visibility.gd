@@ -8,6 +8,30 @@ const World = Types.World
 const Mover = Types.Mover
 
 
+# Rebuild only the current poses. Allied spotting is shared, even when
+# a shooter has a shorter spotting range than a nearby scout.
+static func visible_movers(wd: World, movers: Array, team: String, orders: Dictionary) -> Dictionary:
+	var seen := {}
+	var spotters := []
+	var enemies := []
+	for m: Mover in movers:
+		var u := m.u.duplicate()
+		u.pos = m.pos
+		if not m.fired_roofs.is_empty(): u.roof_fired = true
+		if Defs.allied(wd.allies,team,m.team):
+			seen[m.id] = true
+			var reach := spot_range(wd,u,wd.spot_mu)
+			spotters.append([u,reach,reach*wd.ppm+0.01])
+		else: enemies.append(u)
+	for target in enemies:
+		for pair in spotters:
+			if not pair[0].has("garrison") and not target.has("garrison") and pair[0].pos.distance_squared_to(target.pos)>pair[2]*pair[2]: continue
+			if can_see(wd,pair[0],target,pair[1],orders):
+				seen[target.id] = true
+				break
+	return seen
+
+
 # True when a block has been given a fire order and is able to fire, so it is
 # not keeping quiet inside hiding terrain.
 static func _is_firing_dict(u: Dictionary, orders: Dictionary, routing: bool = false) -> bool:

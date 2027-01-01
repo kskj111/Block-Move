@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Late = preload("late_medieval.gd")
 const Generic = preload("res://scripts/core/generic_units.gd")
 
 # Each entry inherits a complete Generic sheet, including its damage tables.
@@ -43,15 +44,18 @@ static func rosters() -> Dictionary:
 			var spec: Array = ARMIES[group][label]
 			var sheet: Dictionary = base[spec[0]].merged(spec[1], true)
 			sheet.name = label
+			sheet.brace = preload("brace.gd").RATINGS.get(label,sheet.brace)
 			roster[label] = sheet
 		result[group] = roster
+	result.merge(Late.rosters(base))
 	return result
 
 
 # Respect existing faction names, including custom capitalization.
-static func add_missing(library: Dictionary, restore_units := false) -> void:
+static func add_missing(library: Dictionary, restore_units := false, installed_revision := 0) -> void:
 	var defaults := rosters()
 	for group in defaults:
+		if installed_revision >= 1 and ARMIES.has(group): continue
 		var key: String = group
 		for existing in library:
 			if existing.nocasecmp_to(group) == 0:

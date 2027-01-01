@@ -51,4 +51,5 @@ func _init():
 	check(front.get("kind")=="front" and front.mutual,"frontal breakthrough")
 	var flank := clash(PI/2,20,480)
 	check(flank.get("kind")=="flank" and not flank.mutual,"flank ruling preserved")
+	check(flank.get("a")==2 and flank.get("b")==1,"passing wedge owns the flank attack")
 	quit(int(failures>0))
