@@ -27,7 +27,7 @@ func run(p_main: Node, args: Dictionary) -> void:
 	elif args.get("netcheck") == "garrison":
 		_garrison_check.call_deferred()
 	elif args.get("netcheck") == "create":
-		_create_check.call_deferred()
+		_create_check.call_deferred(args.has("legacy-host"))
 	elif args.get("netcheck") == "sync":
 		_sync_check.call_deferred()
 	elif args.get("netcheck") == "pause":
@@ -482,7 +482,7 @@ func _pause_check() -> void:
 	tree.quit(1 if fails else 0)
 
 # Fresh server, GM and Red both using --netcheck=create, or --solo --netcheck=create.
-func _create_check() -> void:
+func _create_check(legacy_host: bool) -> void:
 	var joined := Game.is_solo() or await _until(func() -> bool: return Game.peer_list.size() == 2, 12)
 	check("creation peers joined", joined)
 	if joined and Game.is_gm():
@@ -509,7 +509,7 @@ func _create_check() -> void:
 			Game.state.units[uid].erase("brace")
 			check("legacy unit details", main._unit_text(uid).contains("Brace "))
 			Game.state.units = original
-		if Game.is_gm() and not Game.is_solo():
+		if Game.is_gm() and not Game.is_solo() and not legacy_host:
 			var notices: Array[String] = []
 			var capture := func(message: String) -> void: notices.append(message)
 			Game.notice.connect(capture)
@@ -518,6 +518,25 @@ func _create_check() -> void:
 			await _until(func() -> bool: return notices.size() >= 2, 2)
 			Game.notice.disconnect(capture)
 			check("GM receives both rejection notices", notices.size() == 2)
+		var templates := {"Generic":"Levy Spearmen", "Swiss Cantons (1470s)":"Vorhut Pikes"}
+		if Game.is_gm():
+			if legacy_host and not Game.state.units.is_empty():
+				await _wait(0.3)
+				Game.delete_unit(Game.state.units.keys()[0])
+				await _until(func() -> bool: return Game.state.units.is_empty(), 2)
+			var picker = main.unit_picker
+			for faction in templates:
+				picker.refresh_factions(faction, templates[faction])
+				picker.unit.item_selected.emit(picker.unit.selected)
+				check("draft " + templates[faction], picker.draft.get("name") == templates[faction])
+				main._add_unit("red")
+		var expected := 2 if legacy_host else 3
+		await _until(func() -> bool: return Game.state.units.size() == expected, 5)
+		for label in templates.values():
+			check("received " + label, Game.state.units.values().any(func(u): return u.name == label))
+		if not legacy_host:
+			check("full spear stats", Game.state.units.values().any(func(u): return u.name == "Levy Spearmen" and u.anti_cavalry == 6.0))
+			check("full pike stats", Game.state.units.values().any(func(u): return u.name == "Vorhut Pikes" and u.anti_cavalry == 5.0))
 	await _wait(0.5)
 	tree.quit(1 if fails else 0)
 

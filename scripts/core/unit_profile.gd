@@ -3,6 +3,7 @@ extends RefCounted
 const Defs = preload("res://scripts/defs.gd")
 const Soldiers = preload("res://scripts/simulation/soldiers.gd")
 const Commanders = preload("res://scripts/core/commanders.gd")
+const OPTIONAL_STATS := ["brace", "charge_bonus", "base_engagement", "anti_cavalry"]
 
 # Only copy sheet settings. Identity, side, orders, attachments and combat
 # history belong to the board. Fresh units start with full resources.

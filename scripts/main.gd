@@ -1140,7 +1140,7 @@ func _unit_text(uid: int) -> String:
 	t += "  ·  1 soldier\n" if u.soldiers==1 else "  ·  %d soldiers\n" % u.soldiers
 	t += "Mass %.2f  |  Momentum %.2f  |  Gain %.2f / MU\n" % [u.mass,u.momentum,u.acceleration]
 	var brace := float(u.get("brace", Server.Soldiers.DEFAULTS.brace))
-	t += "Brace %.2f  |  Anti-cavalry %.2f  |  Charge bonus %.2f\n" % [brace,u.get("anti_cavalry",0.0),u.charge_bonus]
+	t += "Brace %.2f  |  Anti-cavalry %.2f  |  Charge bonus %.2f\n" % [brace,u.get("anti_cavalry",0.0),u.get("charge_bonus",0.0)]
 	t += "Magnitude %d  ·  %d lost  ·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
 	t += "%s  ·  Density %s  ·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
 	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)

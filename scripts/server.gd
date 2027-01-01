@@ -302,6 +302,8 @@ func _update_peer_list() -> void:
 	for id: int in peers:
 		var account := _account(id)
 		peers[id]["id"] = id
+		if peers[id].role == "gm":
+			peers[id]["profile_fields"] = preload("res://scripts/core/unit_profile.gd").OPTIONAL_STATS
 		peers[id]["limit"] = account["limit"]
 		peers[id]["left"] = maxi(0, account["limit"] - account["used"])
 		peer_list.append(peers[id])

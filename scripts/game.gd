@@ -22,6 +22,8 @@ var _generation := 0
 var _revision := 0
 var _resyncing := false
 var _field_edits := []
+var _pending_profiles := []
+const LEGACY_STATS_NOTICE := "Older server uses legacy unit stats. Update the host for full template support."
 var _order_times := {}
 var _net_stats := false
 
@@ -170,6 +172,7 @@ func leave(retrying := false) -> void:
 	if not retrying:
 		_cancel_retry()
 	_baseline = {}
+	_pending_profiles.clear()
 	_revision = 0
 	_resyncing = false
 	_order_times.clear()
@@ -388,6 +391,21 @@ func s_map_end() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func s_unit_added(uid: int) -> void:
+	# On an empty legacy board the first confirmed unit reveals the host's schema.
+	var unit: Dictionary = state.units.get(uid, {})
+	for pending in _pending_profiles:
+		if pending.team != unit.get("team") or pending.label != unit.get("name"):
+			continue
+		_pending_profiles.erase(pending)
+		var missing := false
+		for key in pending.fields:
+			if not unit.has(key):
+				missing = true
+			elif unit[key] != pending.fields[key]:
+				gm_set_unit_field(uid, key, pending.fields[key])
+		if missing:
+			_srv_notice.call_deferred(LEGACY_STATS_NOTICE)
+		break
 	_srv_unit_added(uid)
 
 
@@ -641,8 +659,31 @@ func add_unit(team: String, pos: Vector2, profile: Dictionary = {}) -> int:
 		return -1
 	if _solo:
 		return Server.add_unit(1, team, pos, profile)
+	# Older servers reject the entire sheet for a single unknown field.
+	var pending := {}
+	if not profile.is_empty():
+		var supported: Array = []
+		for peer in peer_list:
+			if peer.role == "gm":
+				supported = peer.get("profile_fields", [])
+				break
+		if supported.is_empty() and not state.units.is_empty():
+			supported = state.units.values()[0].keys()
+		var extra := {}
+		profile = profile.duplicate()
+		for key in preload("res://scripts/core/unit_profile.gd").OPTIONAL_STATS:
+			if profile.has(key) and key not in supported:
+				extra[key] = profile[key]
+				profile.erase(key)
+		if not extra.is_empty():
+			if supported.is_empty():
+				pending = {"team":team, "label":profile.get("name",""), "fields":extra}
+			else:
+				_srv_notice.call_deferred(LEGACY_STATS_NOTICE)
 	if _command("c_gm_add_unit", team, pos, profile) != OK:
 		notice.emit("Could not send the new unit. Check the server connection.")
+	elif not pending.is_empty():
+		_pending_profiles.append(pending)
 	return -1
 
 
