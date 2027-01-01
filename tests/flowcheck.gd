@@ -467,7 +467,7 @@ func _go() -> void:
 		and units[rollback_mover]["org"] == 100.0 and Game.get_orders(rollback_mover)["steps"].size() == 1)
 
 	await _check_moving_fire()
-	await _check_two_pauses()
+	await _check_shared_review()
 	Server._sync_move_start = _blocks
 	await _check_contact_pauses()
 	await _check_pursuit_pause()
@@ -750,10 +750,11 @@ func _check_moving_fire() -> void:
 		Game.set_orders(shooter, {"steps": [], "fire": {"mode": "target", "target": target}})
 		Game.resolve_turn()
 		var paused := await _until(func() -> bool: return Game.state["phase"] == "missile", 12)
-		check("movement pauses at first range entry", paused and absf(units[target]["pos"].distance_to(origin) / ppm - 18.0) < 0.2, str(units[target]["pos"]))
+		check("review waits for closest legal range", paused and units[target].pos.distance_to(goal)<1.0, str(units[target].pos))
 		if not paused:
 			continue
 		var rows: Array = Game.state["missile_report"].duplicate(true)
+		check("one shot at closest approach",rows.size()==1 and absf(rows[0].distance_mu-12.0)<0.05 and rows[0].shot_time>3.0)
 		rows[0]["org"] = 100 if lethal else 1
 		rows[0]["mor"] = 100 if outcome == "rout" else 0
 		var stopped_at: Vector2 = units[target]["pos"]
@@ -772,7 +773,7 @@ func _check_moving_fire() -> void:
 		if not lethal:
 			check("survivor completes original route with damage", units[target]["pos"].distance_to(goal) < 1.0 and units[target]["org"] == 99.0)
 
-func _check_two_pauses() -> void:
+func _check_shared_review() -> void:
 	_to_plot()
 	_wipe()
 	var units: Dictionary = Game.state["units"]
@@ -791,16 +792,15 @@ func _check_two_pauses() -> void:
 		_order(tid, origin + Vector2.RIGHT * 14 * ppm)
 	var start: Vector2 = units[targets[0]]["pos"]
 	Game.resolve_turn()
-	for i in 2:
-		var paused := await _until(func() -> bool: return Game.state["phase"] == "missile", 12)
-		check("only the current shooter is offered", paused and Game.pending_shooters() == [shooters[i]])
-		if not paused:
-			return
-		if i == 0:
-			var rows: Array = Game.state["missile_report"].duplicate(true)
-			rows[0]["mor"] = 0
-			rows[0]["org"] = 1
-			Game.apply_missile(rows)
+	var paused := await _until(func() -> bool: return Game.state["phase"] == "missile", 12)
+	check("both shooters offered together",paused and Game.pending_shooters()==shooters)
+	if not paused: return
+	var rows: Array = Game.state.missile_report.duplicate(true)
+	check("independent closest ticks",rows.size()==2 and rows[0].shot_time<rows[1].shot_time and absf(rows[0].distance_mu-14)<0.05 and absf(rows[1].distance_mu-14)<0.05)
+	rows[0]["mor"] = 0
+	rows[0]["org"] = 1
+	Game.apply_missile([rows[0]])
+	check("only the outstanding shooter remains",Game.pending_shooters()==[shooters[1]])
 	Game.abort_to_plot()
 	var restored: Dictionary = Game.state["units"]
 	check("rollback undoes earlier volley and movement", restored[shooters[0]]["ammo"] == 5.0 and restored[targets[0]]["org"] == 100.0 and restored[targets[0]]["pos"] == start)

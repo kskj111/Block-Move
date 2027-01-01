@@ -13,6 +13,10 @@ const MoveCtx = Types.MoveCtx
 
 # A sampled shot is internal to movement, not a new save or wire format.
 class ShotHit:
+	var distance := INF
+	var time := 0.0
+	var origin := Vector2.ZERO
+	var impact := Vector2.ZERO
 	var band: int
 	var advantage: float
 	var armoured: bool
@@ -123,8 +127,9 @@ static func _roof_shot(wd: World, m: Mover, c: Mover, movers: Array, orders: Dic
 		if band<0: continue
 		full += origin.n
 		exposed.append(origin.p)
-		if best.is_empty() or band<best.band:
-			best = {"band":band,"bonus":Terrain.defend_bonus(wd,m.pos,c.pos),
+		var distance := m.pos.distance_to(c.pos)
+		if best.is_empty() or distance<best.distance:
+			best = {"origin":m.pos,"distance":distance,"band":band,"bonus":Terrain.defend_bonus(wd,m.pos,c.pos),
 				"armour":armoured_against(m.pos,c),"up":Terrain.height_penalty(m,c),
 				"reach":Terrain.height_reach_at(m.height)}
 	m.pos = old_pos
@@ -143,11 +148,23 @@ static func _missile_tick(wd: World, movers: Array, by_id: Dictionary, orders: D
 	var targets := {}
 	while true:
 		var revealed := {}
-		_sample_fire(wd,movers,by_id,orders,hits,shots,t,rec,targets,revealed)
+		_sample_fire(wd,movers,by_id,orders,hits,t,targets,revealed)
 		if revealed.is_empty(): break
 		targets = revealed
+	if rec:
+		# Publish only winners. Earlier samples are provisional until movement ends.
+		shots.clear()
+		for sid in hits:
+			for tid in hits[sid]:
+				if not by_id.has(sid) or not by_id.has(tid): continue
+				var hit: ShotHit = hits[sid][tid]
+				shots.append([hit.time,sid,tid,hit.origin,hit.impact])
+		shots.sort_custom(func(a,b):
+			if a[0]!=b[0]: return a[0]<b[0]
+			if a[1]!=b[1]: return a[1]<b[1]
+			return a[2]<b[2])
 
-static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, shots: Array, t: float, rec: bool, targets: Dictionary, revealed: Dictionary) -> void:
+static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Dictionary, hits: Dictionary, t: float, targets: Dictionary, revealed: Dictionary) -> void:
 	var views := {}
 	for m: Mover in movers:
 		if m.fired or m.u["role"] != "missile" or m.rout or Defs.is_routing(m.u):
@@ -183,69 +200,49 @@ static func _sample_fire(wd: World, movers: Array, by_id: Dictionary, orders: Di
 			views[m.team] = Visibility.visible_movers(wd,movers,m.team,orders)
 		for c: Mover in cands:
 			if c.joined or (wd.spot_mu>0 and not views[m.team].has(c.id)): continue
-			var roof := {}
-			var band := -1
-			if not targets.is_empty() and (not targets.has(c.id) or hits.get(m.id,{}).has(c.id)): continue
+			if not targets.is_empty() and not targets.has(c.id): continue
 			var anchor := c.pos
 			var level := c.height
+			var best: ShotHit = hits.get(m.id,{}).get(c.id)
 			for point in c.fired_roofs + [anchor]:
 				if mode=="area" and not fire.rect.has_point(point): continue
+				var distance := m.pos.distance_to(point)
+				# Exact ties retain the earliest opportunity, including its profile.
+				if best!=null and not m.u.has("garrison") and distance>=best.distance: continue
 				c.pos = point
 				c.height = level if point==anchor else Terrain.height_at(wd,point)
+				var roof := {}
+				var band := -1
 				if m.u.has("garrison"):
 					roof = _roof_shot(wd,m,c,movers,orders)
-					band = roof.get("band",-1)
+					if roof.is_empty(): continue
+					band = roof.band
+					distance = roof.distance
+					for origin in roof.origins:
+						if origin not in m.fired_roofs:
+							m.fired_roofs.append(origin)
+							revealed[m.id] = true
 				else:
 					band = can_shoot(wd,m,c,movers,orders)
-				if band>=0: break
-			if band < 0:
-				c.pos = anchor
-				c.height = level
-				continue
-			if not hits.has(m.id):
-				hits[m.id] = {}
-			# Keep the closest band (and armour and density at that moment),
-			# plus the best defender's advantage seen.
-			var h: Dictionary = hits[m.id]
-			var bonus := Terrain.defend_bonus(wd, m.pos, c.pos)
-			var armoured := armoured_against(m.pos, c)
-			var resistance := maxf(0.0,5.0-Geometry.density(c.u))*0.1 if c.u.has("soldiers") else 0.0
-			var up := Terrain.height_penalty(m, c)
-			var reach := Terrain.height_reach_at(m.height)
-			var profile := m.shooting_profile
-			if not roof.is_empty():
-				bonus = roof.bonus
-				armoured = roof.armour
-				up = roof.up
-				reach = roof.reach
-				profile = roof.profile
-				for point in roof.origins:
-					if point not in m.fired_roofs:
-						m.fired_roofs.append(point)
-						revealed[m.id] = true
+				if band<0 or (best!=null and distance>=best.distance): continue
+				# Replace the entire sample. Never mix terrain, armour or ranks
+				# from an earlier point with a closer shot.
+				if roof.is_empty():
+					best = ShotHit.new(band,Terrain.defend_bonus(wd,m.pos,c.pos),
+						armoured_against(m.pos,c),Terrain.height_penalty(m,c),Terrain.height_reach_at(m.height))
+					best.profile = m.shooting_profile
+				else:
+					best = ShotHit.new(band,roof.bonus,roof.armour,roof.up,roof.reach)
+					best.profile = roof.profile
+				best.origin = roof.get("origin",m.pos)
+				best.impact = c.pos
+				best.time = t
+				best.distance = distance
+				best.resistance = maxf(0.0,5.0-Geometry.density(c.u))*0.1 if c.u.has("soldiers") else 0.0
+				if not hits.has(m.id): hits[m.id] = {}
+				hits[m.id][c.id] = best
 			c.pos = anchor
 			c.height = level
-			if h.has(c.id):
-				var cur: ShotHit = h[c.id]
-				var better := band < cur.band
-				if band == cur.band:
-					var now := shot_damage(m.u, band, armoured)
-					var was := shot_damage(m.u, cur.band, cur.armoured)
-					better = now.x + now.y > was.x + was.y
-				if better:
-					cur.band = band
-					cur.armoured = armoured
-					cur.uphill = up
-					cur.reach = reach
-					cur.profile = profile
-					cur.resistance = resistance
-				cur.advantage = maxf(cur.advantage, bonus)
-			else:
-				h[c.id] = ShotHit.new(band, bonus, armoured, up, reach)
-				h[c.id].profile = profile
-				h[c.id].resistance = resistance
-			if rec:
-				shots.append([t, m.id, c.id])
 
 
 static func _build_missile_report(ctx: MoveCtx) -> Array:
@@ -262,13 +259,11 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 			continue
 		var sm: Mover = ctx.by_id[sid]
 		var h: Dictionary = ctx.hits[sid]
-		var fire: Dictionary = ctx.orders.get(sid, {}).get("fire", {"mode": "none"})
-		var split := h.size() if fire.get("mode", "none") in ["area", "at_will"] or fire.has("targets") else 1
-		var tids: Array = h.keys()
+		# The delivered fire order may have changed between opportunities.
+		var tids: Array = h.keys().filter(func(id): return ctx.by_id.has(id))
+		var split := tids.size()
 		tids.sort()
 		for tid: int in tids:
-			if not ctx.by_id.has(tid):
-				continue
 			var hit: ShotHit = h[tid]
 			var b: String = Defs.BANDS[hit.band]
 			var adv := hit.advantage
@@ -286,6 +281,8 @@ static func _build_missile_report(ctx: MoveCtx) -> Array:
 				"s": sid,
 				"t": tid,
 				"band": b,
+				"shot_time": hit.time, "distance_mu": hit.distance/ctx.wd.ppm,
+				"origin": hit.origin, "impact": hit.impact,
 				"org": adjusted.org*(1.0-hit.resistance),
 				"mor": adjusted.mor*(1.0-hit.resistance),
 				"split": split,

@@ -150,6 +150,8 @@ func review(ids: Array) -> void:
 				band += "\nIncludes -%d%% from losses" % roundi(100*(1.0-counts.strength))
 		if row.has("density_resistance"):
 			band += "\nDensity reduces damage by %d%%" % roundi(row.density_resistance*100)
+		if row.has("shot_time"):
+			band += "\n%.2f MU at %.2f s" % [row.distance_mu,row.shot_time]
 		_cell(band)
 		var org := _spin(float(row["org"]),ranked)
 		var mor := _spin(float(row["mor"]),ranked)

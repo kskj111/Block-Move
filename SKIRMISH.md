@@ -4,7 +4,7 @@ Select one or more missile blocks. Choose **Fire at will** (V), **Target** (T), 
 
 In Target mode a plain click replaces the list. Shift-click enemies to add or remove them and press Esc to finish. Removing the last target selects Hold fire. The original single-target field remains readable by older scenarios. The board draws only targets present in the player's view.
 
-Every missile shot now requires the firing side to see the target at the time the shot is sampled. An ally can spot, but the shooter still needs a legal line of fire. A spotting distance of zero disables fog. This applies to all missile orders, including opening and roof shots. Multiple designated targets share the existing split volley across the eligible targets. Ammo, damage, movement restrictions and GM confirmation use the normal shooting system.
+Every missile shot now requires the firing side to see the target at the time the shot is sampled. An ally can spot, but the shooter still needs a legal line of fire. A spotting distance of zero disables fog. This applies to all missile orders, including opening and roof shots. Every missile unit splits one volley across all eligible targets encountered during movement. Each target uses its own closest legal opportunity, even when that falls in the middle of the route. The preferred range setting guides movement. It never forces an earlier shot. The GM reviews these shots together after movement. Ammo, damage, movement restrictions and GM confirmation use the normal shooting system.
 
 ## Settings
 
@@ -43,6 +43,7 @@ Settings, anchor and status travel in the existing private order stream. Tempora
 Run from the project root with the Godot executable on PATH. The network test needs a fresh empty server. Use separate terminals for the last two commands.
 
 ```text
+godot --headless -s tests/closestvolley.gd
 godot --headless -s tests/skirmishcheck.gd
 godot --headless -- --solo --skirmishsolo
 godot --headless -s tests/perf_scale.gd

@@ -641,7 +641,8 @@ func add_unit(team: String, pos: Vector2, profile: Dictionary = {}) -> int:
 		return -1
 	if _solo:
 		return Server.add_unit(1, team, pos, profile)
-	_command("c_gm_add_unit", team, pos, profile)
+	if _command("c_gm_add_unit", team, pos, profile) != OK:
+		notice.emit("Could not send the new unit. Check the server connection.")
 	return -1
 
 
@@ -668,7 +669,8 @@ func add_zone(type: String, poly: PackedVector2Array) -> int:
 		return -1
 	if _solo:
 		return Server.add_zone(1, type, poly)
-	_command("c_gm_add_zone", type, poly)
+	if _command("c_gm_add_zone", type, poly) != OK:
+		notice.emit("Could not send the terrain. Check the server connection.")
 	return -1
 
 

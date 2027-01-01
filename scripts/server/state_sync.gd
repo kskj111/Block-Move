@@ -100,6 +100,12 @@ static func state_for(state: Dictionary, log_meta: Array, r: String) -> Dictiona
 				return vis.has(e["a"]) and vis.has(e["b"])).size()
 			s["missile_report"] = state["missile_report"].filter(func(row: Dictionary) -> bool:
 				return vis.has(row.get("s")) and vis.has(row.get("t")))
+			# Seeing a unit at review time doesn't grant its earlier positions.
+			# Playback separately checks visibility at each shot tick.
+			for i in s.missile_report.size():
+				var shot: Dictionary = s.missile_report[i].duplicate()
+				for key in ["origin","impact","shot_time","distance_mu"]: shot.erase(key)
+				s.missile_report[i] = shot
 			s["recovery"] = state["recovery"].filter(func(row: Dictionary) -> bool:
 				return vis.has(row.get("id")))
 			s["overruns"] = state["overruns"].filter(func(o: Dictionary) -> bool:

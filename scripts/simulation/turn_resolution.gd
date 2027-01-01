@@ -169,7 +169,7 @@ static func start_move(state: Dictionary) -> MoveCtx:
 			Charge.assign(ctx,m,state,target,reservations.get(key,{}))
 	Charge.update_frontage(ctx,true)
 	ctx.clusters = Movement.make_clusters(ctx.movers, state.get("welds", []))
-	Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, 0.0, true)
+	Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, 0.0, false)
 	return ctx
 
 
@@ -220,6 +220,10 @@ static func _copy_hits(hits: Dictionary) -> Dictionary:
 			var copy := Shooting.ShotHit.new(h.band,h.advantage,h.armoured,h.uphill,h.reach)
 			copy.profile = h.profile.duplicate(true)
 			copy.resistance = h.resistance
+			copy.time = h.time
+			copy.origin = h.origin
+			copy.impact = h.impact
+			copy.distance = h.distance
 			result[shooter][target] = copy
 	return result
 
@@ -292,7 +296,7 @@ static func rewind_to(ctx: MoveCtx, saved: Dictionary, elapsed: float) -> void:
 			Movement._record(m, ctx.t)
 
 
-# Live turns interrupt at the first legal volley. Offline previews can finish without rulings.
+# Live and offline turns sample the same resolved poses. Review follows the final sample.
 static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resumed := true) -> Dictionary:
 	ctx.wd.held_up = false
 	ctx.wd.attempts = {}
@@ -358,22 +362,8 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 		var settling: bool = ctx.ranks!=null and ctx.ranks.settle>0
 		if not active and not settling and not ctx.idle_rulings and not delivered:
 			break
-		if interruptible and ctx.wd.asks:
-			if ctx.hits.is_empty():
-				Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, true)
-			if not ctx.hits.is_empty():
-				var volley := Shooting._build_missile_report(ctx)
-				for sid: int in ctx.hits:
-					# Preserve the fire order for sight checks and future turns.
-					ctx.by_id[sid].fired = true
-				ctx.hits.clear()
-				for mover: Mover in ctx.movers:
-					if mover.dirty:
-						Movement._record(mover, ctx.t)
-				var paused := _collect(ctx.movers)
-				paused.merge({"fire_pause": true, "duration": ctx.t, "shots": ctx.shots,
-					"missile": volley, "attempts": {}})
-				return paused
+		if delivered and ctx.wd.asks:
+			Shooting._missile_tick(ctx.wd,ctx.movers,ctx.by_id,ctx.orders,ctx.hits,ctx.shots,ctx.t,false)
 		if interruptible and not ctx.ranks:
 			var contacts := _new_contacts(ctx)
 			if not contacts.is_empty():
@@ -403,6 +393,8 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 			if m.dirty and (ctx.tick % 2 == 0 or not m.progressed):
 				Movement._record(m, ctx.t)
 		if not ctx.ranks: _note_pass_throughs(ctx.wd, ctx.movers, ctx.found, ctx.rides)
+		if ctx.wd.asks:
+			Shooting._missile_tick(ctx.wd,ctx.movers,ctx.by_id,ctx.orders,ctx.hits,ctx.shots,ctx.t,false)
 		if interruptible and ctx.ranks and not ctx.ranks.split_events.is_empty() and not is_finite(stop_at):
 			for mover: Mover in ctx.movers:
 				if mover.dirty: Movement._record(mover,ctx.t)
@@ -418,13 +410,23 @@ static func step_move(ctx: MoveCtx, interruptible := false, stop_at := INF, resu
 				"duration": ctx.t, "shots": ctx.shots, "missile": [],
 				"leftover": _leftover(ctx.movers), "overruns": ctx.found.values(),
 				"attempts": ctx.wd.attempts}
-		if not interruptible and ctx.wd.asks and ctx.tick % 3 == 0:
-			Shooting._missile_tick(ctx.wd, ctx.movers, ctx.by_id, ctx.orders, ctx.hits, ctx.shots, ctx.t, ctx.tick % 15 == 0)
 		if not any and not settling:
 			break
 
 	if is_finite(stop_at):
 		return {}
+	if interruptible and ctx.wd.asks and not ctx.hits.is_empty():
+		Shooting._missile_tick(ctx.wd,ctx.movers,ctx.by_id,ctx.orders,ctx.hits,ctx.shots,ctx.t,true)
+		var volley := Shooting._build_missile_report(ctx)
+		for row in volley: ctx.by_id[row.s].fired = true
+		ctx.hits.clear()
+		if not volley.is_empty():
+			for mover: Mover in ctx.movers:
+				if mover.dirty: Movement._record(mover,ctx.t)
+			var paused := _collect(ctx.movers)
+			paused.merge({"fire_pause":true,"duration":ctx.t,"shots":ctx.shots.duplicate(true),
+				"missile":volley,"attempts":{}})
+			return paused
 	if raiding: Harass.finish(ctx)
 	var leftover := _leftover(ctx.movers)
 	# Blocks that cannot shoot on the move now take their shots from where they ended.

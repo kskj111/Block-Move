@@ -20,6 +20,11 @@ func sample(state: Dictionary, ranked := true) -> Array:
 	if ranked: Server._start_ranks(ctx)
 	return Sim.step_move(ctx,true).missile
 
+func opening_sample(state: Dictionary) -> Dictionary:
+	var ctx := Sim.start_move(state.duplicate(true))
+	Server._start_ranks(ctx)
+	return Sim._build_missile_report(ctx)[0]
+
 func start():
 	var tree := main.get_tree()
 	await tree.process_frame
@@ -61,8 +66,10 @@ func start():
 	var changing := state.duplicate(true)
 	changing.units[4].density = 0
 	changing.orders[4].steps = [{"p":target.pos,"density_order":10,"face":null,"back":false}]
-	var opening: Dictionary = sample(changing)[0]
+	var opening := opening_sample(changing)
 	check(is_equal_approx(opening.org,short_row.org*0.5),"opening shot retains target density")
+	var closer: Dictionary = sample(changing)[0]
+	check(closer.shot_time>0 and closer.distance_mu<opening.distance_mu and is_equal_approx(closer.org,short_row.org),"closer shot uses changed target density")
 	var commanded := split.duplicate(true)
 	commanded.units[3]["commander"] = {"shock_org":2.0,"shock_mor":1.0}
 	commanded.units[2]["commander"] = {"hold":0.25}
@@ -82,8 +89,10 @@ func start():
 	var formed: Dictionary = sample(reform)[0]
 	check(formed.shooters.full==17 and formed.shooters.scale==1.0,"new frontage used after reform")
 	reform.units[3].shoot_moving = true
-	var early: Dictionary = sample(reform)[0]
+	var early := opening_sample(reform)
 	check(early.shooters.full==10 and early.shooters.half==7,"opening shot keeps original ranks")
+	var later: Dictionary = sample(reform)[0]
+	check(later.shot_time>0 and later.distance_mu<early.distance_mu and later.shooters.full==17 and later.shooters.half==0,"closest shot uses reformed ranks")
 	var wedge := state.duplicate(true)
 	wedge.units[3].formation = "wedge"
 	wedge.units[3].soldiers = 28

@@ -26,6 +26,8 @@ func run(p_main: Node, args: Dictionary) -> void:
 		_melee_check.call_deferred(args.netcheck=="impact",args.netcheck=="frontage")
 	elif args.get("netcheck") == "garrison":
 		_garrison_check.call_deferred()
+	elif args.get("netcheck") == "create":
+		_create_check.call_deferred()
 	elif args.get("netcheck") == "sync":
 		_sync_check.call_deferred()
 	elif args.get("netcheck") == "pause":
@@ -478,6 +480,47 @@ func _pause_check() -> void:
 	await _wait(0.5)
 	print("PAUSE %d failed" % fails)
 	tree.quit(1 if fails else 0)
+
+# Fresh server, GM and Red both using --netcheck=create, or --solo --netcheck=create.
+func _create_check() -> void:
+	var joined := Game.is_solo() or await _until(func() -> bool: return Game.peer_list.size() == 2, 12)
+	check("creation peers joined", joined)
+	if joined and Game.is_gm():
+		for button in main.hud.find_children("*", "Button", true, false):
+			if button.text == "Add " + Defs.TEAM_NAMES.red:
+				button.pressed.emit()
+				break
+		await _until(func() -> bool: return main.board.sel_unit >= 0, 3)
+		check("GM selected new unit", Game.state.units.has(main.board.sel_unit))
+		main.board._drag = "zone_rect"
+		main.board._rect_a = Vector2(20, 20)
+		# Keep the drag above the eight-pixel minimum even in headless mode.
+		main.board._rect_b = main.board._rect_a + Vector2(20, 20) / main.board.cam.zoom.x
+		main.board._drag_end()
+	if joined:
+		await _until(func() -> bool: return Game.state.units.size() == 1 and Game.state.zones.size() == 1, 5)
+		check("unit received", Game.state.units.size() == 1)
+		check("terrain received", Game.state.zones.size() == 1)
+		if Game.is_gm() and Game.state.units.size() == 1:
+			check("GM selected terrain", not Game.find_zone(main.board.sel_zone).is_empty())
+			var uid: int = Game.state.units.keys()[0]
+			var original: Dictionary = Game.state.units
+			Game.state.units = original.duplicate(true)
+			Game.state.units[uid].erase("brace")
+			check("legacy unit details", main._unit_text(uid).contains("Brace "))
+			Game.state.units = original
+		if Game.is_gm() and not Game.is_solo():
+			var notices: Array[String] = []
+			var capture := func(message: String) -> void: notices.append(message)
+			Game.notice.connect(capture)
+			Game.add_unit("invalid", Vector2.ZERO)
+			Game.add_zone("rough", PackedVector2Array())
+			await _until(func() -> bool: return notices.size() >= 2, 2)
+			Game.notice.disconnect(capture)
+			check("GM receives both rejection notices", notices.size() == 2)
+	await _wait(0.5)
+	tree.quit(1 if fails else 0)
+
 
 # Run both peers with --netcheck=sync.
 func _sync_check() -> void:

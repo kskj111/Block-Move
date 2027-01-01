@@ -2588,8 +2588,8 @@ func _draw_overlays() -> void:
 			var shown := rank_frame() if _tl.has("visible_enemies") else _units()
 			if not shown.has(shot[1]) or not shown.has(shot[2]):
 				continue
-			var from: Vector2 = _tl_pose(shot[1])[0]
-			var to: Vector2 = _tl_pose(shot[2])[0]
+			var from: Vector2 = shot[3] if shot.size()>=5 else _tl_pose(shot[1])[0]
+			var to: Vector2 = shot[4] if shot.size()>=5 else _tl_pose(shot[2])[0]
 			draw_line(from, to, Color(1.0, 0.9, 0.4, 0.8 * (1.0 - age / 0.45)), 2.0 / z, true)
 
 	if st["phase"] == "missile":
@@ -2601,8 +2601,10 @@ func _draw_overlays() -> void:
 			_outline(poly, tint, 3.0 / z)
 		for row: Dictionary in st["missile_report"]:
 			if _units().has(row["s"]) and _units().has(row["t"]):
-				var from: Vector2 = _units()[row["s"]]["pos"]
-				var to: Vector2 = _units()[row["t"]]["pos"]
+				var from: Vector2 = row.get("origin",_units()[row.s].pos)
+				var to: Vector2 = row.get("impact",_units()[row.t].pos)
+				if from.distance_to(_units()[row.s].pos)>5.0/z:
+					draw_circle(from,4.0/z,Color(1.0,0.8,0.3))
 				draw_line(from, to, Color(1.0, 0.8, 0.3, 0.8), 2.0 / z, true)
 				draw_circle(to, 5.0 / z, Color(1.0, 0.8, 0.3))
 

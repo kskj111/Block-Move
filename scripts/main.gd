@@ -210,10 +210,10 @@ func _on_session_ended(reason: String) -> void:
 func _on_notice(text: String) -> void:
 	if is_instance_valid(order_limits) and order_limits.visible:
 		order_limits.text = text
-		if not order_limits.is_visible_in_tree() and is_instance_valid(banner):
-			banner.text = text
-			get_tree().create_timer(3.0).timeout.connect(func():
-				if is_instance_valid(hud) and banner.text==text: banner.text = _banner_text())
+	if is_instance_valid(banner) and (not is_instance_valid(order_limits) or not order_limits.is_visible_in_tree()):
+		banner.text = text
+		get_tree().create_timer(3.0).timeout.connect(func():
+			if is_instance_valid(hud) and banner.text==text: banner.text = _banner_text())
 	if map_status != null:
 		map_status.text = text
 
@@ -1139,7 +1139,8 @@ func _unit_text(uid: int) -> String:
 	t += "[color=%s]Casualties %d of %d[/color]" % [cas_col, cas, mag]
 	t += "  ·  1 soldier\n" if u.soldiers==1 else "  ·  %d soldiers\n" % u.soldiers
 	t += "Mass %.2f  |  Momentum %.2f  |  Gain %.2f / MU\n" % [u.mass,u.momentum,u.acceleration]
-	t += "Brace %.2f  |  Anti-cavalry %.2f  |  Charge bonus %.2f\n" % [u.brace,u.get("anti_cavalry",0.0),u.charge_bonus]
+	var brace := float(u.get("brace", Server.Soldiers.DEFAULTS.brace))
+	t += "Brace %.2f  |  Anti-cavalry %.2f  |  Charge bonus %.2f\n" % [brace,u.get("anti_cavalry",0.0),u.charge_bonus]
 	t += "Magnitude %d  ·  %d lost  ·  %d%% damage\n" % [mag,u.magnitude_lost,roundi(Server.Soldiers.damage_scale(u)*100)]
 	t += "%s  ·  Density %s  ·  Cohesion %d\n" % [str(u.formation).capitalize(),_num(Server.Soldiers.density(u)),Server.Soldiers.cohesion(u)]
 	t += "Each marker costs %s%% of starting strength at this magnitude.\n" % snappedf(25.0/mag,0.01)

@@ -448,7 +448,9 @@ func c_gm_place_units(poses: Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func c_gm_add_unit(team: String, pos: Vector2, profile: Dictionary = {}) -> void:
-	add_unit(multiplayer.get_remote_sender_id(), team, pos, profile)
+	var sender := multiplayer.get_remote_sender_id()
+	if _is_gm(sender) and add_unit(sender, team, pos, profile) < 0:
+		_notice(sender, "Unit rejected. Check the unit template and team." if state.phase == "plot" else "Add units during plotting.")
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -463,7 +465,9 @@ func c_gm_delete_unit(uid: int) -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func c_gm_add_zone(type: String, poly: PackedVector2Array) -> void:
-	add_zone(multiplayer.get_remote_sender_id(), type, poly)
+	var sender := multiplayer.get_remote_sender_id()
+	if _is_gm(sender) and add_zone(sender, type, poly) < 0:
+		_notice(sender, "Terrain rejected. Check the terrain type and draw a valid area." if state.phase == "plot" else "Add terrain during plotting.")
 
 
 @rpc("any_peer", "call_remote", "reliable")
